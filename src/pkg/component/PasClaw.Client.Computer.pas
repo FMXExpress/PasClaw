@@ -77,6 +77,13 @@ type
     function PersonKeyAgeMs: Int64; virtual;
   end;
 
+  { one conversation the host stopped (StopConversation) }
+  TComputerStop = record
+    Conv: string;
+    Open: Boolean;      { the host's stream for the turn has not ended }
+    At: TDateTime;      { when it was stopped; once ended, when it ended }
+  end;
+
   TComputerClient = class
   private
     FHost: TComputerHost;
@@ -92,9 +99,10 @@ type
     FCurrentRun: string;
     FCurrentConv: string;     { its conversation (the session id) }
     FAskOpen: Boolean;        { a question is up, or on its way to the host }
-    FStopConv: string;        { StopConversation: this one's turn is stopped }
-    FStopConvOpen: Boolean;   { ...and the host's stream for it has not ended }
-    FStopConvAt: TDateTime;   { when it ended (TurnOver) }
+    (* StopConversation: the conversations whose turn is stopped, one
+       entry each -- several chats can be stopped before any of their
+       requests arrive. Under FLock, like the rest. See StopIndex. *)
+    FStops: array of TComputerStop;
     FStopGraceMs: Integer;
     FKeysUntil: TDateTime;
     FBaseURL, FToken, FName: string;
@@ -106,6 +114,10 @@ type
     function Dequeue(out Raw: string): Boolean;
     procedure Handle(const Raw: string);
     function Post(const Id, Body: string; out Err: string): Boolean;
+    { all three with FLock held }
+    function StopIndex(const Conv: string): Integer;
+    procedure StopForget(Index: Integer);
+    procedure StopMark(const Conv: string);
   public
     constructor Create(AHost: TComputerHost; ABackend: TScreenBackend = nil);
     destructor Destroy; override;
@@ -130,7 +142,13 @@ type
        until the host reports the stream ended (TurnOver) and for
        StopGraceMs after that, the time a request the gateway had
        already sent can take to arrive. TurnBegun -- the host sending the
-       conversation's next turn -- ends it at once. *)
+       conversation's next turn -- ends it at once.
+
+       Each conversation has its own stop: stopping a second chat leaves
+       the first one's standing, and TurnOver and TurnBegun touch only
+       the conversation they name. At most MaxStops are kept; ended ones
+       past their time are dropped first, then the oldest. All three may
+       be called from any thread. *)
     function StopConversation(const Conv: string): Boolean;
     procedure TurnOver(const Conv: string);
     procedure TurnBegun(const Conv: string);
@@ -162,6 +180,8 @@ const
      holds it until the feed's next keep-alive, 15 seconds apart. Twice
      that. *)
   StopConvGraceMs = 30000;
+  { stopped conversations kept at once: far more than a desktop has chats }
+  MaxStops = 64;
 
 { A name for this computer to offer itself under: its host name. }
 function ThisComputerName: string;
@@ -695,6 +715,58 @@ begin
   FAnswered.SetEvent;
 end;
 
+function TComputerClient.StopIndex(const Conv: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FStops) do
+    if SameText(FStops[I].Conv, Conv) then Exit(I);
+  Result := -1;
+end;
+
+procedure TComputerClient.StopForget(Index: Integer);
+var
+  I: Integer;
+begin
+  for I := Index to High(FStops) - 1 do
+    FStops[I] := FStops[I + 1];
+  SetLength(FStops, Length(FStops) - 1);
+end;
+
+procedure TComputerClient.StopMark(const Conv: string);
+var
+  I, Oldest: Integer;
+  T: TDateTime;
+begin
+  T := Now;
+  { ended, and past the time a late request is given: nothing to refuse }
+  for I := High(FStops) downto 0 do
+    if (not FStops[I].Open) and
+       (MilliSecondsBetween(T, FStops[I].At) > FStopGraceMs) then
+      StopForget(I);
+  I := StopIndex(Conv);
+  if I < 0 then
+  begin
+    { full: the oldest goes, an ended one before one still open }
+    while Length(FStops) >= MaxStops do
+    begin
+      Oldest := -1;
+      for I := 0 to High(FStops) do
+        if not FStops[I].Open then
+          if (Oldest < 0) or (FStops[I].At < FStops[Oldest].At) then Oldest := I;
+      if Oldest < 0 then
+        for I := 0 to High(FStops) do
+          if (Oldest < 0) or (FStops[I].At < FStops[Oldest].At) then Oldest := I;
+      StopForget(Oldest);
+    end;
+    I := Length(FStops);
+    SetLength(FStops, I + 1);
+    FStops[I].Conv := Conv;
+  end;
+  FStops[I].Open := True;
+  FStops[I].At := T;
+end;
+
 function TComputerClient.StopConversation(const Conv: string): Boolean;
 var
   Serving: Boolean;
@@ -703,9 +775,7 @@ begin
   if Conv = '' then Exit;
   FLock.Acquire;
   try
-    FStopConv := Conv;
-    FStopConvOpen := True;
-    FStopConvAt := Now;
+    StopMark(Conv);
     { the turn being served is on it: stopped now, and its question closed }
     Serving := (FCurrentRun <> '') and SameText(FCurrentConv, Conv);
     if Serving then
@@ -722,13 +792,16 @@ begin
 end;
 
 procedure TComputerClient.TurnOver(const Conv: string);
+var
+  I: Integer;
 begin
   FLock.Acquire;
   try
-    if FStopConvOpen and SameText(FStopConv, Conv) then
+    I := StopIndex(Conv);
+    if (I >= 0) and FStops[I].Open then
     begin
-      FStopConvOpen := False;
-      FStopConvAt := Now;
+      FStops[I].Open := False;
+      FStops[I].At := Now;
     end;
   finally
     FLock.Release;
@@ -736,14 +809,13 @@ begin
 end;
 
 procedure TComputerClient.TurnBegun(const Conv: string);
+var
+  I: Integer;
 begin
   FLock.Acquire;
   try
-    if SameText(FStopConv, Conv) then
-    begin
-      FStopConv := '';
-      FStopConvOpen := False;
-    end;
+    I := StopIndex(Conv);
+    if I >= 0 then StopForget(I);
   finally
     FLock.Release;
   end;
@@ -856,6 +928,7 @@ var
   V: TCUVerb;
   Asker: TClientAsker;
   Stopped: Boolean;
+  StopAt: Integer;
   B: TScreenBackend;
   Req: TCURequest;
 begin
@@ -879,13 +952,15 @@ begin
        is that turn. It is stopped whole, like a turn stopped while it was
        served. The stop holds while the host's stream for the turn is
        open, and a little after it ended; past that it is forgotten. *)
-    if (Run <> '') and (FStopConv <> '') and SameText(FStopConv, Conv) then
+    StopAt := -1;
+    if (Run <> '') and (Conv <> '') then StopAt := StopIndex(Conv);
+    if StopAt >= 0 then
     begin
-      if FStopConvOpen or
-         (MilliSecondsBetween(Now, FStopConvAt) <= FStopGraceMs) then
+      if FStops[StopAt].Open or
+         (MilliSecondsBetween(Now, FStops[StopAt].At) <= FStopGraceMs) then
         FStoppedRun := Run
       else
-        FStopConv := '';
+        StopForget(StopAt);
     end;
     Stopped := (Run <> '') and (FStoppedRun = Run);
     FCurrentRun := Run;

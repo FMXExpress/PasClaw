@@ -2133,6 +2133,7 @@ type
     procedure SummonLoginClick(Sender: TObject);
     procedure SendAside(const Text: string);
     procedure StopTurn;
+    procedure ComputerStopChat;
   private
     { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
     FMini: TMiniBar;
@@ -46778,6 +46779,7 @@ begin
       Exit;
     end;
     FChatAbort := True;
+    ComputerStopChat;
     UpdateComposerState;
     SetStatus('stopping chat...');
     Exit;
@@ -46826,6 +46828,9 @@ begin
   { The turn's chat, which Send to background names (a new chat's id
     comes once the gateway has made it), and no subagent waited on yet. }
   FChatTurnSessionId := CurrentSession;
+  { this chat's next turn: a stop of its last one no longer holds }
+  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
+    FComputer.TurnBegun(FChatTurnSessionId);
   FChatSpawnOpen := False;
   FChatSpawnAgent := '';
   FChatBgNote := '';
@@ -46888,7 +46893,11 @@ begin
             procedure
             begin
               if FSending then
+              begin
                 FChatTurnSessionId := SessionId;
+                { stopped before the chat had its id: stopped now }
+                if FChatAbort then ComputerStopChat;
+              end;
             end);
         end;
 
@@ -47007,6 +47016,9 @@ begin
           NextPrompt: string;
           NewerTurn: Boolean;
         begin
+          { a stopped turn's stream has ended: its stop holds a little longer }
+          if FChatAbort and (FComputer <> nil) and (FChatTurnSessionId <> '') then
+            FComputer.TurnOver(FChatTurnSessionId);
           FSending := False;
           FChatAbort := False;
           FChatSpawnOpen := False;
@@ -48087,12 +48099,24 @@ begin
     SetStatus('Studio will not start when you log in');
 end;
 
+(* The chat's turn was stopped here (Stop, either way to it): this
+   computer is told, so that a request of that turn which arrives after
+   the stop is refused without its question (PasClaw.Client.Computer,
+   StopConversation). A new chat has no id until the gateway names it;
+   the stream's first line calls this again once it has. *)
+procedure TMasterDetailForm.ComputerStopChat;
+begin
+  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
+    FComputer.StopConversation(FChatTurnSessionId);
+end;
+
 { what the composer's Stop does }
 procedure TMasterDetailForm.StopTurn;
 begin
   if FSending then
   begin
     FChatAbort := True;
+    ComputerStopChat;
     UpdateComposerState;
     SetStatus('stopping chat...');
   end

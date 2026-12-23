@@ -507,6 +507,40 @@ def main():
            "late the request; the host's next turn works; another conversation's does; "
            "a stop is forgotten a moment after its turn ended")
 
+        # 7a2. several chats stopped at once (the Desktop's "stop everything"),
+        #      before any of their requests arrived: each stays stopped, not
+        #      only the one stopped last
+        c.say("turnbegun some-other-chat", "TURNBEGUN")
+        n_asks = len(c.asks())
+        c.stopconv("cu-client-e2e")
+        c.stopconv("chat-b")
+        c.stopconv("chat-c")
+        r = script(gport, [["screen_capture", {}]])
+        if "pressed Esc twice" not in r:
+            fail("the first of three stopped conversations was served once two more "
+                 "were stopped: " + r[:600], c.out())
+        if len(c.asks()) != n_asks:
+            fail("the first of three stopped conversations still asked: %r" % c.asks()[n_asks:])
+        # another chat's stream ending, or its next turn, is its own business
+        c.say("turnover chat-c", "TURNOVER")
+        c.say("turnbegun chat-b", "TURNBEGUN")
+        r = script(gport, [["screen_windows", {}]])
+        if "pressed Esc twice" not in r:
+            fail("another conversation's turn ending or beginning lifted this one's stop: " + r[:600])
+        # far more stops than are kept: the newest still hold
+        for i in range(80):
+            c.stopconv("flood-%d" % i)
+        c.stopconv("cu-client-e2e")
+        r = script(gport, [["screen_windows", {}]])
+        if "pressed Esc twice" not in r:
+            fail("a stop made after many others did not hold: " + r[:600])
+        c.say("turnbegun cu-client-e2e", "TURNBEGUN")
+        r = script(gport, [["screen_windows", {}]])
+        if "cu-target" not in r:
+            fail("this conversation's next turn is still stopped: " + r[:600])
+        ok("three conversations stopped together each stay stopped; one's turn ending or "
+           "beginning lifts only its own stop; a flood of stops leaves the newest standing")
+
         # 7b. Esc twice handled before the host got to draw a queued question:
         #     the question is closed, and is not drawn
         c.answer = "none"
