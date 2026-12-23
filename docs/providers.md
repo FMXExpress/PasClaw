@@ -113,7 +113,7 @@ For embedders the same chain is available code-driven via `Agent.SetProvider(...
 
 ## Thinking
 
-`"thinking"` in `config.json` (`default` / `off` / `low` / `medium` / `high`; Settings → Models & providers → Thinking; live) says how hard the model of an agent turn is asked to think. `--thinking LEVEL` on `pasclaw agent` and a `"thinking"` field in one `/v1/chat/completions` request (the web UI's Parameters panel) override it for that run or turn.
+`"thinking"` in `config.json` (`default` / `off` / `low` / `medium` / `high`; Settings → Models & providers → Thinking; live) says how hard the model of an agent turn is asked to think. `--thinking LEVEL` on `pasclaw agent` and a `"thinking"` field in one `/v1/chat/completions` request (the web UI's Parameters panel) override it for that run or turn. The web UI and Studio also put the chat's level one click from the model picker, and `GET /v1/models` tells them which models take a level: see [Gateway → Thinking level in the chat](./gateway.md#thinking-level-in-the-chat).
 
 **`default` sends nothing.** The request is byte for byte what it was before the setting, and the provider's own default applies (`src/tests/thinking_tests.pas` holds every provider's default-level body against what the previous release sent). Every other level is mapped per provider and per model, and **a model the provider unit does not know gets nothing** rather than a parameter it might refuse:
 

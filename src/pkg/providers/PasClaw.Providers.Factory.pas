@@ -61,6 +61,23 @@ function IsGenuineOpenAI(const RawKind, RawName: string): Boolean;
    normally-chat-capable provider with "unknown kind". *)
 function NormalizeProviderKind(const Kind: string): string;
 
+type
+  (* Whether a thinking level other than "default" changes what a provider
+     entry is sent for a model. mtsNo: the provider unit has no mapping for
+     that model, so the level is left out and nothing differs. mtsUnknown:
+     this process cannot tell (a relay worker maps the level itself; an
+     entry that does not resolve). *)
+  TModelThinkingSupport = (mtsUnknown, mtsNo, mtsYes);
+
+(* What the request builders would do with a level for this entry and model
+   -- the same per-model tables they use (AnthropicThinkStyle,
+   OpenAIReasoningEffort, GeminiThinkingConfig), asked for "high". An empty
+   Model is the entry's own (then the catalog's default). It reads the
+   tables only: a server that later refuses the parameter is not known
+   here. Pure but for the catalog lookup. *)
+function ModelThinkingSupport(Cfg: TConfig;
+  const ProviderName, Model: string): TModelThinkingSupport;
+
 implementation
 
 uses
@@ -114,6 +131,33 @@ begin
     Result := K = 'openai'
   else
     Result := N = 'openai';
+end;
+
+function ModelThinkingSupport(Cfg: TConfig;
+  const ProviderName, Model: string): TModelThinkingSupport;
+var
+  Idx: Integer;
+  Kind, M: string;
+  Spec: TProviderSpec;
+  Takes: Boolean;
+begin
+  Result := mtsUnknown;
+  if (Cfg = nil) or not FindProvider(Cfg, ProviderName, Idx) then Exit;
+  Kind := NormalizeProviderKind(Cfg.Providers[Idx].Kind);
+  if Kind = '' then Kind := NormalizeProviderKind(Cfg.Providers[Idx].Name);
+  if not LookupProvider(Kind, Spec) then Exit;
+  M := Trim(Model);
+  if M = '' then M := FirstNonEmpty(Cfg.Providers[Idx].Model, Spec.DefaultModel);
+  if M = '' then Exit;
+  case Spec.Family of
+    pfAnthropic: Takes := AnthropicThinkStyle(M) <> atsNone;
+    { the name the provider is built with (NewProviderFromConfig): Kind }
+    pfOpenAI:    Takes := OpenAIReasoningEffort(Kind, M, 'high') <> '';
+    pfGemini:    Takes := GeminiThinkingConfig(M, 'high') <> '';
+  else
+    Exit;   { a relay worker maps the level itself; a placeholder sends nothing }
+  end;
+  if Takes then Result := mtsYes else Result := mtsNo;
 end;
 
 function NewProviderFromConfig(Cfg: TConfig; const ProviderName: string;
