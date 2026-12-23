@@ -44,6 +44,7 @@ uses
   PasClaw.Config,
   PasClaw.Providers.Types,
   PasClaw.Session.Store,
+  PasClaw.Session.Subagents,
   PasClaw.Skills.Loader,
   PasClaw.Memory.Distill,
   PasClaw.Memory.Facts,
@@ -197,6 +198,42 @@ begin
   Result.ToolCallId := Id;
 end;
 
+{ A saved subagent conversation whose last run was at When. }
+procedure OldSubagent(const Root: string; When: Int64);
+var
+  Head: TSubagentConv;
+  Run: TSubagentRun;
+  SL: TStringList;
+  S: string;
+  P, Q: Integer;
+begin
+  Head := Default(TSubagentConv);
+  Head.Root := Root;
+  Head.Owner := 'main';
+  Head.Agent := 'worker';
+  Run := Default(TSubagentRun);
+  Run.Handle := Root;
+  Run.Run := 1;
+  Run.State := 'done';
+  Run.Brief := 'old work';
+  AssertTrue(SaveSubagentRun(Head, Run), 'subagent saved');
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(SubagentMetaPath(Root));
+    S := SL.Text;
+    P := Pos('"updated_at" : ', S);
+    AssertTrue(P > 0, 'the record has updated_at');
+    P := P + Length('"updated_at" : ');
+    Q := P;
+    while (Q <= Length(S)) and CharInSet(S[Q], ['0'..'9']) do Inc(Q);
+    S := Copy(S, 1, P - 1) + IntToStr(When) + Copy(S, Q, MaxInt);
+    SL.Text := S;
+    SL.SaveToFile(SubagentMetaPath(Root));
+  finally
+    SL.Free;
+  end;
+end;
+
 procedure TestPass;
 var
   Home, Ws, MemDir, Today, Big, Report, Rendered: string;
@@ -206,6 +243,7 @@ var
   Store: IFactStore;
   NowU: Int64;
   i: Integer;
+  Conv: TSubagentConv;
 begin
   Home := GetHome;
   Ws := JoinPath(Home, 'workspace');
@@ -403,9 +441,15 @@ begin
   AssertTrue(Store.Add(MkFact('another old one', '2019-01-01'), NowU - 10) > 0, 'add expired again');
   Store.Close;
   Store := nil;
+  { a saved subagent conversation past its 30 days, and one that is not }
+  { (the recent one first: saving a new one sweeps too) }
+  OldSubagent('bg-00f4e5', NowU - 3600);
+  OldSubagent('bg-00a11d', NowU - Int64(SubagentKeepDays + 1) * 86400);
   O.DryRun := True;
   O.DoBackup := True;
   AssertTrue(RunMaintenance(O, R, Err), 'dry run runs: ' + Err);
+  AssertEqInt(R.SubagentsRemoved, 1, 'dry run counts the subagent past its retention');
+  AssertTrue(FindSubagentConv('bg-00a11d', Conv), 'and leaves it');
   AssertEqInt(R.FactsRemoved, 0, 'dry run removes nothing');
   AssertEqInt(R.FactsTotalBefore, 2, 'dry run still counts');
   AssertTrue(R.ReportPath = '', 'dry run writes no report');
@@ -427,6 +471,10 @@ begin
   O.DryRun := False;
   O.DoBackup := False;
   AssertTrue(RunMaintenance(O, R, Err), 'second run');
+  AssertEqInt(R.SubagentsRemoved, 1, 'the pass removes the subagent past its retention');
+  AssertTrue(not FindSubagentConv('bg-00a11d', Conv), 'it is gone');
+  AssertTrue(FindSubagentConv('bg-00f4e5', Conv), 'the recent one is kept');
+  AssertContains(RenderMaintenanceReport(O, R), 'subagent conversations past their retention', 'and the report says so');
   AssertEqInt(R.ScarsNew, 0, 'nothing new for SCARS.md');
   AssertEqInt(R.ScarsKnown, 1, 'the anchor is already there');
   AssertContains(R.Recurring[0], '` ' + SectionSign + 'NPM-MISSING', 'cited by its new name');

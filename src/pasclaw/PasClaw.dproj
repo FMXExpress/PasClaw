@@ -333,6 +333,7 @@
         <!-- pkg/session -->
         <DCCReference Include="..\pkg\session\PasClaw.Session.Store.pas"/>
         <DCCReference Include="..\pkg\session\PasClaw.Session.Search.pas"/>
+        <DCCReference Include="..\pkg\session\PasClaw.Session.Subagents.pas"/>
 
         <!-- pkg/identity -->
         <DCCReference Include="..\pkg\identity\PasClaw.Identity.pas"/>

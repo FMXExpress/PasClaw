@@ -113,6 +113,10 @@ type
     FactsTotalBefore, FactsRemoved, FactsActive: Integer;
     Core: array of TCoreFileStat;
     SessionsScanned, Turns, ToolCalls, ToolFailures, ToolMisuses: Integer;
+    { Saved subagent conversations past their retention (the newest
+      SubagentKeepCount, SubagentKeepDays days) that went; in a dry run,
+      that would go. }
+    SubagentsRemoved: Integer;
     InputTokens, OutputTokens: Int64;
     FailureSamples: TArray<string>;
     { One line per recurring pattern, most frequent first, at most
@@ -192,6 +196,7 @@ uses
   PasClaw.Providers.Factory,
   PasClaw.Memory.Facts,
   PasClaw.Session.Store,
+  PasClaw.Session.Subagents,   { SweepSubagentConvs -- their retention }
   PasClaw.Learn,
   PasClaw.Backup;
 
@@ -338,6 +343,14 @@ begin
       Line := Line + ', ' + Plural(R.ToolMisuses, 'misuse', 'misuses');
     L.Add(Line);
     L.Add(Format('- tokens: %d in, %d out', [R.InputTokens, R.OutputTokens]));
+    if R.SubagentsRemoved > 0 then
+    begin
+      if O.DryRun then Line := 'would be removed' else Line := 'removed';
+      L.Add(Format('- subagent conversations past their retention (the newest %d, ' +
+                   '%d days): %d %s',
+                   [SubagentKeepCount, SubagentKeepDays, R.SubagentsRemoved,
+                    Line]));
+    end;
     if Length(R.FailureSamples) > 0 then
     begin
       L.Add('- failure samples:');
@@ -578,6 +591,15 @@ begin
     R.Core[i].Exists := FileExists(JoinPath(MemDir, CoreNames[i]));
     if R.Core[i].Exists then
       R.Core[i].Bytes := SafeReadSize(JoinPath(MemDir, CoreNames[i]));
+  end;
+
+  { 2b. Saved subagent conversations past their retention. Chats are never
+    removed by this pass; these are working records with a stated limit. }
+  try
+    R.SubagentsRemoved := SweepSubagentConvs(O.NowUnix, O.DryRun);
+  except
+    on E: Exception do
+      AddStr(R.Warnings, 'subagent conversations: ' + E.Message);
   end;
 
   { 3 + 3b + 4a. Sessions: stats over SinceDays, recurring patterns over

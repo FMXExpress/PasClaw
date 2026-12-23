@@ -106,6 +106,13 @@ type
        for. What it CAN stop is the thing that actually runs away: a
        loop grinding through its iteration budget. *)
     ShouldCancel:  function: Boolean of object;
+    (* Messages for this loop from whoever started it, sent while it runs:
+       a subagent's parent (spawn_send to a running subagent). Asked at
+       each step's top; a non-empty answer is folded into THAT provider
+       call's system prompt, like steering and for the same reason, under
+       a heading that says who it is from. The callee marks what it
+       returns as delivered -- the loop asks once per step. nil = none. *)
+    OnParentNote:  function: string of object;
     (* Compaction: when the running history (system prompt included)
        estimates above CompactOpts.ThresholdTokens, summarise the older
        portion via Provider.Chat and fold it into LiveOptions.SystemPrompt
@@ -3227,6 +3234,24 @@ begin
     if (Cfg.BackgroundDrainKey <> '') and Assigned(GBackgroundDrainHook) then
     begin
       BgBlock := GBackgroundDrainHook(Cfg.BackgroundDrainKey, 8192);
+      if BgBlock <> '' then
+      begin
+        if LiveOptions.SystemPrompt <> '' then
+          LiveOptions.SystemPrompt := LiveOptions.SystemPrompt + sLineBreak + sLineBreak;
+        LiveOptions.SystemPrompt := LiveOptions.SystemPrompt + BgBlock;
+      end;
+    end;
+
+    (* A note from the agent that started this loop. Folded like the
+       background block: this call only, never the persistent prompt, so a
+       later run of the same conversation does not inherit an old "stop". *)
+    if Assigned(Cfg.OnParentNote) then
+    begin
+      try
+        BgBlock := Cfg.OnParentNote();
+      except
+        BgBlock := '';
+      end;
       if BgBlock <> '' then
       begin
         if LiveOptions.SystemPrompt <> '' then

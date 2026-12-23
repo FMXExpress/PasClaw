@@ -415,6 +415,27 @@ function ListSessions(IncludeBuckets: Boolean = False): TSessionMetaArray;
    we ever need other prefixed-id session conventions. *)
 function IsGatewayBucketSessionId(const Id: string): Boolean;
 
+(* A subagent's saved conversation: an ordinary session file whose id is
+   SubagentSessionPrefix + the handle of its first run ("_subagent_bg-1a2b3c").
+   It is kept in the same store so the same code saves, logs, reads and
+   indexes it, and it is never a chat: ListSessions leaves these out whatever
+   it is asked, so no session list, stats total or search over chats shows
+   one. ListSubagentSessions is the other half. What a subagent's
+   conversation is about (its runs, the chat that owns it) lives in a file
+   beside it; see PasClaw.Session.Subagents. *)
+const
+  SubagentSessionPrefix = '_subagent_';
+function IsSubagentSessionId(const Id: string): Boolean;
+function ListSubagentSessions: TSessionMetaArray;
+
+type
+  TSessionDeletedProc = procedure(const Id: string);
+var
+  (* Called by DeleteSession once a session's files are gone, with its id.
+     PasClaw.Session.Subagents installs one, so that deleting a chat deletes
+     the subagent conversations it owned. nil = nobody listens. *)
+  GSessionDeletedHook: TSessionDeletedProc = nil;
+
 function DeleteSession(const Id: string): Boolean;
 
 { True when every counter in S is zero. }
@@ -2248,7 +2269,13 @@ begin
             (Copy(Id, 1, Length(Prefix)) = Prefix);
 end;
 
-function ListSessions(IncludeBuckets: Boolean = False): TSessionMetaArray;
+function IsSubagentSessionId(const Id: string): Boolean;
+begin
+  Result := (Length(Id) > Length(SubagentSessionPrefix)) and
+            (Copy(Id, 1, Length(SubagentSessionPrefix)) = SubagentSessionPrefix);
+end;
+
+function ListSessionsOfKind(IncludeBuckets, Subagents: Boolean): TSessionMetaArray;
 var
   SR: TSearchRec;
   Pattern, Id: string;
@@ -2271,6 +2298,8 @@ begin
         would show up twice, once as itself and once as a ghost that
         resume could open and quietly diverge from. }
       if IsSessionArchiveId(Id) then Continue;
+      { A subagent's conversation is not a chat, and a chat is not one. }
+      if IsSubagentSessionId(Id) <> Subagents then Continue;
       { Hide gateway bucket sessions from the TUI session pane and
         the `pasclaw session list` / `pasclaw learn` paths -- they
         are stats-only synthetic sessions, never carry messages,
@@ -2312,6 +2341,16 @@ begin
   SortSessionsNewestFirst(Result);
 end;
 
+function ListSessions(IncludeBuckets: Boolean = False): TSessionMetaArray;
+begin
+  Result := ListSessionsOfKind(IncludeBuckets, False);
+end;
+
+function ListSubagentSessions: TSessionMetaArray;
+begin
+  Result := ListSessionsOfKind(False, True);
+end;
+
 function DeleteSession(const Id: string): Boolean;
 var
   Path, LogP: string;
@@ -2337,6 +2376,12 @@ begin
       SysUtils.DeleteFile(LogP);
     ForgetSessionProject(Id);
     LogInfo('session %s deleted', [Id]);
+    if Assigned(GSessionDeletedHook) then
+      try
+        GSessionDeletedHook(Id);
+      except
+        { what a chat owned is best effort; the chat itself is gone }
+      end;
   end;
 end;
 

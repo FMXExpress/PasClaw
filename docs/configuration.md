@@ -354,8 +354,9 @@ Each entry registers a `spawn(agent="<name>", prompt="...")` tool the parent age
 |---|---|---|
 | `mode` | *(none)* | `build`, `plan`, `improve` or `space`: the [mode](./commands.md#agent-modes-build--plan--improve--space) this agent always runs in. A spawn call may ask for a stricter one, never a looser one. Without it the call's `mode` decides (default `build`). |
 | `report` | `true` | Append the closing report instruction (Done / Verified / Not done / Files) to the agent's system prompt. `false` for an agent whose prompt has its own ending. |
+| `persona` | *(none)* | `"<team>/<member>"`, a member of a [team template](./teams.md#personas-for-subagents): this agent starts as that member (its role text leads the system prompt, its model tier applies) unless the call names another `persona`. See [Tools → `persona`](./tools.md#persona-start-as-a-team-member). |
 
-See [Tools → Subagent tools](./tools.md#subagent-tools) for the brief, the report, `mode`, `context` and follow-ups.
+See [Tools → Subagent tools](./tools.md#subagent-tools) for the brief, the report, `mode`, `context`, follow-ups, `persona` and how subagent conversations are saved.
 
 ## Environment variables
 

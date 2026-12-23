@@ -665,6 +665,31 @@ teammate's window when work is assigned, then `tile`; `minimize_all`
 when the board is done. Those are ordinary `desktop` actions — agents
 have always had that tool, nothing had ever told one to use it.
 
+## Personas for subagents
+
+A team member can also be used once, without a team: `spawn` and
+`spawn_background` take `persona: "<team>/<member>"`, and the subagent
+starts with that member's role text at the head of its system prompt.
+
+```json
+{ "agent": "general-purpose", "persona": "software-team/qa",
+  "prompt": "Test the export button: ..." }
+```
+
+- Any template counts, built-in or your own in `workspace/teams/`. The
+  role text is the template's, not that of a team you have already seeded
+  and then edited in `agents`.
+- The member's model tier applies (`fast` means `fast_model`). Its lane,
+  its place under a parent and its board are not used: the subagent has
+  no private memory, claims no task and wakes nobody. It is told so in
+  one line after the role.
+- Tools, step limit and mode are the `agent`'s, and the mode rules for
+  subagents hold unchanged.
+- `spawn_list` with `personas: true` lists every team and member; an
+  unknown name is refused with the same list.
+
+See [Tools → `persona`](./tools.md#persona-start-as-a-team-member).
+
 ## Your own templates
 
 Drop a JSON file in `workspace/teams/`. A user template **overrides a

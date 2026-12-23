@@ -56,7 +56,9 @@ uses
   PasClaw.Tools.Types,
   PasClaw.Providers.Types,
   PasClaw.Session.Store,
-  PasClaw.Session.Search;
+  PasClaw.Session.Search,
+  PasClaw.Session.Subagents,   { a subagent's conversation, by handle }
+  PasClaw.Tools.ToolLoop;      { CurrentDispatchDrainKey: the chat asking }
 
 function ParseStringArg(const ArgsJSON, Field: string; out V: string): Boolean;
 var
@@ -108,12 +110,109 @@ begin
   Result := JoinPath(SessionsDir_, '.search.db');
 end;
 
+(* The chat this call belongs to: what owns a subagent conversation. '' when
+   the call has no chat (an embedder's bare loop), and then no subagent is
+   reachable from it. *)
+function AskingChat: string;
+begin
+  Result := CurrentDispatchDrainKey;
+  if Result = '' then Result := CurrentDispatchSessionKey;
+end;
+
+function SubagentIndexDbPath: string;
+begin
+  Result := JoinPath(SessionsDir_, '.subagents.db');
+end;
+
+(* Matches in the subagent conversations of chat Owner, at most K, as the
+   lines session_search adds under its own. '' when there are none, when
+   Owner owns no subagent, or when the index cannot be opened (the chat
+   search has already said so about its own).
+
+   The index holds every chat's subagents; only Owner's are shown. It is
+   asked for more rows than K, growing, until K of Owner's are found or it
+   has no more. *)
+function SubagentSearchLines(const Owner, Query: string; K: Integer): string;
+var
+  Convs: TSubagentConvArray;
+  Idx: ISessionSearchIndex;
+  Hits: TSessionHitArray;
+  Lines: TStringList;
+  i, j, Want, Shown: Integer;
+  Mine: Boolean;
+  Handle: string;
+begin
+  Result := '';
+  if Owner = '' then Exit;
+  Convs := ListSubagentConvs;
+  Mine := False;
+  for i := 0 to High(Convs) do
+    if SubagentOwnedBy(Convs[i], Owner) then Mine := True;
+  if not Mine then Exit;
+  Idx := NewSubagentSearchIndex;
+  if not Idx.Open(SubagentIndexDbPath) then
+  begin
+    Idx := nil;
+    Exit;
+  end;
+  Lines := TStringList.Create;
+  try
+    Shown := 0;
+    Want := K * 4;
+    try
+      Idx.Sync;
+      repeat
+        Hits := Idx.Search(Query, Want);
+        Lines.Clear;
+        Shown := 0;
+        for i := 0 to High(Hits) do
+        begin
+          if Shown >= K then Break;
+          Handle := '';
+          for j := 0 to High(Convs) do
+            if (SubagentSessionId(Convs[j].Root) = Hits[i].Id) and
+               SubagentOwnedBy(Convs[j], Owner) then
+              Handle := SubagentLastRun(Convs[j]).Handle;
+          if Handle = '' then Continue;
+          if Shown > 0 then Lines.Add('');
+          if Hits[i].Msg > 0 then
+          begin
+            Lines.Add(Format('subagent %s  "%s"  message [%d] (%s)  (bm25=%.3f)',
+                             [Handle, Hits[i].Title, Hits[i].Msg, Hits[i].Role,
+                              Hits[i].Score]));
+            Lines.Add('  ' + Hits[i].Snippet);
+            Lines.Add(Format('  read it: session_read session_id="%s" start=%d',
+                             [Handle, Hits[i].Msg]));
+          end
+          else
+          begin
+            Lines.Add(Format('subagent %s  "%s"  (the title)  (bm25=%.3f)',
+                             [Handle, Hits[i].Title, Hits[i].Score]));
+            Lines.Add('  ' + Hits[i].Snippet);
+            Lines.Add(Format('  read it: session_read session_id="%s"', [Handle]));
+          end;
+          Inc(Shown);
+        end;
+        if (Shown >= K) or (Length(Hits) < Want) or (Want >= 20000) then Break;
+        Want := Want * 4;
+      until False;
+    finally
+      Idx := nil;
+    end;
+    if Shown > 0 then
+      Result := Format('%d message(s) of this chat''s subagents match %s:',
+                       [Shown, Query]) + sLineBreak + sLineBreak + Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
 function Tool_SessionSearch(const ArgsJSON: string; out ErrMsg: string): string;
 const
   DefaultK = 5;
   MaxK     = 25;
 var
-  Query: string;
+  Query, SubLines: string;
   K, i:  Integer;
   Idx:   ISessionSearchIndex;
   Hits:  TSessionHitArray;
@@ -151,8 +250,13 @@ begin
     Idx := nil;  { IInterface release closes the DB }
   end;
 
+  SubLines := SubagentSearchLines(AskingChat, Query, K);
+
   if Length(Hits) = 0 then
+  begin
+    if SubLines <> '' then Exit(SubLines);
     Exit(Format('(no past sessions match %s)', [Query]));
+  end;
 
   Lines := TStringList.Create;
   try
@@ -176,6 +280,7 @@ begin
       if i < High(Hits) then Lines.Add('');
     end;
     Result := Lines.Text;
+    if SubLines <> '' then Result := Result + sLineBreak + SubLines;
   finally
     Lines.Free;
   end;
@@ -197,6 +302,8 @@ var
   Lines: TStringList;
   Idx:  array of Integer;  { message indexes surviving the role/query filter }
   Ords: array of Integer;  { each survivor's ORIGINAL conversation ordinal }
+  Conv: TSubagentConv;     { when the id names a subagent }
+  SubHandle, Who: string;
 begin
   ErrMsg := '';
   Result := '';
@@ -211,6 +318,24 @@ begin
     ErrMsg := 'invalid session id: ' + Id;
     Exit;
   end;
+  (* A subagent, by any handle of its conversation (or its session id).
+     Only the chat that started it reads it: on a gateway the store holds
+     every chat's, and a handle seen elsewhere must not open one. Another
+     chat's reads as unknown. *)
+  SubHandle := '';
+  Conv := Default(TSubagentConv);
+  if LooksLikeSubagentHandle(Id) or IsSubagentSessionId(Id) then
+  begin
+    if (not FindSubagentConv(Id, Conv)) or
+       (not SubagentOwnedBy(Conv, AskingChat)) then
+    begin
+      ErrMsg := 'no such subagent: ' + Id + ' -- spawn_list shows the ' +
+                'subagents of this chat';
+      Exit;
+    end;
+    SubHandle := Id;
+    Id := SubagentSessionId(Conv.Root);
+  end;
   ParseStringArg(ArgsJSON, 'query', Query);   { optional }
   QueryLC := LowerCase(Query);
   Start := ParseIntArg(ArgsJSON, 'start', 1);
@@ -224,6 +349,10 @@ begin
 
   S := TSession.Create(Id);
   try
+    if (not S.MetaExists) and (SubHandle <> '') then
+      Exit(Format('(subagent %s has no saved transcript: its first run %s. ' +
+                  'A transcript is saved when a run ends.)',
+                  [SubHandle, SubagentLastRun(Conv).State]));
     if not S.MetaExists then
     begin
       ErrMsg := 'no such session: ' + Id + ' -- find ids with session_search';
@@ -270,6 +399,15 @@ begin
         RoleStr := ' matching "' + Query + '"'   { reuse the local as a suffix }
       else
         RoleStr := '';
+      if SubHandle <> '' then
+      begin
+        Who := Conv.Agent;
+        if Conv.Persona <> '' then Who := Who + ' as ' + Conv.Persona;
+        Lines.Add(Format('subagent %s  "%s"  (%s, %d run(s), latest %s, %d message(s)%s)',
+          [SubHandle, Conv.Topic, Who, Length(Conv.Runs),
+           SubagentLastRun(Conv).State, Matched, RoleStr]));
+      end
+      else
       Lines.Add(Format('session %s  "%s"  (%s, %d message(s)%s)',
         [S.Meta.Id, S.Meta.Title, S.Meta.Model, Matched, RoleStr]));
       Lines.Add('');
@@ -345,7 +483,7 @@ begin
   T.Schema      :=
     '{"type":"object",' +
     '"properties":{' +
-    '"session_id":{"type":"string","description":"Session id from session_search (e.g. 20260601T134215-a3f4c2e1)."},' +
+    '"session_id":{"type":"string","description":"Session id from session_search (e.g. 20260601T134215-a3f4c2e1), or a subagent handle (bg-...)."},' +
     '"query":{"type":"string","description":"Only return messages containing this substring (case-insensitive)."},' +
     '"start":{"type":"integer","minimum":1,"description":"1-based first message to return (default 1)."},' +
     '"count":{"type":"integer","minimum":1,"maximum":100,"description":"Max messages to return (default 20)."},' +
