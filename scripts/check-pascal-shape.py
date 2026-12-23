@@ -310,7 +310,11 @@ FPC_ONLY = re.compile(r'\b(' + '|'.join(FPC_ONLY_INSTEAD) + r')\b', re.I)
 # nobody edits. Rules 1-3 skip it; rule 4 does not -- dcc64 compiles it, and
 # a SizeInt put in it for the 32-bit FPC builds reached dcc64 (E2003)
 # because the whole file was skipped.
-SKIP = ('localvector/onnxruntime.pas',)
+# LlamaCpp.Llama.pas (the vendored llama-cpp-delphi bindings, compiled into
+# Studio for Win64 only) declares a class nested in TLlama, which rule 3
+# reads as implemented but never declared. Same treatment: rule 4 still runs.
+SKIP = ('localvector/onnxruntime.pas',
+        'vendor/llama-cpp-delphi/LlamaCpp.Llama.pas')
 
 
 def main(argv):

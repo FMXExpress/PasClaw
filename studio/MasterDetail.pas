@@ -21,10 +21,33 @@ uses
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
+  { a model run on this computer and served to the gateway: docs/local-models.md }
+  PasClaw.Client.LocalModel, PasClaw.Client.LocalModel.Host,
+  PasClaw.Client.LocalModel.Files, PasClaw.Client.LocalModel.Worker,
+  PasClaw.Client.LocalModel.Llama,
   PasclawMini;       { the mini bar: Studio made small, over the screen }
 
 type
   TSsPage = class;
+
+  (* One line of the Local models list: a heading, a file in the models
+     folder, a catalog entry, or a repository or a file found on Hugging
+     Face. *)
+  TLmRowKind = (lmkHeader, lmkFile, lmkCatalog, lmkHubRepo, lmkHubFile);
+  TLmRow = record
+    Kind: TLmRowKind;
+    Id: string;          { what keeps the selection across a refill }
+    Key: string;         { the catalog key, when it is a catalog model }
+    RepoId: string;
+    RepoPath: string;
+    FileName: string;    { its name in the models folder }
+    Bytes: Int64;
+    Parts: Integer;
+    Complete: Boolean;   { on disk, whole }
+    Partial: Boolean;    { a download of it was stopped part-way }
+    HubComplete: Boolean;
+    Gated: Boolean;
+  end;
 
   (* One setting drawn from PasClaw.Client.SettingsSchema on a Settings
      page: the field, its row and the control that edits it. *)
@@ -617,6 +640,66 @@ type
     FProviderSecondaryModelSeq: Integer;
     FQueueLabel: TLabel;
     FRefreshButton: TButton;
+    { ---- Local models: a GGUF model run in this process and served to the
+      gateway as a relay worker (docs/local-models.md). All nil where the
+      build has no engine. ---- }
+    FLmHost: TLocalModelHost;
+    FLmWorker: TLocalRelayWorker;
+    FLmDownload: TLocalDownload;
+    FLmQuery: TLocalHubQuery;
+    FLmTimer: TTimer;
+    FLmPage: TVertScrollBox;
+    FLmContent: TLayout;
+    FLmStatusPane: TLayout;
+    FLmBody: TLayout;
+    FLmListPane: TLayout;
+    FLmDetailPane: TLayout;
+    FLmSettingsPane: TLayout;
+    FLmActions: TLayout;
+    FLmDetailActions: TLayout;
+    FLmDllActions: TLayout;
+    FLmTitle: TLabel;
+    FLmMeta: TLabel;
+    FLmServeNote: TLabel;
+    FLmGatewayNote: TLabel;
+    FLmUnloadBtn: TButton;
+    FLmBenchBtn: TButton;
+    FLmUseBtn: TButton;
+    FLmBackBtn: TButton;
+    FLmServeCheck: TCheckBox;
+    FLmList: TListBox;
+    FLmSearchEdit: TEdit;
+    FLmSearchBtn: TButton;
+    FLmDetailTitle: TLabel;
+    FLmDetailMeta: TLabel;
+    FLmProgressNote: TLabel;
+    FLmDetailMemo: TMemo;
+    FLmLoadBtn: TButton;
+    FLmDownloadBtn: TButton;
+    FLmStopBtn: TButton;
+    FLmDeleteBtn: TButton;
+    FLmProgress: TProgressBar;
+    FLmModelsDirEdit: TEdit;
+    FLmDllDirEdit: TEdit;
+    FLmGpuEdit: TEdit;
+    FLmThreadsEdit: TEdit;
+    FLmCtxCombo: TComboBox;
+    FLmFormatCombo: TComboBox;
+    FLmDllNote: TLabel;
+    FLmDllMemo: TMemo;
+    FLmRows: TList<TLmRow>;
+    FLmFilling: Boolean;         { the list or the settings are being filled }
+    FLmWantServe: Boolean;       { "Serve to PasClaw" is on }
+    FLmConfigBusy: Boolean;      { a config read or write is in flight }
+    FLmUsing: Integer;           { the gateway's chats use this model: -1 unknown, 0, 1 }
+    FLmPrevConfig: string;       { what "Switch back" restores }
+    FLmLastHost: TLocalHostState;
+    FLmLastDown: TLocalDownloadState;
+    FLmHubQuery: string;         { the search whose results the list shows }
+    FLmHubRepo: string;          { the repository whose files it shows }
+    FLmHubRepos: TLocalHubRepos;
+    FLmHubFiles: TLocalHubFiles;
+    FLmHubNote: string;
     FRelayAutoRefreshCheck: TCheckBox;
     FRelayLeftPane: TLayout;
     FRelayRightPane: TLayout;
@@ -1111,6 +1194,47 @@ type
     procedure HeaderConnectClick(Sender: TObject);
     procedure BuildProviderSetupPanel(AParent: TFmxObject);
     procedure BuildRelayPanel(AParent: TFmxObject);
+    { ---- Local models ---- }
+    procedure BuildLocalModelsTab;
+    procedure LmActivate;
+    procedure LmShutdown;
+    procedure LmLayout(Sender: TObject);
+    function LmFlow(Row: TLayout; AvailW: Single): Single;
+    function LmButton(AParent: TFmxObject; const Caption, HintText: string;
+      Handler: TNotifyEvent): TButton;
+    procedure LmLoadSettings;
+    procedure LmSaveSettings(Sender: TObject);
+    function LmModelsDir: string;
+    function LmDllCheck: TLocalDllCheck;
+    procedure LmRenderDll;
+    procedure LmRefreshList;
+    function LmSelected(out Row: TLmRow): Boolean;
+    function LmRowPath(const Row: TLmRow): string;
+    function LmRowOnDisk(const Row: TLmRow): Boolean;
+    procedure LmRenderDetail;
+    procedure LmRenderStatus;
+    procedure LmNotice(const Text: string; IsError: Boolean);
+    procedure LmListChange(Sender: TObject);
+    procedure LmTimerTick(Sender: TObject);
+    procedure LmLoadClick(Sender: TObject);
+    procedure LmUnloadClick(Sender: TObject);
+    procedure LmBenchClick(Sender: TObject);
+    procedure LmServeClick(Sender: TObject);
+    procedure LmStartServing;
+    procedure LmUseClick(Sender: TObject);
+    procedure LmBackClick(Sender: TObject);
+    procedure LmSwitchGateway(ToLocal: Boolean);
+    procedure LmCheckGateway;
+    procedure LmDownloadClick(Sender: TObject);
+    procedure LmStopClick(Sender: TObject);
+    procedure LmDeleteClick(Sender: TObject);
+    procedure LmSearchClick(Sender: TObject);
+    procedure LmSearchKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: WideChar; Shift: TShiftState);
+    procedure LmBrowseModelsClick(Sender: TObject);
+    procedure LmBrowseDllClick(Sender: TObject);
+    procedure LmOpenReleasesClick(Sender: TObject);
+    procedure LmRefreshClick(Sender: TObject);
     procedure BuildSkillsPanel(AParent: TFmxObject);
     procedure BuildStatsPanel(AParent: TFmxObject);
     procedure BuildVaultPanel(AParent: TFmxObject);
@@ -1951,10 +2075,11 @@ var
 
 implementation
 
-{$IFDEF MSWINDOWS}
 uses
-  FMX.Platform.Win;   { FormToHWND: the hotkey's bar brings this window forward }
-{$ENDIF}
+  {$IFDEF MSWINDOWS}
+  FMX.Platform.Win,   { FormToHWND: the hotkey's bar brings this window forward }
+  {$ENDIF}
+  PasClaw.Client.Api;   { the gateway's config, for Local models' "Use for chats" }
 
 {$R *.fmx}
 
@@ -3574,6 +3699,8 @@ begin
   FreeAndNil(FSsConfig);
   FreeAndNil(FSsSaving);
   FreeAndNil(FSsCards);
+  { the local model: its worker, downloads and threads end before the form's controls go }
+  LmShutdown;
   { the computer's threads and strip first: they call back into the form }
   FreeAndNil(FComputer);
   { nothing from the hotkey, the bar or the tray while the rest goes }
@@ -6904,6 +7031,9 @@ begin
     'Workers that run models on their own hardware and pull this gateway''s requests.');
   BuildRelayPanel(EndpointBar.Parent);
 
+  { a model run on this computer, served to the gateway as a relay worker }
+  BuildLocalModelsTab;
+
   EndpointBar := BuildEndpointTab('settings', 'Settings', CONFIG_SAVED_ENDPOINT,
     'The gateway connection, model providers, and every config setting under Advanced.');
 
@@ -8695,6 +8825,11 @@ begin
   if SameText(ActiveCaption, 'Relay') then
   begin
     RelayRefreshClick(nil);
+    Exit;
+  end;
+  if SameText(ActiveCaption, 'Local models') then
+  begin
+    LmActivate;
     Exit;
   end;
   if SameText(ActiveCaption, 'Settings') then
@@ -47252,6 +47387,1524 @@ begin
       Result.Reply := Result.Reply + #10;
     Result.Reply := Result.Reply + Part;
   end;
+end;
+
+(* ---- Local models (docs/local-models.md) ----
+
+   A GGUF model run inside Studio by llama.cpp, and served to the gateway
+   Studio is connected to as a relay worker: the gateway keeps the agent
+   loop, the tools and the sessions, and asks this window for the text.
+
+   Everything that is not a control is in PasClaw.Client.LocalModel and its
+   Host, Files, Worker and Llama units, which have their own tests. The
+   model, a download, a search and the worker each run on a thread of their
+   own and hand this page a copy of their state; LmTimerTick draws it. No
+   handler here waits for the model.
+
+   The page is one column that scrolls down, so nothing is cut off in a
+   small window: the status and its actions, the models with the selected
+   one's details (side by side, or one above the other under 820 px), the
+   settings, the DLLs. Rows of buttons wrap (LmFlow). *)
+
+const
+  LM_TAB = 'Local models';
+  LM_KEY = 'local models';
+  LM_INI = 'local_models';
+  LM_COMPACT_W = 820;   { the list and the details stack below this }
+  LM_NARROW_W = 560;
+  LM_SHORT_H = 520;
+
+procedure TMasterDetailForm.BuildLocalModelsTab;
+var
+  Tab: TTabItem;
+  Info, Notice, L: TLabel;
+  Holder, Row: TLayout;
+  Btn: TButton;
+  I: Integer;
+begin
+  Tab := TTabItem.Create(Self);
+  Tab.Parent := FTabControl;
+  Tab.Text := LM_TAB;
+  AddNavigationButton(Tab.Text);
+
+  Info := TLabel.Create(Self);
+  Info.Parent := Tab;
+  Info.Align := TAlignLayout.Top;
+  Info.Height := ROW_TEXT;
+  Info.Text := 'Run a model on this computer and let PasClaw use it. ' +
+    'Nothing leaves the machine except the downloads you start.';
+  Info.Hint := Info.Text;
+  Info.ShowHint := True;
+  StyleLabel(Info, UI_MUTED, TXT_BODY, False);
+  ClipLabel(Info);
+  SetControlMargins(Info, GAP_M, GAP_S, GAP_M, 0);
+
+  Notice := TLabel.Create(Self);
+  Notice.Parent := Tab;
+  Notice.Align := TAlignLayout.Top;
+  Notice.Height := ROW_TEXT;
+  Notice.Visible := False;
+  Notice.ShowHint := True;
+  Notice.WordWrap := False;
+  Notice.TextSettings.Trimming := TTextTrimming.Character;
+  Notice.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(Notice, UI_WARN, TXT_BODY, False);
+  SetControlMargins(Notice, GAP_M, 0, GAP_M, 0);
+  FTabNotices.AddOrSetValue(LM_KEY, Notice);
+
+  FLmUsing := -1;
+  if not LocalEngineSupported then
+  begin
+    { Win32, macOS, Linux: the engine is not in this build. Say so, and
+      what to do, and build nothing that could not work. }
+    L := TLabel.Create(Self);
+    L.Parent := Tab;
+    L.Align := TAlignLayout.Top;
+    L.Height := ROW_TEXT * 2;
+    L.WordWrap := True;
+    L.Text := LOCAL_UNSUPPORTED;
+    StyleLabel(L, UI_CHROME_TEXT, TXT_TITLE, True);
+    SetControlMargins(L, GAP_M, GAP_M, GAP_M, 0);
+    L := TLabel.Create(Self);
+    L.Parent := Tab;
+    L.Align := TAlignLayout.Top;
+    L.Height := ROW_TEXT * 4;
+    L.WordWrap := True;
+    L.TextSettings.VertAlign := TTextAlign.Leading;
+    L.Text := 'The engine is llama.cpp, loaded from 64-bit Windows DLLs. ' +
+      'On this computer, run a model with another program and connect it ' +
+      'on the Relay tab, or point a provider at its address in Settings.';
+    StyleLabel(L, UI_MUTED, TXT_BODY, False);
+    SetControlMargins(L, GAP_M, GAP_XS, GAP_M, 0);
+    Exit;
+  end;
+
+  FLmRows := TList<TLmRow>.Create;
+  FLmHost := TLocalModelHost.Create(CreateLlamaEngine, True);
+  FLmWorker := TLocalRelayWorker.Create(FLmHost);
+  FLmQuery := TLocalHubQuery.Create(LOCAL_HUB_BASE);
+  FLmLastHost := lhEmpty;
+  FLmLastDown := ldIdle;
+
+  FLmPage := TVertScrollBox.Create(Self);
+  FLmPage.Parent := Tab;
+  FLmPage.Align := TAlignLayout.Client;
+  SetControlMargins(FLmPage, GAP_M, GAP_S, GAP_XS, GAP_S);
+  FLmPage.OnResize := LmLayout;
+
+  FLmContent := TLayout.Create(Self);
+  FLmContent.Parent := FLmPage;
+  FLmContent.Align := TAlignLayout.Top;
+  FLmContent.Height := 900;
+
+  { ---- status ---- }
+  FLmStatusPane := TLayout.Create(Self);
+  FLmStatusPane.Parent := FLmContent;
+  StackTop(FLmStatusPane);
+  FLmStatusPane.Align := TAlignLayout.Top;
+  SetControlPadding(FLmStatusPane, GAP_M, GAP_S, GAP_M, GAP_S);
+  SetControlMargins(FLmStatusPane, 0, 0, GAP_S, GAP_S);
+  AddPanelChrome(FLmStatusPane, False);
+
+  FLmTitle := TLabel.Create(Self);
+  FLmTitle.Parent := FLmStatusPane;
+  StackTop(FLmTitle);
+  FLmTitle.Align := TAlignLayout.Top;
+  FLmTitle.Height := H_INPUT;
+  FLmTitle.Text := 'No model loaded';
+  FLmTitle.TextSettings.VertAlign := TTextAlign.Center;
+  FLmTitle.ShowHint := True;
+  StyleLabel(FLmTitle, UI_CHROME_TEXT, TXT_TITLE, True);
+  ClipLabel(FLmTitle);
+
+  FLmMeta := TLabel.Create(Self);
+  FLmMeta.Parent := FLmStatusPane;
+  StackTop(FLmMeta);
+  FLmMeta.Align := TAlignLayout.Top;
+  FLmMeta.Height := ROW_TEXT * 2;
+  FLmMeta.WordWrap := True;
+  FLmMeta.TextSettings.VertAlign := TTextAlign.Leading;
+  FLmMeta.ShowHint := True;
+  StyleLabel(FLmMeta, UI_MUTED, TXT_BODY, False);
+
+  FLmServeNote := TLabel.Create(Self);
+  FLmServeNote.Parent := FLmStatusPane;
+  StackTop(FLmServeNote);
+  FLmServeNote.Align := TAlignLayout.Top;
+  FLmServeNote.Height := ROW_TEXT;
+  FLmServeNote.ShowHint := True;
+  FLmServeNote.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FLmServeNote, UI_CHROME_TEXT, TXT_BODY, False);
+  ClipLabel(FLmServeNote);
+
+  FLmGatewayNote := TLabel.Create(Self);
+  FLmGatewayNote.Parent := FLmStatusPane;
+  StackTop(FLmGatewayNote);
+  FLmGatewayNote.Align := TAlignLayout.Top;
+  FLmGatewayNote.Height := ROW_TEXT;
+  FLmGatewayNote.ShowHint := True;
+  FLmGatewayNote.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FLmGatewayNote, UI_MUTED, TXT_BODY, False);
+  ClipLabel(FLmGatewayNote);
+
+  FLmActions := TLayout.Create(Self);
+  FLmActions.Parent := FLmStatusPane;
+  StackTop(FLmActions);
+  FLmActions.Align := TAlignLayout.Top;
+  FLmActions.Height := ROW_BAR;
+
+  FLmUnloadBtn := LmButton(FLmActions, 'Unload',
+    'Free the model''s memory. Serving stops.', LmUnloadClick);
+  FLmBenchBtn := LmButton(FLmActions, 'Benchmark',
+    'Generate ' + IntToStr(LOCAL_BENCH_TOKENS) + ' tokens and measure the speed', LmBenchClick);
+  FLmServeCheck := TCheckBox.Create(Self);
+  FLmServeCheck.Parent := FLmActions;
+  FLmServeCheck.Text := 'Serve to PasClaw';
+  FLmServeCheck.Hint := 'Connect to the gateway Studio is connected to and answer ' +
+    'its requests with the loaded model';
+  FLmServeCheck.ShowHint := True;
+  FLmServeCheck.Width := Ceil(MeasuredWidth(FLmServeCheck.Text, TXT_BODY)) + 40;
+  FLmServeCheck.Height := H_INPUT;
+  FLmServeCheck.OnChange := LmServeClick;
+  FLmUseBtn := LmButton(FLmActions, 'Use for chats',
+    'Set the gateway''s provider and model to this one, and its context ' +
+    'window to the model''s', LmUseClick);
+  FLmBackBtn := LmButton(FLmActions, 'Switch back',
+    'Give the gateway back the provider and model it had before', LmBackClick);
+
+  { ---- the models and the selected one ---- }
+  FLmBody := TLayout.Create(Self);
+  FLmBody.Parent := FLmContent;
+  StackTop(FLmBody);
+  FLmBody.Align := TAlignLayout.Top;
+  SetControlMargins(FLmBody, 0, 0, GAP_S, GAP_S);
+
+  FLmListPane := TLayout.Create(Self);
+  FLmListPane.Parent := FLmBody;
+  FLmListPane.Align := TAlignLayout.Left;
+  SetControlPadding(FLmListPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(FLmListPane, True);
+  AddSectionHeader(FLmListPane, 'Models');
+
+  Row := TLayout.Create(Self);
+  Row.Parent := FLmListPane;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := ROW_FORM;
+  SetControlMargins(Row, 0, 0, 0, GAP_XS);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Refresh';
+  Btn.OnClick := LmRefreshClick;
+  SetIconButton(Btn, 'refreshtoolbutton', 'Read the models folder again', 'Refresh');
+  SetControlMargins(Btn, GAP_XS, 0, 0, 0);
+
+  FLmSearchBtn := TButton.Create(Self);
+  FLmSearchBtn.Parent := Row;
+  FLmSearchBtn.Align := TAlignLayout.Right;
+  FLmSearchBtn.Width := BTN_W_S;
+  FLmSearchBtn.Text := 'Search';
+  FLmSearchBtn.Hint := 'Search Hugging Face for GGUF models';
+  FLmSearchBtn.ShowHint := True;
+  FLmSearchBtn.OnClick := LmSearchClick;
+  SetControlMargins(FLmSearchBtn, GAP_XS, 0, 0, 0);
+
+  FLmSearchEdit := TEdit.Create(Self);
+  FLmSearchEdit.Parent := Row;
+  FLmSearchEdit.Align := TAlignLayout.Client;
+  FLmSearchEdit.TextPrompt := 'Search Hugging Face';
+  FLmSearchEdit.Hint := 'Searches huggingface.co for GGUF models when you press Search';
+  FLmSearchEdit.ShowHint := True;
+  FLmSearchEdit.OnKeyDown := LmSearchKeyDown;
+
+  FLmList := TListBox.Create(Self);
+  FLmList.Parent := FLmListPane;
+  FLmList.Align := TAlignLayout.Client;
+  FLmList.OnChange := LmListChange;
+
+  FLmDetailPane := TLayout.Create(Self);
+  FLmDetailPane.Parent := FLmBody;
+  FLmDetailPane.Align := TAlignLayout.Client;
+  SetControlPadding(FLmDetailPane, GAP_S, GAP_S, GAP_S, GAP_S);
+  AddPanelChrome(FLmDetailPane, True);
+
+  FLmDetailTitle := TLabel.Create(Self);
+  FLmDetailTitle.Parent := FLmDetailPane;
+  StackTop(FLmDetailTitle);
+  FLmDetailTitle.Align := TAlignLayout.Top;
+  FLmDetailTitle.Height := H_INPUT;
+  FLmDetailTitle.Text := 'No model selected';
+  FLmDetailTitle.ShowHint := True;
+  FLmDetailTitle.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FLmDetailTitle, UI_CHROME_TEXT, TXT_TITLE, True);
+  ClipLabel(FLmDetailTitle);
+
+  FLmDetailMeta := TLabel.Create(Self);
+  FLmDetailMeta.Parent := FLmDetailPane;
+  StackTop(FLmDetailMeta);
+  FLmDetailMeta.Align := TAlignLayout.Top;
+  FLmDetailMeta.Height := ROW_TEXT;
+  FLmDetailMeta.ShowHint := True;
+  FLmDetailMeta.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FLmDetailMeta, UI_MUTED, TXT_BODY, False);
+  ClipLabel(FLmDetailMeta);
+
+  FLmProgress := TProgressBar.Create(Self);
+  FLmProgress.Parent := FLmDetailPane;
+  FLmProgress.Align := TAlignLayout.Bottom;
+  FLmProgress.Height := 6;
+  FLmProgress.Min := 0;
+  FLmProgress.Max := 100;
+  FLmProgress.Visible := False;
+  SetControlMargins(FLmProgress, 0, GAP_XS, 0, 0);
+
+  FLmProgressNote := TLabel.Create(Self);
+  FLmProgressNote.Parent := FLmDetailPane;
+  FLmProgressNote.Align := TAlignLayout.Bottom;
+  FLmProgressNote.Height := ROW_TEXT;
+  FLmProgressNote.ShowHint := True;
+  FLmProgressNote.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FLmProgressNote, UI_MUTED, TXT_BODY, False);
+  ClipLabel(FLmProgressNote);
+
+  FLmDetailActions := TLayout.Create(Self);
+  FLmDetailActions.Parent := FLmDetailPane;
+  FLmDetailActions.Align := TAlignLayout.Bottom;
+  FLmDetailActions.Height := ROW_BAR;
+  SetControlMargins(FLmDetailActions, 0, GAP_XS, 0, 0);
+  FLmLoadBtn := LmButton(FLmDetailActions, 'Load',
+    'Load this model into memory with the settings below', LmLoadClick);
+  FLmDownloadBtn := LmButton(FLmDetailActions, 'Download',
+    'Download this model from huggingface.co into the models folder', LmDownloadClick);
+  FLmStopBtn := LmButton(FLmDetailActions, 'Stop download',
+    'Stop the download. What has arrived is kept, and Download continues it.', LmStopClick);
+  FLmDeleteBtn := LmButton(FLmDetailActions, 'Delete',
+    'Delete this model''s files from the models folder', LmDeleteClick);
+
+  FLmDetailMemo := TMemo.Create(Self);
+  FLmDetailMemo.Parent := FLmDetailPane;
+  FLmDetailMemo.Align := TAlignLayout.Client;
+  FLmDetailMemo.ReadOnly := True;
+  FLmDetailMemo.WordWrap := True;
+  FLmDetailMemo.Lines.Text := 'Choose a model on the list. Small ones run on ' +
+    'any computer; the list says how much memory each needs.';
+  SetControlMargins(FLmDetailMemo, 0, GAP_XS, 0, 0);
+
+  { ---- settings ---- }
+  FLmSettingsPane := TLayout.Create(Self);
+  FLmSettingsPane.Parent := FLmContent;
+  StackTop(FLmSettingsPane);
+  FLmSettingsPane.Align := TAlignLayout.Top;
+  SetControlPadding(FLmSettingsPane, GAP_M, GAP_S, GAP_M, GAP_S);
+  SetControlMargins(FLmSettingsPane, 0, 0, GAP_S, GAP_S);
+  AddPanelChrome(FLmSettingsPane, False);
+  AddSectionHeader(FLmSettingsPane, 'Settings (used at the next Load)');
+
+  Holder := TLayout.Create(Self);
+  FLmModelsDirEdit := TEdit.Create(Self);
+  FLmModelsDirEdit.Parent := Holder;
+  FLmModelsDirEdit.Align := TAlignLayout.Client;
+  FLmModelsDirEdit.Hint := 'Where downloaded models are kept';
+  FLmModelsDirEdit.ShowHint := True;
+  FLmModelsDirEdit.OnChange := LmSaveSettings;
+  Btn := TButton.Create(Self);
+  Btn.Parent := Holder;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Browse';
+  Btn.Hint := 'Choose the models folder';
+  Btn.ShowHint := True;
+  Btn.OnClick := LmBrowseModelsClick;
+  SetControlMargins(Btn, GAP_XS, 0, 0, 0);
+  AddFormRow(FLmSettingsPane, 'Models folder', Holder, 0);
+
+  Holder := TLayout.Create(Self);
+  FLmDllDirEdit := TEdit.Create(Self);
+  FLmDllDirEdit.Parent := Holder;
+  FLmDllDirEdit.Align := TAlignLayout.Client;
+  FLmDllDirEdit.TextPrompt := 'the llamacpp folder beside Studio';
+  FLmDllDirEdit.Hint := 'The folder with llama.dll and the DLLs it needs. Empty: ' +
+    'the llamacpp folder beside PasclawStudio.exe, then the exe''s own folder.';
+  FLmDllDirEdit.ShowHint := True;
+  FLmDllDirEdit.OnChange := LmSaveSettings;
+  Btn := TButton.Create(Self);
+  Btn.Parent := Holder;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.Text := 'Browse';
+  Btn.Hint := 'Choose the folder with the llama.cpp DLLs';
+  Btn.ShowHint := True;
+  Btn.OnClick := LmBrowseDllClick;
+  SetControlMargins(Btn, GAP_XS, 0, 0, 0);
+  AddFormRow(FLmSettingsPane, 'DLL folder', Holder, 0);
+
+  FLmCtxCombo := TComboBox.Create(Self);
+  FLmCtxCombo.Items.Add('2048');
+  FLmCtxCombo.Items.Add('4096');
+  FLmCtxCombo.Items.Add('8192');
+  FLmCtxCombo.Items.Add('16384');
+  FLmCtxCombo.Items.Add('32768');
+  FLmCtxCombo.ItemIndex := 1;
+  FLmCtxCombo.Hint := 'How many tokens of conversation the model sees. PasClaw''s ' +
+    'own instructions take about 1,500, so 4096 is the least that is useful; ' +
+    'more needs more memory.';
+  FLmCtxCombo.ShowHint := True;
+  FLmCtxCombo.OnChange := LmSaveSettings;
+  AddFormRow(FLmSettingsPane, 'Context size', FLmCtxCombo, 120);
+
+  FLmGpuEdit := TEdit.Create(Self);
+  FLmGpuEdit.Text := '0';
+  FLmGpuEdit.FilterChar := '-0123456789';
+  FLmGpuEdit.Hint := 'Layers to run on the graphics card: 0 for none, -1 for all. ' +
+    'Needs a GPU build of the DLLs (CUDA).';
+  FLmGpuEdit.ShowHint := True;
+  FLmGpuEdit.OnChange := LmSaveSettings;
+  AddFormRow(FLmSettingsPane, 'GPU layers', FLmGpuEdit, 120);
+
+  FLmThreadsEdit := TEdit.Create(Self);
+  FLmThreadsEdit.Text := '0';
+  FLmThreadsEdit.FilterChar := '0123456789';
+  FLmThreadsEdit.Hint := 'CPU threads: 0 lets llama.cpp choose (half the cores)';
+  FLmThreadsEdit.ShowHint := True;
+  FLmThreadsEdit.OnChange := LmSaveSettings;
+  AddFormRow(FLmSettingsPane, 'Threads', FLmThreadsEdit, 120);
+
+  FLmFormatCombo := TComboBox.Create(Self);
+  FLmFormatCombo.Items.Add('Automatic');
+  for I := 0 to LocalChatFormatCount - 1 do
+    FLmFormatCombo.Items.Add(LocalChatFormatName(I));
+  FLmFormatCombo.ItemIndex := 0;
+  FLmFormatCombo.Hint := 'How the conversation is written out for the model. ' +
+    'Automatic takes the catalog''s, else guesses from the file name, else ' +
+    'chatml. Change it when replies come out garbled.';
+  FLmFormatCombo.ShowHint := True;
+  FLmFormatCombo.OnChange := LmSaveSettings;
+  AddFormRow(FLmSettingsPane, 'Chat format', FLmFormatCombo, 200);
+
+  L := AddSectionHeader(FLmSettingsPane, 'llama.cpp DLLs');
+  SetControlMargins(L, 0, GAP_S, 0, GAP_XS);
+
+  FLmDllNote := TLabel.Create(Self);
+  FLmDllNote.Parent := FLmSettingsPane;
+  StackTop(FLmDllNote);
+  FLmDllNote.Align := TAlignLayout.Top;
+  FLmDllNote.Height := ROW_TEXT * 3;
+  FLmDllNote.WordWrap := True;
+  FLmDllNote.ShowHint := True;
+  FLmDllNote.TextSettings.VertAlign := TTextAlign.Leading;
+  StyleLabel(FLmDllNote, UI_CHROME_TEXT, TXT_BODY, False);
+
+  FLmDllMemo := TMemo.Create(Self);
+  FLmDllMemo.Parent := FLmSettingsPane;
+  StackTop(FLmDllMemo);
+  FLmDllMemo.Align := TAlignLayout.Top;
+  FLmDllMemo.Height := 190;
+  FLmDllMemo.ReadOnly := True;
+  FLmDllMemo.WordWrap := True;
+  FLmDllMemo.Lines.Text := LocalDllHelpText;
+  SetControlMargins(FLmDllMemo, 0, GAP_XS, 0, 0);
+
+  FLmDllActions := TLayout.Create(Self);
+  FLmDllActions.Parent := FLmSettingsPane;
+  StackTop(FLmDllActions);
+  FLmDllActions.Align := TAlignLayout.Top;
+  FLmDllActions.Height := ROW_BAR;
+  SetControlMargins(FLmDllActions, 0, GAP_XS, 0, 0);
+  LmButton(FLmDllActions, 'Open the download page',
+    'Opens ' + LOCAL_DLL_RELEASES_URL + ' in your browser. Studio downloads no DLLs itself.',
+    LmOpenReleasesClick);
+  LmButton(FLmDllActions, 'Check again',
+    'Look in the DLL folder again', LmRefreshClick);
+
+  FLmTimer := TTimer.Create(Self);
+  FLmTimer.Interval := 400;
+  FLmTimer.Enabled := False;
+  FLmTimer.OnTimer := LmTimerTick;
+
+  LmLoadSettings;
+  FLmDownload := TLocalDownload.Create(LOCAL_HUB_BASE, LmModelsDir);
+  LmRenderDll;
+  LmRefreshList;
+  LmRenderStatus;
+  LmRenderDetail;
+end;
+
+function TMasterDetailForm.LmButton(AParent: TFmxObject; const Caption,
+  HintText: string; Handler: TNotifyEvent): TButton;
+begin
+  Result := TButton.Create(Self);
+  Result.Parent := AParent;
+  Result.Text := Caption;
+  Result.Hint := HintText;
+  Result.ShowHint := True;
+  Result.Height := H_INPUT;
+  Result.Width := Max(BTN_W_S, Ceil(MeasuredWidth(Caption, TXT_BODY)) + 28);
+  Result.OnClick := Handler;
+end;
+
+function TMasterDetailForm.LmFlow(Row: TLayout; AvailW: Single): Single;
+{ Lays a row's controls out left to right and starts a new line when the
+  next one does not fit: a toolbar that wraps instead of running off the
+  side. Returns the height it took. }
+var
+  I: Integer;
+  C: TControl;
+  X, Y: Single;
+begin
+  X := 0;
+  Y := 0;
+  if AvailW < 80 then
+    AvailW := 80;
+  for I := 0 to Row.ControlsCount - 1 do
+  begin
+    C := Row.Controls[I];
+    if not C.Visible then
+      Continue;
+    if (X > 0) and (X + C.Width > AvailW) then
+    begin
+      X := 0;
+      Y := Y + ROW_BAR;
+    end;
+    C.SetBounds(X, Y + (ROW_BAR - C.Height) / 2, C.Width, C.Height);
+    X := X + C.Width + GAP_S;
+  end;
+  Result := Y + ROW_BAR;
+end;
+
+procedure TMasterDetailForm.LmLayout(Sender: TObject);
+var
+  W, InnerW, H, ListH, DetailH: Single;
+  Compact, Small: Boolean;
+begin
+  if (FLmPage = nil) or (FLmContent = nil) or (FLmSettingsPane = nil) then
+    Exit;
+  { the scroll bar's own width stays free, so nothing sits under it }
+  W := FLmPage.Width - 14;
+  if W < 200 then
+    W := 200;
+  Compact := Self.ClientWidth < LM_COMPACT_W;
+  Small := (Self.ClientWidth < LM_NARROW_W) or (Self.ClientHeight < LM_SHORT_H);
+
+  InnerW := W - GAP_S - 2 * GAP_M;
+  FLmActions.Height := LmFlow(FLmActions, InnerW);
+  FLmStatusPane.Height := 2 * GAP_S + FLmTitle.Height + FLmMeta.Height +
+    FLmServeNote.Height + FLmGatewayNote.Height + FLmActions.Height;
+
+  if Compact then
+  begin
+    ListH := IfThen(Small, 190, 240);
+    FLmListPane.Align := TAlignLayout.Top;
+    FLmListPane.Height := ListH;
+    SetControlMargins(FLmListPane, 0, 0, 0, GAP_S);
+    InnerW := W - GAP_S - 2 * GAP_S;
+    FLmDetailActions.Height := LmFlow(FLmDetailActions, InnerW);
+    DetailH := 2 * GAP_S + H_INPUT + ROW_TEXT + FLmDetailActions.Height +
+      ROW_TEXT + 10 + IfThen(Small, 110, 150);
+    FLmBody.Height := ListH + GAP_S + DetailH;
+  end
+  else
+  begin
+    FLmListPane.Align := TAlignLayout.Left;
+    FLmListPane.Width := Max(300, Round((W - GAP_S) * 0.44));
+    SetControlMargins(FLmListPane, 0, 0, GAP_S, 0);
+    InnerW := W - GAP_S - FLmListPane.Width - GAP_S - 2 * GAP_S;
+    FLmDetailActions.Height := LmFlow(FLmDetailActions, InnerW);
+    FLmBody.Height := 360;
+  end;
+
+  InnerW := W - GAP_S - 2 * GAP_M;
+  FLmDllActions.Height := LmFlow(FLmDllActions, InnerW);
+  { the header, six form rows, the DLL header, its note, the help and the
+    buttons under it }
+  H := 2 * GAP_S + (ROW_TEXT + GAP_XS) + 6 * (ROW_FORM + GAP_XS) +
+    (ROW_TEXT + GAP_S + GAP_XS) + FLmDllNote.Height +
+    (FLmDllMemo.Height + GAP_XS) + (FLmDllActions.Height + GAP_XS);
+  FLmSettingsPane.Height := H;
+
+  FLmContent.Height := FLmStatusPane.Height + GAP_S + FLmBody.Height + GAP_S +
+    FLmSettingsPane.Height + GAP_S;
+end;
+
+procedure TMasterDetailForm.LmNotice(const Text: string; IsError: Boolean);
+begin
+  ShowTabNotice(LM_KEY, Text, IsError);
+end;
+
+procedure TMasterDetailForm.LmLoadSettings;
+var
+  Ini: TIniFile;
+  Fmt: string;
+  I: Integer;
+begin
+  if FLmModelsDirEdit = nil then
+    Exit;
+  FLmFilling := True;
+  Ini := TIniFile.Create(FConfigFile);
+  try
+    FLmModelsDirEdit.Text := Ini.ReadString(LM_INI, 'models_dir', LocalDefaultModelsDir);
+    FLmDllDirEdit.Text := Ini.ReadString(LM_INI, 'dll_dir', '');
+    I := FLmCtxCombo.Items.IndexOf(IntToStr(ClampCtx(Ini.ReadInteger(LM_INI, 'n_ctx',
+      LOCAL_CTX_DEFAULT))));
+    if I < 0 then
+      I := 1;
+    FLmCtxCombo.ItemIndex := I;
+    FLmGpuEdit.Text := IntToStr(ClampGpuLayers(Ini.ReadInteger(LM_INI, 'gpu_layers', 0)));
+    FLmThreadsEdit.Text := IntToStr(ClampThreads(Ini.ReadInteger(LM_INI, 'threads', 0),
+      TThread.ProcessorCount));
+    Fmt := Ini.ReadString(LM_INI, 'chat_format', '');
+    I := FLmFormatCombo.Items.IndexOf(Fmt);
+    if I < 1 then
+      I := 0;
+    FLmFormatCombo.ItemIndex := I;
+    FLmPrevConfig := DecodeIniText(Ini.ReadString(LM_INI, 'previous_config', ''));
+  finally
+    Ini.Free;
+    FLmFilling := False;
+  end;
+end;
+
+procedure TMasterDetailForm.LmSaveSettings(Sender: TObject);
+var
+  Ini: TIniFile;
+  Fmt: string;
+begin
+  if FLmFilling or (FLmModelsDirEdit = nil) then
+    Exit;
+  Fmt := '';
+  if FLmFormatCombo.ItemIndex > 0 then
+    Fmt := FLmFormatCombo.Items[FLmFormatCombo.ItemIndex];
+  Ini := TIniFile.Create(FConfigFile);
+  try
+    Ini.WriteString(LM_INI, 'models_dir', Trim(FLmModelsDirEdit.Text));
+    Ini.WriteString(LM_INI, 'dll_dir', Trim(FLmDllDirEdit.Text));
+    Ini.WriteInteger(LM_INI, 'n_ctx', ClampCtx(StrToIntDef(
+      FLmCtxCombo.Items[Max(0, FLmCtxCombo.ItemIndex)], LOCAL_CTX_DEFAULT)));
+    Ini.WriteInteger(LM_INI, 'gpu_layers', ClampGpuLayers(StrToIntDef(Trim(FLmGpuEdit.Text), 0)));
+    Ini.WriteInteger(LM_INI, 'threads', ClampThreads(StrToIntDef(Trim(FLmThreadsEdit.Text), 0),
+      TThread.ProcessorCount));
+    Ini.WriteString(LM_INI, 'chat_format', Fmt);
+    Ini.WriteString(LM_INI, 'previous_config', EncodeIniText(FLmPrevConfig));
+  finally
+    Ini.Free;
+  end;
+  if Sender = FLmDllDirEdit then
+    LmRenderDll;
+  if (Sender = FLmModelsDirEdit) and (FLmDownload <> nil) and not FLmDownload.Busy then
+  begin
+    { a download in hand keeps the folder it started with }
+    FreeAndNil(FLmDownload);
+    FLmDownload := TLocalDownload.Create(LOCAL_HUB_BASE, LmModelsDir);
+    LmRefreshList;
+  end;
+  if Sender = FLmCtxCombo then
+    LmRenderDetail;   { the memory estimate follows the window }
+end;
+
+function TMasterDetailForm.LmModelsDir: string;
+begin
+  Result := '';
+  if FLmModelsDirEdit <> nil then
+    Result := Trim(FLmModelsDirEdit.Text);
+  if Result = '' then
+    Result := LocalDefaultModelsDir;
+end;
+
+function TMasterDetailForm.LmDllCheck: TLocalDllCheck;
+begin
+  Result := FindLlamaDir(LlamaDllDirs(Trim(FLmDllDirEdit.Text),
+    ExtractFilePath(ParamStr(0))));
+end;
+
+procedure TMasterDetailForm.LmRenderDll;
+var
+  C: TLocalDllCheck;
+begin
+  if FLmDllNote = nil then
+    Exit;
+  C := LmDllCheck;
+  if C.Ok then
+  begin
+    FLmDllNote.Text := 'Found in ' + C.Dir + ' (expected: llama.cpp ' +
+      LOCAL_DLL_LLAMA_BUILD + ').';
+    StyleLabel(FLmDllNote, UI_CHROME_TEXT, TXT_BODY, False);
+  end
+  else
+  begin
+    FLmDllNote.Text := C.Message;
+    StyleLabel(FLmDllNote, UI_WARN, TXT_BODY, False);
+  end;
+  FLmDllNote.Hint := FLmDllNote.Text;
+end;
+
+function TMasterDetailForm.LmRowPath(const Row: TLmRow): string;
+begin
+  Result := '';
+  if Row.FileName <> '' then
+    Result := IncludeTrailingPathDelimiter(LmModelsDir) + Row.FileName;
+end;
+
+function TMasterDetailForm.LmRowOnDisk(const Row: TLmRow): Boolean;
+begin
+  Result := Row.Complete;
+end;
+
+function TMasterDetailForm.LmSelected(out Row: TLmRow): Boolean;
+begin
+  Result := (FLmList <> nil) and (FLmRows <> nil) and (FLmList.ItemIndex >= 0) and
+    (FLmList.ItemIndex < FLmRows.Count);
+  if Result then
+  begin
+    Row := FLmRows[FLmList.ItemIndex];
+    Result := Row.Kind <> lmkHeader;
+  end;
+end;
+
+procedure TMasterDetailForm.LmRefreshList;
+var
+  Files: TLocalFiles;
+  Keep, Loaded: string;
+  Row: TLmRow;
+  I, J, Sel: Integer;
+  Item: TLocalCatalogItem;
+  T: TLocalTier;
+  Any: Boolean;
+
+  procedure AddHeader(const Text: string);
+  var
+    H: TListBoxGroupHeader;
+    R: TLmRow;
+  begin
+    H := TListBoxGroupHeader.Create(FLmList);
+    H.Text := Text;
+    FLmList.AddObject(H);
+    R := Default(TLmRow);
+    R.Kind := lmkHeader;
+    FLmRows.Add(R);
+  end;
+
+  procedure AddRow(const R: TLmRow; const Text: string);
+  var
+    It: TListBoxItem;
+  begin
+    It := TListBoxItem.Create(FLmList);
+    It.Text := Text;
+    It.Hint := Text;
+    It.ShowHint := True;
+    FLmList.AddObject(It);
+    FLmRows.Add(R);
+    if (Keep <> '') and (R.Id = Keep) then
+      Sel := FLmRows.Count - 1;
+  end;
+
+  function OnDisk(const FileName: string; out F: TLocalFile): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    for K := 0 to High(Files) do
+      if SameText(Files[K].FileName, FileName) then
+      begin
+        F := Files[K];
+        Exit(True);
+      end;
+  end;
+
+var
+  F: TLocalFile;
+  Text: string;
+begin
+  if (FLmList = nil) or (FLmRows = nil) then
+    Exit;
+  Keep := '';
+  if LmSelected(Row) then
+    Keep := Row.Id;
+  Loaded := '';
+  if FLmHost.Ready then
+    Loaded := ExtractFileName(FLmHost.Status.ModelPath);
+  Files := ListLocalModels(LmModelsDir);
+  Sel := -1;
+  FLmFilling := True;
+  FLmList.BeginUpdate;
+  try
+    FLmList.Clear;
+    FLmRows.Clear;
+
+    if Length(Files) > 0 then
+      AddHeader('On this computer');
+    for I := 0 to High(Files) do
+    begin
+      Row := Default(TLmRow);
+      Row.Kind := lmkFile;
+      Row.FileName := Files[I].FileName;
+      Row.Id := 'file:' + LowerCase(Files[I].FileName);
+      Row.Bytes := Files[I].Bytes;
+      Row.Complete := Files[I].Complete;
+      Row.Partial := Files[I].Partial;
+      if LocalCatalogFind(Files[I].FileName, Item) then
+      begin
+        Row.Key := Item.Key;
+        Row.RepoId := Item.RepoId;
+        Row.RepoPath := Item.FileName;
+        Text := Item.Name;
+      end
+      else
+        Text := Files[I].FileName;
+      Text := Text + '  -  ' + LocalBytesText(Files[I].Bytes);
+      if SameText(Files[I].FileName, Loaded) then
+        Text := Text + '  -  loaded'
+      else if not Files[I].Complete then
+        Text := Text + '  -  not finished';
+      AddRow(Row, Text);
+    end;
+
+    for T := Low(TLocalTier) to High(TLocalTier) do
+    begin
+      Any := False;
+      for J := 0 to LocalCatalogCount - 1 do
+      begin
+        Item := LocalCatalogItem(J);
+        if Item.Tier <> T then
+          Continue;
+        { one that is on disk is listed above already }
+        if OnDisk(LocalFileNameOf(Item.FileName), F) then
+          Continue;
+        if not Any then
+        begin
+          AddHeader(LocalTierTitle(T));
+          Any := True;
+        end;
+        Row := Default(TLmRow);
+        Row.Kind := lmkCatalog;
+        Row.Key := Item.Key;
+        Row.RepoId := Item.RepoId;
+        Row.RepoPath := Item.FileName;
+        Row.FileName := LocalFileNameOf(Item.FileName);
+        Row.Id := 'catalog:' + Item.Key;
+        Row.Bytes := Int64(Item.SizeMB) * 1024 * 1024;
+        AddRow(Row, Item.Name + '  -  ' + LocalBytesText(Row.Bytes) + ', ' +
+          IntToStr(Item.MinRamGB) + ' GB memory');
+      end;
+    end;
+
+    if FLmHubRepo <> '' then
+    begin
+      AddHeader('Hugging Face: ' + FLmHubRepo);
+      for I := 0 to High(FLmHubFiles) do
+      begin
+        Row := Default(TLmRow);
+        Row.Kind := lmkHubFile;
+        Row.RepoId := FLmHubRepo;
+        Row.RepoPath := FLmHubFiles[I].Path;
+        Row.FileName := LocalFileNameOf(FLmHubFiles[I].Path);
+        Row.Id := 'hub:' + FLmHubRepo + '/' + FLmHubFiles[I].Path;
+        Row.Bytes := FLmHubFiles[I].Size;
+        Row.HubComplete := FLmHubFiles[I].Complete;
+        Row.Parts := FLmHubFiles[I].Parts;
+        if OnDisk(Row.FileName, F) then
+          Row.Complete := F.Complete;
+        Text := LocalFileNameOf(FLmHubFiles[I].Path) + '  -  ' +
+          LocalBytesText(FLmHubFiles[I].Size);
+        if FLmHubFiles[I].Parts > 1 then
+          Text := Text + ', ' + IntToStr(FLmHubFiles[I].Parts) + ' parts';
+        AddRow(Row, Text);
+      end;
+    end
+    else if FLmHubQuery <> '' then
+    begin
+      AddHeader('Hugging Face: "' + FLmHubQuery + '"');
+      for I := 0 to High(FLmHubRepos) do
+      begin
+        Row := Default(TLmRow);
+        Row.Kind := lmkHubRepo;
+        Row.RepoId := FLmHubRepos[I].Id;
+        Row.Id := 'repo:' + FLmHubRepos[I].Id;
+        Row.Gated := FLmHubRepos[I].Gated;
+        Text := FLmHubRepos[I].Id + '  -  ' + IntToStr(FLmHubRepos[I].Downloads) + ' downloads';
+        if FLmHubRepos[I].Gated then
+          Text := Text + ', gated';
+        AddRow(Row, Text);
+      end;
+    end;
+    if FLmHubNote <> '' then
+    begin
+      AddHeader(FLmHubNote);
+    end;
+    if Sel >= 0 then
+      FLmList.ItemIndex := Sel;
+  finally
+    FLmList.EndUpdate;
+    FLmFilling := False;
+  end;
+  LmRenderDetail;
+end;
+
+procedure TMasterDetailForm.LmRenderDetail;
+var
+  Row: TLmRow;
+  Item: TLocalCatalogItem;
+  InCatalog, Busy, Has: Boolean;
+  Text, Verdict, Fmt, Src, Over: string;
+  Total, Free_: Int64;
+  NCtx: Integer;
+  HS: TLocalHostStatus;
+begin
+  if FLmDetailMemo = nil then
+    Exit;
+  Has := LmSelected(Row);
+  HS := FLmHost.Status;
+  Busy := FLmDownload.Busy;
+  if not Has then
+  begin
+    FLmDetailTitle.Text := 'No model selected';
+    FLmDetailMeta.Text := '';
+    FLmLoadBtn.Enabled := False;
+    FLmDownloadBtn.Enabled := False;
+    FLmDeleteBtn.Enabled := False;
+    FLmStopBtn.Enabled := Busy;
+    Exit;
+  end;
+
+  NCtx := StrToIntDef(FLmCtxCombo.Items[Max(0, FLmCtxCombo.ItemIndex)], LOCAL_CTX_DEFAULT);
+  InCatalog := (Row.Key <> '') and LocalCatalogFind(Row.Key, Item);
+  Text := '';
+
+  if Row.Kind = lmkHubRepo then
+  begin
+    FLmDetailTitle.Text := Row.RepoId;
+    FLmDetailMeta.Text := 'A repository on huggingface.co';
+    if Row.Gated then
+      Text := 'This repository is gated: Hugging Face asks for a sign-in ' +
+        'before it gives out the files, which Studio does not do.'
+    else
+      Text := 'Reading the file list...';
+    FLmDetailMemo.Lines.Text := Text;
+    FLmLoadBtn.Enabled := False;
+    FLmDownloadBtn.Enabled := False;
+    FLmDeleteBtn.Enabled := False;
+    FLmStopBtn.Enabled := Busy;
+    Exit;
+  end;
+
+  if InCatalog then
+  begin
+    FLmDetailTitle.Text := Item.Name;
+    FLmDetailMeta.Text := LocalCatalogSizeLine(Item);
+    Text := Item.Description + sLineBreak + sLineBreak +
+      LocalCatalogBadges(Item) + sLineBreak;
+  end
+  else
+  begin
+    FLmDetailTitle.Text := Row.FileName;
+    FLmDetailMeta.Text := LocalBytesText(Row.Bytes);
+    if Row.Kind = lmkHubFile then
+      Text := 'From ' + Row.RepoId + ' on huggingface.co. Not in the catalog: ' +
+        'whether it loads and which chat format suits it is for you to try.' +
+        sLineBreak + sLineBreak + 'Chat only: tools are not passed to local models.' +
+        sLineBreak
+    else
+      Text := 'A file in the models folder that is not in the catalog.' +
+        sLineBreak + sLineBreak + 'Chat only: tools are not passed to local models.' +
+        sLineBreak;
+  end;
+  FLmDetailTitle.Hint := FLmDetailTitle.Text;
+  FLmDetailMeta.Hint := FLmDetailMeta.Text;
+
+  { memory: against this computer, with the window chosen below }
+  if LocalSystemMemory(Total, Free_) then
+    LocalRamCheck(Row.Bytes, NCtx, Free_, Total, Verdict)
+  else
+    LocalRamCheck(Row.Bytes, NCtx, 0, 0, Verdict);
+  Text := Text + sLineBreak + 'Memory: ' + Verdict + sLineBreak;
+
+  Over := '';
+  if FLmFormatCombo.ItemIndex > 0 then
+    Over := FLmFormatCombo.Items[FLmFormatCombo.ItemIndex];
+  Fmt := ResolveChatFormat(Over, Row.FileName, Src);
+  Text := Text + 'Chat format: ' + Fmt + ' (from the ' + Src + ').' + sLineBreak;
+
+  if Row.RepoId <> '' then
+    Text := Text + 'Source: ' + LOCAL_HUB_BASE + '/' + Row.RepoId + sLineBreak +
+      'File: ' + Row.RepoPath + sLineBreak;
+  if (Row.Kind = lmkHubFile) and not Row.HubComplete then
+    Text := Text + sLineBreak + 'The repository does not list every part of this ' +
+      'model, so it cannot be downloaded.' + sLineBreak;
+  if Row.Complete then
+    Text := Text + 'On disk: ' + LmRowPath(Row) + sLineBreak
+  else if Row.Partial then
+    Text := Text + 'A download of it was stopped part-way. Download continues it.' +
+      sLineBreak;
+  FLmDetailMemo.Lines.Text := Text;
+
+  FLmLoadBtn.Enabled := Row.Complete and (HS.State in [lhEmpty, lhReady]);
+  FLmDownloadBtn.Enabled := (not Row.Complete) and (not Busy) and (Row.RepoId <> '') and
+    ((Row.Kind <> lmkHubFile) or Row.HubComplete);
+  FLmStopBtn.Enabled := Busy;
+  FLmDeleteBtn.Enabled := (Row.Complete or Row.Partial) and (not Busy) and
+    not SameText(ExtractFileName(HS.ModelPath), Row.FileName);
+end;
+
+procedure TMasterDetailForm.LmRenderStatus;
+var
+  HS: TLocalHostStatus;
+  WS: TLocalWorkerStatus;
+  DS: TLocalDownloadStatus;
+  Meta, Serve, Gate, Note: string;
+
+  procedure SetText(L: TLabel; const S: string);
+  begin
+    if L.Text <> S then
+    begin
+      L.Text := S;
+      L.Hint := S;
+    end;
+  end;
+
+begin
+  if FLmTitle = nil then
+    Exit;
+  HS := FLmHost.Status;
+  WS := FLmWorker.Status;
+  DS := FLmDownload.Status;
+
+  SetText(FLmTitle, LocalHostStateText(HS));
+  Meta := '';
+  if HS.State in [lhReady, lhBusy] then
+  begin
+    Meta := 'Context ' + IntToStr(HS.NCtx) + ' tokens, chat format ' + HS.ChatFormat +
+      ', ' + LocalBytesText(HS.FileBytes) + ' file, loaded in ' +
+      FormatFloat('0.0', HS.LoadMs / 1000) + ' s.';
+    if HS.HasLast then
+    begin
+      Meta := Meta + ' Last answer: ' + IntToStr(HS.Last.ReplyTokens) + ' tokens at ' +
+        LocalSpeedText(HS.LastReplyPerSec) + ' (prompt ' + IntToStr(HS.Last.PromptTokens) +
+        ' tokens at ' + LocalSpeedText(HS.LastPromptPerSec) + ').';
+      if HS.LastDropped > 0 then
+        Meta := Meta + ' ' + IntToStr(HS.LastDropped) +
+          ' older messages were left out to fit the context.';
+    end;
+    if HS.BenchRunning then
+      Meta := Meta + ' Benchmark running...'
+    else if HS.HasBench then
+      Meta := Meta + ' Benchmark: ' + LocalSpeedText(HS.BenchReplyPerSec) +
+        ' generating, ' + LocalSpeedText(HS.BenchPromptPerSec) + ' reading.'
+    else if HS.BenchError <> '' then
+      Meta := Meta + ' Benchmark failed: ' + HS.BenchError;
+    if (HS.Error <> '') and not HS.HasLast then
+      Meta := Meta + ' Last request failed: ' + HS.Error;
+  end
+  else if HS.State = lhLoading then
+    Meta := 'Reading ' + LocalBytesText(HS.FileBytes) + ' into memory. The window stays usable.'
+  else
+    Meta := 'Choose a model below and press Load. Models are GGUF files run by ' +
+      'llama.cpp on this computer''s processor.';
+  SetText(FLmMeta, Meta);
+
+  Serve := LocalWorkerStateText(WS);
+  if WS.State <> lwStopped then
+  begin
+    Serve := Serve + '. ' + IntToStr(WS.Served) + ' answered';
+    if WS.Failed > 0 then
+      Serve := Serve + ', ' + IntToStr(WS.Failed) + ' failed';
+    if (WS.State = lwWorking) and (HS.Activity <> '') then
+      Serve := Serve + '. ' + HS.Activity
+    else if (WS.Failed > 0) and (WS.LastError <> '') and (WS.State = lwOnline) then
+      Serve := Serve + '. Last failure: ' + WS.LastError;
+  end
+  else if FLmWantServe and not FLmHost.Ready then
+    Serve := 'Serving starts when a model is loaded';
+  SetText(FLmServeNote, Serve);
+
+  if FLmConfigBusy then
+    Gate := 'Talking to the gateway...'
+  else if FLmUsing = 1 then
+    Gate := 'Chats on ' + GatewayBaseUrl + ' use this model (provider "local").'
+  else if FLmUsing = 0 then
+    Gate := 'Chats on ' + GatewayBaseUrl + ' use the gateway''s own model. ' +
+      '"Use for chats" switches them to this one.'
+  else
+    Gate := 'The gateway at ' + GatewayBaseUrl + ' asks this model only when its ' +
+      'provider is set to it: "Use for chats" does that.';
+  SetText(FLmGatewayNote, Gate);
+
+  FLmUnloadBtn.Enabled := HS.State in [lhReady, lhBusy];
+  FLmBenchBtn.Enabled := (HS.State = lhReady) and not HS.BenchRunning;
+  FLmUseBtn.Enabled := (HS.State in [lhReady, lhBusy]) and not FLmConfigBusy and
+    (FLmUsing <> 1);
+  FLmBackBtn.Enabled := not FLmConfigBusy and ((FLmUsing = 1) or (FLmPrevConfig <> ''));
+
+  Note := LocalDownloadText(DS);
+  SetText(FLmProgressNote, Note);
+  FLmProgress.Visible := DS.State in [ldListing, ldDownloading, ldVerifying];
+  if FLmProgress.Visible then
+    FLmProgress.Value := LocalPercent(DS.Done, DS.Total);
+end;
+
+procedure TMasterDetailForm.LmListChange(Sender: TObject);
+var
+  Row: TLmRow;
+begin
+  if FLmFilling then
+    Exit;
+  LmRenderDetail;
+  if LmSelected(Row) and (Row.Kind = lmkHubRepo) and not Row.Gated then
+    if FLmQuery.Files(Row.RepoId) then
+      FLmTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.LmActivate;
+begin
+  if FLmHost = nil then
+    Exit;
+  FLmTimer.Enabled := True;
+  LmLayout(nil);
+  LmRenderDll;
+  LmRefreshList;
+  LmRenderStatus;
+  LmCheckGateway;
+end;
+
+procedure TMasterDetailForm.LmShutdown;
+begin
+  if FLmTimer <> nil then
+    FLmTimer.Enabled := False;
+  { the worker first: it is the one using the model }
+  FreeAndNil(FLmWorker);
+  FreeAndNil(FLmDownload);
+  FreeAndNil(FLmQuery);
+  FreeAndNil(FLmHost);
+  FreeAndNil(FLmRows);
+end;
+
+procedure TMasterDetailForm.LmTimerTick(Sender: TObject);
+var
+  HS: TLocalHostStatus;
+  DS: TLocalDownloadStatus;
+  Tag_, Body, Err: string;
+  Active: Boolean;
+begin
+  if FLmHost = nil then
+    Exit;
+  HS := FLmHost.Status;
+  DS := FLmDownload.Status;
+
+  if HS.State <> FLmLastHost then
+  begin
+    if (FLmLastHost = lhLoading) and (HS.State = lhReady) then
+    begin
+      LmNotice('', False);
+      if FLmWantServe then
+        LmStartServing;
+      LmCheckGateway;
+    end
+    else if (FLmLastHost = lhLoading) and (HS.State = lhEmpty) and (HS.Error <> '') then
+      LmNotice(HS.Error, True);
+    if (HS.State in [lhReady, lhEmpty]) and (FLmLastHost in [lhLoading, lhUnloading]) then
+      LmRefreshList;
+    FLmLastHost := HS.State;
+    LmRenderDetail;
+  end;
+
+  if DS.State <> FLmLastDown then
+  begin
+    FLmLastDown := DS.State;
+    if DS.State in [ldDone, ldFailed, ldStopped] then
+    begin
+      LmRefreshList;
+      if DS.State = ldFailed then
+        LmNotice('Download failed: ' + DS.Error, True)
+      else if DS.State = ldDone then
+        LmNotice('', False);
+    end
+    else
+      LmRenderDetail;
+  end;
+
+  if FLmQuery.Take(Tag_, Body, Err) then
+  begin
+    FLmHubNote := '';
+    if StartsText('search:', Tag_) then
+    begin
+      FLmHubQuery := Copy(Tag_, 8, MaxInt);
+      FLmHubRepo := '';
+      FLmHubRepos := ParseHubSearch(Body);
+      if Err <> '' then
+        FLmHubNote := 'Search failed: ' + Err
+      else if Length(FLmHubRepos) = 0 then
+        FLmHubNote := 'No GGUF models found for "' + FLmHubQuery + '"';
+    end
+    else
+    begin
+      FLmHubRepo := Copy(Tag_, 7, MaxInt);
+      FLmHubFiles := ParseHubFiles(Body);
+      if Err <> '' then
+        FLmHubNote := 'Could not read ' + FLmHubRepo + ': ' + Err
+      else if HubRepoGated(Body) then
+        FLmHubNote := FLmHubRepo + ' is gated: its files need a sign-in'
+      else if Length(FLmHubFiles) = 0 then
+        FLmHubNote := FLmHubRepo + ' has no GGUF files';
+    end;
+    FLmSearchBtn.Enabled := True;
+    LmRefreshList;
+  end;
+
+  LmRenderStatus;
+
+  { nothing moving and the page not shown: stop ticking }
+  Active := (HS.State in [lhLoading, lhBusy, lhUnloading]) or HS.BenchRunning or
+    FLmDownload.Busy or FLmQuery.Busy or FLmWorker.Running or FLmConfigBusy;
+  if not Active and not ActiveTabIs(LM_TAB) then
+    FLmTimer.Enabled := False;
+end;
+
+procedure TMasterDetailForm.LmLoadClick(Sender: TObject);
+var
+  Row: TLmRow;
+  Dll: TLocalDllCheck;
+  Opts: TLocalLoadOptions;
+  Total, Free_: Int64;
+  Verdict, Over, Src: string;
+begin
+  if not LmSelected(Row) or not Row.Complete then
+    Exit;
+  Dll := LmDllCheck;
+  LmRenderDll;
+  if not Dll.Ok then
+  begin
+    LmNotice(Dll.Message, True);
+    Exit;
+  end;
+  Opts.NCtx := StrToIntDef(FLmCtxCombo.Items[Max(0, FLmCtxCombo.ItemIndex)], LOCAL_CTX_DEFAULT);
+  Opts.NGpuLayers := ClampGpuLayers(StrToIntDef(Trim(FLmGpuEdit.Text), 0));
+  Opts.NThreads := ClampThreads(StrToIntDef(Trim(FLmThreadsEdit.Text), 0), TThread.ProcessorCount);
+  Over := '';
+  if FLmFormatCombo.ItemIndex > 0 then
+    Over := FLmFormatCombo.Items[FLmFormatCombo.ItemIndex];
+  Opts.ChatFormat := ResolveChatFormat(Over, Row.FileName, Src);
+  Opts.DllDir := Dll.Dir;
+  Opts.EngineLog := False;
+
+  { memory, before the load and not as a crash half-way through it }
+  if LocalSystemMemory(Total, Free_) then
+    case LocalRamCheck(Row.Bytes, Opts.NCtx, Free_, Total, Verdict) of
+      lrvTooBig:
+        if not ConfirmAction(Verdict + sLineBreak + sLineBreak +
+          'Loading it may make this computer very slow or fail. Load it anyway?') then
+          Exit;
+      lrvTight:
+        LmNotice(Verdict, True);
+    else
+      LmNotice('', False);
+    end;
+
+  { the worker advertises one model: it starts again when this one is in }
+  if FLmWorker.Running then
+    FLmWorker.Stop;
+  if not FLmHost.LoadAsync(LmRowPath(Row), Opts) then
+  begin
+    LmNotice('A model is being loaded or unloaded. Try again in a moment.', True);
+    Exit;
+  end;
+  FLmLastHost := lhLoading;
+  FLmTimer.Enabled := True;
+  LmRenderStatus;
+  LmRenderDetail;
+end;
+
+procedure TMasterDetailForm.LmUnloadClick(Sender: TObject);
+begin
+  if FLmHost = nil then
+    Exit;
+  if FLmWorker.Running then
+    FLmWorker.Stop;
+  FLmHost.UnloadAsync;
+  FLmLastHost := FLmHost.Status.State;
+  FLmTimer.Enabled := True;
+  LmRenderStatus;
+  LmRenderDetail;
+  if FLmUsing = 1 then
+    LmNotice('The gateway''s chats still point at this model. "Switch back" ' +
+      'gives it its own model again.', True);
+end;
+
+procedure TMasterDetailForm.LmBenchClick(Sender: TObject);
+begin
+  if (FLmHost <> nil) and FLmHost.BenchmarkAsync then
+  begin
+    FLmTimer.Enabled := True;
+    LmRenderStatus;
+  end;
+end;
+
+procedure TMasterDetailForm.LmStartServing;
+begin
+  if (FLmWorker = nil) or FLmWorker.Running or not FLmHost.Ready then
+    Exit;
+  if not FLmWorker.Start(GatewayBaseUrl, Trim(FTokenEdit.Text),
+    LocalWorkerDefaultId(GetEnvironmentVariable('COMPUTERNAME'))) then
+    LmNotice('Could not start serving: is the gateway address set in Settings?', True);
+  FLmTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.LmServeClick(Sender: TObject);
+begin
+  if (FLmWorker = nil) or FLmFilling then
+    Exit;
+  FLmWantServe := FLmServeCheck.IsChecked;
+  if FLmWantServe then
+    LmStartServing
+  else if FLmWorker.Running then
+    FLmWorker.Stop;
+  LmRenderStatus;
+end;
+
+procedure TMasterDetailForm.LmSwitchGateway(ToLocal: Boolean);
+{ The gateway's saved config, read, changed and written back -- on a
+  thread, because it is two requests to a machine that may be slow. }
+var
+  Base, Token, ModelId, Prev: string;
+  NCtx: Integer;
+begin
+  if FLmConfigBusy or (FLmHost = nil) then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := Trim(FTokenEdit.Text);
+  ModelId := FLmHost.Status.ModelId;
+  NCtx := FLmHost.Status.NCtx;
+  Prev := FLmPrevConfig;
+  FLmConfigBusy := True;
+  FLmTimer.Enabled := True;
+  LmRenderStatus;
+  TThread.CreateAnonymousThread(
+    procedure
+    var
+      C: TPasClawClient;
+      Cfg, Next, Reply, Err, Before: string;
+      Ok: Boolean;
+    begin
+      Ok := False;
+      Before := '';
+      C := TPasClawClient.Create(Base);
+      try
+        C.Token := Token;
+        C.TimeoutMs := 20000;
+        if C.SavedConfig(Cfg, Err) then
+        begin
+          if ToLocal then
+            Next := ConfigWithLocalModel(Cfg, ModelId, NCtx, Before)
+          else
+            Next := ConfigWithoutLocalModel(Cfg, Prev);
+          if Next = '' then
+            Err := 'the gateway''s config could not be read'
+          else
+            Ok := C.SaveConfig(Next, Reply, Err);
+        end;
+      finally
+        C.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if (Application = nil) or Application.Terminated or (FLmHost = nil) then
+            Exit;
+          FLmConfigBusy := False;
+          if not Ok then
+            LmNotice('The gateway did not take the change: ' + Err, True)
+          else if ToLocal then
+          begin
+            { what was there before the first switch is what "back" means:
+              a second "Use for chats" must not remember "local" itself }
+            if (FLmPrevConfig = '') or (FLmUsing <> 1) then
+              FLmPrevConfig := Before;
+            FLmUsing := 1;
+            LmSaveSettings(nil);
+            LmNotice('', False);
+            if not FLmServeCheck.IsChecked then
+              FLmServeCheck.IsChecked := True;   { or the gateway would ask nobody }
+          end
+          else
+          begin
+            FLmUsing := 0;
+            FLmPrevConfig := '';
+            LmSaveSettings(nil);
+            LmNotice('', False);
+          end;
+          LmRenderStatus;
+        end);
+    end).Start;
+end;
+
+procedure TMasterDetailForm.LmCheckGateway;
+var
+  Base, Token, ModelId: string;
+begin
+  if FLmConfigBusy or (FLmHost = nil) or not FLmHost.Ready then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := Trim(FTokenEdit.Text);
+  ModelId := FLmHost.Status.ModelId;
+  TThread.CreateAnonymousThread(
+    procedure
+    var
+      C: TPasClawClient;
+      Cfg, Err: string;
+      Uses_: Integer;
+    begin
+      Uses_ := -1;
+      C := TPasClawClient.Create(Base);
+      try
+        C.Token := Token;
+        C.TimeoutMs := 8000;
+        if C.SavedConfig(Cfg, Err) then
+          Uses_ := Ord(ConfigUsesLocalModel(Cfg, ModelId));
+      finally
+        C.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if (Application = nil) or Application.Terminated or (FLmHost = nil) then
+            Exit;
+          if not FLmConfigBusy then
+          begin
+            FLmUsing := Uses_;
+            LmRenderStatus;
+          end;
+        end);
+    end).Start;
+end;
+
+procedure TMasterDetailForm.LmUseClick(Sender: TObject);
+begin
+  if (FLmHost = nil) or not FLmHost.Ready then
+    Exit;
+  LmSwitchGateway(True);
+end;
+
+procedure TMasterDetailForm.LmBackClick(Sender: TObject);
+begin
+  LmSwitchGateway(False);
+end;
+
+procedure TMasterDetailForm.LmDownloadClick(Sender: TObject);
+var
+  Row: TLmRow;
+begin
+  if not LmSelected(Row) or (Row.RepoId = '') or FLmDownload.Busy then
+    Exit;
+  { the folder may have been changed since the last download }
+  if not SameText(FLmDownload.ModelsDir, LmModelsDir) then
+  begin
+    FreeAndNil(FLmDownload);
+    FLmDownload := TLocalDownload.Create(LOCAL_HUB_BASE, LmModelsDir);
+  end;
+  if not FLmDownload.Start(Row.RepoId, Row.RepoPath) then
+  begin
+    LmNotice('That is not a Hugging Face repository and a .gguf file.', True);
+    Exit;
+  end;
+  LmNotice('', False);
+  FLmLastDown := ldListing;
+  FLmTimer.Enabled := True;
+  LmRenderStatus;
+  LmRenderDetail;
+end;
+
+procedure TMasterDetailForm.LmStopClick(Sender: TObject);
+begin
+  if FLmDownload <> nil then
+    FLmDownload.Stop;
+  FLmTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.LmDeleteClick(Sender: TObject);
+var
+  Row: TLmRow;
+  Err: string;
+begin
+  if not LmSelected(Row) or (Row.FileName = '') or FLmDownload.Busy then
+    Exit;
+  if SameText(ExtractFileName(FLmHost.Status.ModelPath), Row.FileName) then
+  begin
+    LmNotice('Unload the model before deleting it.', True);
+    Exit;
+  end;
+  if not ConfirmAction('Delete ' + Row.FileName + ' (' + LocalBytesText(Row.Bytes) +
+    ') from ' + LmModelsDir + '?') then
+    Exit;
+  if DeleteLocalModel(LmModelsDir, Row.FileName, Err) then
+    LmNotice('', False)
+  else
+    LmNotice(Err, True);
+  LmRefreshList;
+end;
+
+procedure TMasterDetailForm.LmSearchClick(Sender: TObject);
+var
+  Q: string;
+begin
+  if FLmQuery = nil then
+    Exit;
+  Q := Trim(FLmSearchEdit.Text);
+  if Q = '' then
+  begin
+    { an empty search clears the results }
+    FLmHubQuery := '';
+    FLmHubRepo := '';
+    FLmHubNote := '';
+    LmRefreshList;
+    Exit;
+  end;
+  if FLmQuery.Search(Q) then
+  begin
+    FLmSearchBtn.Enabled := False;
+    FLmHubNote := 'Searching huggingface.co...';
+    FLmHubQuery := '';
+    FLmHubRepo := '';
+    LmRefreshList;
+    FLmTimer.Enabled := True;
+  end;
+end;
+
+procedure TMasterDetailForm.LmSearchKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    LmSearchClick(Sender);
+  end;
+end;
+
+procedure TMasterDetailForm.LmBrowseModelsClick(Sender: TObject);
+var
+  Dir: string;
+begin
+  Dir := LmModelsDir;
+  if SelectDirectory('Where to keep downloaded models', '', Dir) then
+    FLmModelsDirEdit.Text := Dir;
+end;
+
+procedure TMasterDetailForm.LmBrowseDllClick(Sender: TObject);
+var
+  Dir: string;
+begin
+  Dir := Trim(FLmDllDirEdit.Text);
+  if SelectDirectory('The folder with llama.dll', '', Dir) then
+    FLmDllDirEdit.Text := Dir;
+end;
+
+procedure TMasterDetailForm.LmOpenReleasesClick(Sender: TObject);
+begin
+  OpenToolImageInBrowser(LOCAL_DLL_RELEASES_URL);
+end;
+
+procedure TMasterDetailForm.LmRefreshClick(Sender: TObject);
+begin
+  LmRenderDll;
+  LmRefreshList;
 end;
 
 end.

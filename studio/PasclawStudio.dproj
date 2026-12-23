@@ -279,6 +279,7 @@
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <DCC_UsePackage>fmxhrh;pkgDart;FireDACSqliteDriver;FireDACDSDriver;DBXSqliteDriver;FireDACPgDriver;fmx;IndySystem;TeeDB;tethering;vclib;DataSnapClient;DataSnapServer;DataSnapCommon;DBXInterBaseDriver;DataSnapProviderClient;DBXSybaseASEDriver;DbxCommonDriver;vclimg;dbxcds;DatasnapConnectorsFreePascal;MetropolisUILiveTile;vcldb;vcldsnap;fmxFireDAC;DBXDb2Driver;DBXOracleDriver;CustomIPTransport;vclribbon;dsnap;IndyIPServer;fmxase;vcl;IndyCore;CloudService;DBXMSSQLDriver;IndyIPCommon;FireDACIBDriver;DataSnapFireDAC;FireDACDBXDriver;soapserver;dsnapxml;FireDACInfxDriver;FireDACDb2Driver;adortl;FireDACASADriver;bindcompfmx;FireDACODBCDriver;RESTBackendComponents;rtl;dbrtl;DbxClientDriver;FireDACCommon;bindcomp;Tee;DBXOdbcDriver;vclFireDAC;xmlrtl;DataSnapNativeClient;ibxpress;IndyProtocols;DBXMySQLDriver;FireDACCommonDriver;bindengine;bindcompdbx;vclactnband;soaprtl;TeeUI;bindcompvcl;vclie;FireDACADSDriver;vcltouch;VCLRESTComponents;FireDAC;DBXInformixDriver;FireDACMSSQLDriver;Intraweb;VclSmp;DataSnapConnectors;DataSnapServerMidas;DBXFirebirdDriver;dsnapcon;inet;fmxobj;FireDACMySQLDriver;soapmidas;vclx;DBXSybaseASADriver;FireDACOracleDriver;fmxdae;RESTComponents;FireDACMSAccDriver;DataSnapIndy10ServerTransport;dbexpress;IndyIPClient;$(DCC_UsePackage)</DCC_UsePackage>
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
+        <DCC_UnitSearchPath>..\src\pkg\vendor\llama-cpp-delphi;..\src\pkg\vendor\llama-cpp-delphi\Api;..\src\pkg\vendor\llama-cpp-delphi\CType\Llama;..\src\pkg\vendor\llama-cpp-delphi\CType\Llava;..\src\pkg\vendor\llama-cpp-delphi\CType\Ggml;..\src\pkg\vendor\llama-cpp-delphi\Wrapper;..\src\pkg\vendor\llama-cpp-delphi\Common;..\src\pkg\vendor\llama-cpp-delphi\Common\Grammar;..\src\pkg\vendor\llama-cpp-delphi\Common\Processor;..\src\pkg\vendor\llama-cpp-delphi\Common\Sampling;..\src\pkg\vendor\llama-cpp-delphi\Common\Cache;..\src\pkg\vendor\llama-cpp-delphi\Common\Chat;..\src\pkg\vendor\llama-cpp-delphi\Common\Chat\Formatter;..\src\pkg\vendor\llama-cpp-delphi\Common\Chat\Completion;..\src\pkg\vendor\llama-cpp-delphi\Common\Tokenizer;..\src\pkg\vendor\llama-cpp-delphi\Common\Speculative;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <UWP_DelphiLogo44>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_44.png</UWP_DelphiLogo44>
         <UWP_DelphiLogo150>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_150.png</UWP_DelphiLogo150>
         <UWP_CppLogo44>$(BDS)\bin\Artwork\Windows\UWP\cppreg_UwpDefault_44.png</UWP_CppLogo44>
@@ -340,6 +341,11 @@
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Api.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Computer.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.ComputerStrip.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Host.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Files.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Worker.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="MasterDetail.pas">

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The local-model engine test (local_model_win_tests.dpr), for Delphi:
+  msbuild local_model_win_tests.dproj /p:Config=Release /p:Platform=Win64
+  Win64 only: the engine is llama.cpp, in 64-bit DLLs. The unit search path
+  is the client units plus the vendored llama-cpp-delphi bindings, whose
+  units use short RTL names (hence the namespaces). No build events.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{8A3D5E17-62B4-4C0F-B1A9-3F7D2C6E9A54}</ProjectGuid>
+        <ProjectVersion>20.2</ProjectVersion>
+        <FrameworkType>None</FrameworkType>
+        <MainSource>local_model_win_tests.dpr</MainSource>
+        <Base>True</Base>
+        <Config Condition="'$(Config)'==''">Release</Config>
+        <Platform Condition="'$(Platform)'==''">Win64</Platform>
+        <TargetedPlatforms>2</TargetedPlatforms>
+        <AppType>Console</AppType>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_2)'!=''">
+        <Cfg_2>true</Cfg_2>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Debug' or '$(Cfg_1)'!=''">
+        <Cfg_1>true</Cfg_1>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Base)'!=''">
+        <DCC_ExeOutput>..\..\build\delphi\$(Platform)\$(Config)</DCC_ExeOutput>
+        <DCC_DcuOutput>..\..\build\delphi\$(Platform)\$(Config)\dcu-lm-win</DCC_DcuOutput>
+        <SanitizedProjectName>local_model_win_tests</SanitizedProjectName>
+        <Manifest_File>None</Manifest_File>
+        <DCC_UnitSearchPath>..\pkg\component;..\pkg\json;..\pkg\utils;..\pkg\platform;..\pkg\markdown;..\pkg\vendor\llama-cpp-delphi;..\pkg\vendor\llama-cpp-delphi\Api;..\pkg\vendor\llama-cpp-delphi\CType\Llama;..\pkg\vendor\llama-cpp-delphi\CType\Llava;..\pkg\vendor\llama-cpp-delphi\CType\Ggml;..\pkg\vendor\llama-cpp-delphi\Wrapper;..\pkg\vendor\llama-cpp-delphi\Common;..\pkg\vendor\llama-cpp-delphi\Common\Grammar;..\pkg\vendor\llama-cpp-delphi\Common\Processor;..\pkg\vendor\llama-cpp-delphi\Common\Sampling;..\pkg\vendor\llama-cpp-delphi\Common\Cache;..\pkg\vendor\llama-cpp-delphi\Common\Chat;..\pkg\vendor\llama-cpp-delphi\Common\Chat\Formatter;..\pkg\vendor\llama-cpp-delphi\Common\Chat\Completion;..\pkg\vendor\llama-cpp-delphi\Common\Tokenizer;..\pkg\vendor\llama-cpp-delphi\Common\Speculative;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_Namespace>System;System.Net;System.Win;Xml;Data;Datasnap;Web;Soap;Winapi;$(DCC_Namespace)</DCC_Namespace>
+        <DCC_Define>PASCLAW_NETHTTP;$(DCC_Define)</DCC_Define>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2)'!=''">
+        <DCC_Define>RELEASE;$(DCC_Define)</DCC_Define>
+        <DCC_Optimize>true</DCC_Optimize>
+    </PropertyGroup>
+    <ItemGroup>
+        <DelphiCompile Include="local_model_win_tests.dpr">
+            <MainSource>MainSource</MainSource>
+        </DelphiCompile>
+        <BuildConfiguration Include="Base">
+            <Key>Base</Key>
+        </BuildConfiguration>
+        <BuildConfiguration Include="Debug">
+            <Key>Cfg_1</Key>
+            <CfgParent>Base</CfgParent>
+        </BuildConfiguration>
+        <BuildConfiguration Include="Release">
+            <Key>Cfg_2</Key>
+            <CfgParent>Base</CfgParent>
+        </BuildConfiguration>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Delphi.Personality.12</Borland.Personality>
+        <Borland.ProjectType>Application</Borland.ProjectType>
+        <BorlandProject>
+            <Delphi.Personality>
+                <Source>
+                    <Source Name="MainSource">local_model_win_tests.dpr</Source>
+                </Source>
+            </Delphi.Personality>
+            <Platforms>
+                <Platform value="Win32">False</Platform>
+                <Platform value="Win64">True</Platform>
+            </Platforms>
+        </BorlandProject>
+        <ProjectFileVersion>12</ProjectFileVersion>
+    </ProjectExtensions>
+    <Import Project="$(BDS)\Bin\CodeGear.Delphi.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Delphi.Targets')"/>
+    <PropertyGroup Condition="'$(Base)'!=''">
+        <DCC_Namespace>System;System.Net;System.Win;Xml;Data;Datasnap;Web;Soap;Winapi</DCC_Namespace>
+    </PropertyGroup>
+</Project>
