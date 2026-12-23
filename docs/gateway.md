@@ -28,7 +28,7 @@ pasclaw serve --max-iter 40
 pasclaw serve --no-tools --no-mcp --no-hashline
 ```
 
-`--max-iter` is the step limit of one turn. Both `pasclaw serve` and `pasclaw gateway` take it. Without the flag the limit is `max_iterations` from `config.json` (Settings → Agent → Step limit → **Steps per turn**), and 25 when that is `0` or unset. A saved change applies to the next turn with no restart; a gateway started with `--max-iter` keeps the flag's number until it is restarted. A turn that reaches it ends with the model's own summary of where it got to, then a one-line notice; see [Architecture → Step limit](./architecture.md#step-limit) and `max_iterations_wrapup` in [Configuration](./configuration.md).
+`--max-iter` is the step limit of one turn. Both `pasclaw serve` and `pasclaw gateway` take it. Without the flag the limit is `max_iterations` from `config.json` (Settings → Agent → Step limit → **Steps per turn**), and 25 when that is `0` or unset. A saved change applies to the next turn with no restart; a gateway started with `--max-iter` keeps the flag's number until it is restarted. A turn that reaches it ends with the model's own summary of where it got to, then a one-line notice; see [Architecture → Step limit](./architecture.md#step-limit) and `max_iterations_wrapup` in [Configuration](./configuration.md). A streamed turn whose client disconnects is stopped before its next step, and a tool the model asks for in between is not run; the log says so (`chat/completions: turn ended -- client disconnected after N step(s) and M tool call(s)`) and does not count it as a step-limit stop.
 
 Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port` in `config.json` or `--addr` / `--port` per run.
 

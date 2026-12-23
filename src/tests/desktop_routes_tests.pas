@@ -1381,6 +1381,7 @@ var
   Skipped: TStringArray;
   Found: Boolean;
   NonAsciiNote: TNoteInfo;
+  HandNote: TNoteInfo;
 begin
   { --------------------------------------------------------- unowned paths -- }
   ExpectTrue(not Req('GET', '/v1/health', '', R), 'health is not ours');
@@ -1933,6 +1934,58 @@ begin
              'a note is a markdown file the agent can read');
   ExpectBodyContains('GET', '/v1/apps/notes/read/notes', '', 'Invoice terms',
                      'and shows up on the notes surface');
+
+  (* A note somebody else put there -- an editor, the agent's file tool --
+     under a name that is no slug. The listing skipped every such file, so
+     the Notes app opened on an empty list beside a directory of notes. It
+     is listed under its own name, read, saved and deleted by it; a name
+     that is not a slug still cannot make a file, or leave the directory. *)
+  WriteFileText(JoinPath(NotesDir, 'Gift list.md'), '- Tiles' + #10 + '- Postcards' + #10);
+  WriteFileText(JoinPath(NotesDir, 'Lisbon ideas.md'),
+                '# Places to see' + #10 + #10 + 'The viewpoint at sunset.' + #10);
+  WriteFileText(JoinPath(NotesDir, '.hidden.md'), 'a dot file' + #10);
+  WriteFileText(JoinPath(NotesDir, 'not-a-note.txt'), 'not markdown' + #10);
+  ExpectBodyContains('GET', '/v1/apps/notes/read/notes', '', '"name":"Gift list"',
+                     'a note file named by hand is listed under its own name');
+  ExpectBodyContains('GET', '/v1/apps/notes/read/notes', '', '"title":"Gift list"',
+                     'with its name as its title when it has no heading');
+  ExpectBodyContains('GET', '/v1/apps/notes/read/notes', '', '"title":"Places to see"',
+                     'and its heading when it has one');
+  ExpectBodyContains('GET', '/v1/apps/notes/read/notes', '', '"name":"Lisbon ideas"',
+                     'under the file''s name');
+  ExpectTrue(Length(ListNotes) = 3, 'three notes: no dot file, nothing that is not .md');
+  ExpectTrue(GetNote('Gift list', HandNote) and (Pos('Postcards', HandNote.Body) > 0),
+             'a note named by hand is read by that name');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-save',
+               '{"name":"Gift list","title":"Gift list","body":"- Tiles\n- Tinned fish\n"}',
+               200, 'and saved by it');
+  ExpectStr(ReadFileText(JoinPath(NotesDir, 'Gift list.md')), '- Tiles' + #10 + '- Tinned fish' + #10,
+            'into the same file, with no heading made of its name');
+  ExpectTrue(not FileExists(JoinPath(NotesDir, 'gift-list.md')),
+             'and no second file under a slug');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-save',
+               '{"name":"No such note","title":"x","body":"y"}', 400,
+               'a name that is not a slug cannot make a file');
+  ExpectTrue(not FileExists(JoinPath(NotesDir, 'No such note.md')), 'none was made');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-save',
+               '{"name":"../notes/Gift list","title":"x","body":"ESCAPED"}', 400,
+               'ESCAPE: a path to a note that exists is not its name');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-delete',
+               '{"name":"../notes/Gift list"}', 400, 'ESCAPE: nor on delete');
+  ExpectTrue(Pos('ESCAPED', ReadFileText(JoinPath(NotesDir, 'Gift list.md'))) = 0,
+             'ESCAPE: the note is as it was');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-delete',
+               '{"name":"Gift list"}', 200, 'a note named by hand is deleted by its name');
+  ExpectTrue(not FileExists(JoinPath(NotesDir, 'Gift list.md')), 'its file is gone');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-delete',
+               '{"name":"Gift list"}', 200, 'and deleting it again is fine');
+  ExpectStatus('POST', '/v1/apps/notes/action/note-delete',
+               '{"name":"Lisbon ideas"}', 200, 'the other one too');
+  ExpectTrue(FileExists(JoinPath(NotesDir, '.hidden.md')) and
+             FileExists(JoinPath(NotesDir, 'not-a-note.txt')),
+             'what is not a note is left alone');
+  DeleteFile(JoinPath(NotesDir, '.hidden.md'));
+  DeleteFile(JoinPath(NotesDir, 'not-a-note.txt'));
 
   (* The slug is the only path from a text box to a filename. Every one of
      these must fail to name a file -- and they fail by not being in the
