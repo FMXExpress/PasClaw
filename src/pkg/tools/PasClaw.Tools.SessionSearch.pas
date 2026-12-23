@@ -350,8 +350,8 @@ begin
   S := TSession.Create(Id);
   try
     if (not S.MetaExists) and (SubHandle <> '') then
-      Exit(Format('(subagent %s has no saved transcript: its first run %s. ' +
-                  'A transcript is saved when a run ends.)',
+      Exit(Format('(subagent %s has no saved transcript: the state of its ' +
+                  'first run is "%s". A transcript is saved when a run ends.)',
                   [SubHandle, SubagentLastRun(Conv).State]));
     if not S.MetaExists then
     begin
