@@ -49343,15 +49343,23 @@ begin
     Text := Text + sLineBreak + 'The repository does not list every part of this ' +
       'model, so it cannot be downloaded.' + sLineBreak;
   if Row.Complete then
-    Text := Text + 'On disk: ' + LmRowPath(Row) + sLineBreak
+  begin
+    Text := Text + 'On disk: ' + LmRowPath(Row) + sLineBreak;
+    if Row.RepoId <> '' then
+      Text := Text + 'Download checks the file against the SHA-256 Hugging Face ' +
+        'lists for it, and fetches it again if it does not match.' + sLineBreak;
+  end
   else if Row.Partial then
     Text := Text + 'A download of it was stopped part-way. Download continues it.' +
       sLineBreak;
   FLmDetailMemo.Lines.Text := Text;
 
   FLmLoadBtn.Enabled := Row.Complete and (HS.State in [lhEmpty, lhReady]);
-  FLmDownloadBtn.Enabled := (not Row.Complete) and (not Busy) and (Row.RepoId <> '') and
-    ((Row.Kind <> lmkHubFile) or Row.HubComplete);
+  { on a file that is already there, Download checks it and repairs it:
+    not the loaded one, whose file is in use }
+  FLmDownloadBtn.Enabled := (not Busy) and (Row.RepoId <> '') and
+    ((Row.Kind <> lmkHubFile) or Row.HubComplete) and
+    not (Row.Complete and SameText(ExtractFileName(HS.ModelPath), Row.FileName));
   FLmStopBtn.Enabled := Busy;
   FLmDeleteBtn.Enabled := (Row.Complete or Row.Partial) and (not Busy) and
     not SameText(ExtractFileName(HS.ModelPath), Row.FileName);

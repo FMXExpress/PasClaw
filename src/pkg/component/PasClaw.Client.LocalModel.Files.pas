@@ -63,7 +63,7 @@ type
     BytesPerSec: Double;
     Error: string;
     FileName: string;       { the model's first part, once known }
-    Verified: Boolean;      { every part matched its SHA-256 }
+    Verified: Boolean;      { every part was hashed and matched its SHA-256 }
   end;
 
   TLocalDownload = class
@@ -81,7 +81,9 @@ type
     procedure Fail(const Msg: string);
     procedure SetState(S: TLocalDownloadState);
     procedure Run;
-    function FetchPart(const Part: TLocalHubPart; Index: Integer; out Err: string): Boolean;
+    function FetchPart(const Part: TLocalHubPart; Index: Integer;
+      out Checked: Boolean; out Err: string): Boolean;
+    function HashOf(const Path: string; out Sum, Err: string): Boolean;
   public
     constructor Create(const Hub, ModelsDir: string);
     destructor Destroy; override;
@@ -338,7 +340,8 @@ begin
     ldVerifying: Result := 'Checking ' + LocalFileNameOf(S.RepoPath) + ' (SHA-256)...';
     ldDone:
       if S.Verified then Result := 'Downloaded and checked: ' + S.FileName
-      else Result := 'Downloaded: ' + S.FileName;
+      else Result := 'Downloaded, not checked (Hugging Face lists no SHA-256 for it): ' +
+        S.FileName;
     ldFailed: Result := 'Download failed: ' + S.Error;
   else
     Result := 'Download stopped at ' + LocalProgressText(S.Done, S.Total, 0, 0, 0) +
@@ -475,8 +478,61 @@ begin
   end;
 end;
 
+(* The SHA-256 of a file, on the download thread: the status says
+   "checking" and counts the bytes read, and Stop ends it. *)
+function TLocalDownload.HashOf(const Path: string; out Sum, Err: string): Boolean;
+var
+  FS: TFileStream;
+  H: TLocalSha256;
+  Buf: array of Byte;
+  N: Integer;
+  Read_: Int64;
+begin
+  Result := False;
+  Sum := '';
+  Err := '';
+  SetState(ldVerifying);
+  try
+    FS := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+    try
+      H.Init;
+      SetLength(Buf, 1024 * 1024);
+      Read_ := 0;
+      repeat
+        N := FS.Read(Buf[0], Length(Buf));
+        if N > 0 then
+        begin
+          H.Update(Buf[0], N);
+          Read_ := Read_ + N;
+          FLock.Acquire;
+          try
+            FStatus.Done := FBase + Read_;
+          finally
+            FLock.Release;
+          end;
+        end;
+        if FStop then
+        begin
+          Err := 'stopped';
+          Exit;
+        end;
+      until N <= 0;
+      Sum := H.Final;
+      Result := True;
+    finally
+      FS.Free;
+    end;
+  except
+    on E: Exception do
+      Err := 'cannot read ' + Path + ': ' + E.Message;
+  end;
+end;
+
+(* Checked: the part's bytes were hashed here and matched the SHA-256 the
+   hub lists. A part with no listed hash is taken on its size alone and is
+   not Checked. *)
 function TLocalDownload.FetchPart(const Part: TLocalHubPart; Index: Integer;
-  out Err: string): Boolean;
+  out Checked: Boolean; out Err: string): Boolean;
 var
   Dest, Tmp, URL, Sum: string;
   Have, Offset: Int64;
@@ -484,11 +540,9 @@ var
   Status_, Tries: Integer;
   Ok: Boolean;
   FS: TFileStream;
-  H: TLocalSha256;
-  Buf: array of Byte;
-  N: Integer;
 begin
   Result := False;
+  Checked := False;
   Err := '';
   Dest := IncludeTrailingPathDelimiter(FDir) + LocalFileNameOf(Part.Path);
   Tmp := Dest + '.part';
@@ -500,12 +554,38 @@ begin
   finally
     FLock.Release;
   end;
-  { there already, whole: nothing to fetch }
+  (* There already, the right size: nothing to fetch -- if it is the file.
+     The size says little (a damaged file, or another repository's file of
+     the same name, can have it), so the bytes are hashed when the hub
+     lists a hash, and a file that does not match is replaced. *)
   Have := SizeOfFile(Dest);
   if (Have >= 0) and ((Part.Size <= 0) or (Have = Part.Size)) then
   begin
-    FBase := FBase + Have;
-    Exit(True);
+    if Part.Sha256 = '' then
+    begin
+      FBase := FBase + Have;
+      Exit(True);
+    end;
+    if not HashOf(Dest, Sum, Err) then Exit;
+    if SameText(Sum, Part.Sha256) then
+    begin
+      Checked := True;
+      FBase := FBase + Have;
+      Exit(True);
+    end;
+    if not SysUtils.DeleteFile(Dest) then
+    begin
+      Err := LocalFileNameOf(Dest) + ' is there but does not match its SHA-256, ' +
+        'and cannot be replaced; delete it and download again';
+      Exit;
+    end;
+    FLock.Acquire;
+    try
+      FStatus.State := ldDownloading;
+      FStatus.Done := FBase;
+    finally
+      FLock.Release;
+    end;
   end;
   URL := HubResolveURL(FHub, FStatus.RepoId, Part.Path);
   if not IsHubURL(FHub, URL) then
@@ -605,38 +685,14 @@ begin
   end;
   if Part.Sha256 <> '' then
   begin
-    SetState(ldVerifying);
-    try
-      FS := TFileStream.Create(Tmp, fmOpenRead or fmShareDenyWrite);
-      try
-        H.Init;
-        SetLength(Buf, 1024 * 1024);
-        repeat
-          N := FS.Read(Buf[0], Length(Buf));
-          if N > 0 then H.Update(Buf[0], N);
-          if FStop then
-          begin
-            Err := 'stopped';
-            Exit;
-          end;
-        until N <= 0;
-        Sum := H.Final;
-      finally
-        FS.Free;
-      end;
-    except
-      on E: Exception do
-      begin
-        Err := 'cannot read ' + Tmp + ': ' + E.Message;
-        Exit;
-      end;
-    end;
+    if not HashOf(Tmp, Sum, Err) then Exit;
     if not SameText(Sum, Part.Sha256) then
     begin
       SysUtils.DeleteFile(Tmp);
       Err := 'the file does not match its SHA-256 and was deleted; download it again';
       Exit;
     end;
+    Checked := True;
   end;
   if FileExists(Dest) then SysUtils.DeleteFile(Dest);
   if not RenameFile(Tmp, Dest) then
@@ -655,7 +711,7 @@ var
   Err, URL, JSON: string;
   Parts: TLocalHubParts;
   Total: Int64;
-  AllHashed: Boolean;
+  AllChecked, Checked: Boolean;
 begin
   try
     if not ForceDirectories(FDir) then
@@ -691,12 +747,9 @@ begin
       Exit;
     end;
     Total := 0;
-    AllHashed := True;
+    AllChecked := True;
     for I := 0 to High(Parts) do
-    begin
       Total := Total + Parts[I].Size;
-      if Parts[I].Sha256 = '' then AllHashed := False;
-    end;
     FBase := 0;
     FLock.Acquire;
     try
@@ -713,20 +766,21 @@ begin
         Fail('stopped');
         Exit;
       end;
-      if not FetchPart(Parts[I], I, Err) then
+      if not FetchPart(Parts[I], I, Checked, Err) then
       begin
         if HubRepoGated(JSON) and (Pos('sign-in', Err) > 0) then
           Err := Err + '. Gated repositories are not supported yet';
         Fail(Err);
         Exit;
       end;
+      if not Checked then AllChecked := False;
     end;
     FLock.Acquire;
     try
       FStatus.State := ldDone;
       FStatus.Done := FStatus.Total;
       FStatus.BytesPerSec := 0;
-      FStatus.Verified := AllHashed;
+      FStatus.Verified := AllChecked;
     finally
       FLock.Release;
     end;

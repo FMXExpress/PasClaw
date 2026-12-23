@@ -32,6 +32,19 @@ uses
 var
   Failures: Integer = 0;
 
+type
+  (* The pieces of an answer as the engine hands them over. *)
+  TPieces = class
+    Text: string;
+    procedure Add(const Piece: string);
+  end;
+
+procedure TPieces.Add(const Piece: string);
+begin
+  if Text <> '' then Text := Text + '|';
+  Text := Text + Piece;
+end;
+
 procedure Check(Cond: Boolean; const Name: string);
 begin
   if Cond then
@@ -96,6 +109,8 @@ var
   St: TLocalGenStats;
   PP, TG: Double;
   C: TCanceller;
+  P: TPieces;
+  Stops: TLocalStrings;
   Total, Free_: Int64;
   O: TLocalLoadOptions;
 begin
@@ -152,6 +167,29 @@ begin
     Check(H.Run(Msgs, 48, 0, 'Test', Text, St, Err), 'a second turn: ' + Err);
     WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]));
     Check(Pos('rome', LowerCase(Text)) > 0, 'with the conversation in mind');
+
+    (* With a stop word set, a piece that could be its start is held back
+       until the next one shows it is not: here every ' <'. The vendored
+       streaming loop then sent the held piece twice and dropped the one
+       after it, so 'a < b' arrived as 'a < <'. *)
+    SetLength(Msgs, 1);
+    Msgs[0] := LocalMsg('user', 'Repeat this line exactly, with nothing before or after it:' +
+      #10 + 'if a < b then c < d');
+    P := TPieces.Create;
+    SetLength(Stops, 1);
+    Stops[0] := '<|im_end|>';
+    H.Engine.StopWords := Stops;
+    try
+      Text := H.Engine.Generate(Msgs, 48, 0, P.Add, St);
+      WriteLn('  pieces: ', StringReplace(P.Text, #10, ' ', [rfReplaceAll]));
+      Check(StringReplace(P.Text, '|', '', [rfReplaceAll]) = Text, 'the pieces are the answer');
+    finally
+      H.Engine.StopWords := nil;
+      P.Free;
+    end;
+    WriteLn('  reply: ', StringReplace(Text, #10, ' ', [rfReplaceAll]));
+    Check(Pos('a < b', Text) > 0, 'the token after a held-back one arrives');
+    Check(Pos('< <', Text) = 0, 'and the held-back one arrives once');
 
     { cancel }
     SetLength(Msgs, 1);

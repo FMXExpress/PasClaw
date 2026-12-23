@@ -1004,6 +1004,23 @@ begin
   WriteBytes(Path, B);
 end;
 
+procedure CopyFile_(const From_, To_: string);
+var
+  A, B: TFileStream;
+begin
+  A := TFileStream.Create(From_, fmOpenRead or fmShareDenyWrite);
+  try
+    B := TFileStream.Create(To_, fmCreate);
+    try
+      B.CopyFrom(A, A.Size);
+    finally
+      B.Free;
+    end;
+  finally
+    A.Free;
+  end;
+end;
+
 procedure TestFolder;
 var
   Dir, Err: string;
@@ -1118,6 +1135,43 @@ begin
     Check(D.Start('test/models', 'tiny-Q4_K_M.gguf'), 'download again');
     S := WaitDownload(D, 20000);
     Check(S.State = ldDone, 'a file that is there is done at once');
+    Check(S.Verified, 'and it was hashed again, not taken on its size');
+    CheckEq(S.Done, S.Total, 'with the progress at the total');
+
+    (* there, the right size, the wrong bytes: a damaged file, or another
+       repository's file of the same name. It is replaced. *)
+    Touch(Dir + PathDelim + 'tiny-Q4_K_M.gguf', 300000);
+    Check(FileSha(Dir + PathDelim + 'tiny-Q4_K_M.gguf') <> Whole, 'a damaged file of the right size');
+    Check(D.Start('test/models', 'tiny-Q4_K_M.gguf'), 'download over the damaged file');
+    S := WaitDownload(D, 20000);
+    Check(S.State = ldDone, 'done: ' + S.Error);
+    Check(S.Verified, 'checked');
+    CheckEq(FileSha(Dir + PathDelim + 'tiny-Q4_K_M.gguf'), Whole, 'the damaged file was replaced');
+
+    (* gone-Q4_K_M.gguf is listed with its hash and cannot be fetched. A
+       good copy on disk is kept, so nothing was downloaded; a damaged one
+       is not accepted. *)
+    CopyFile_(Dir + PathDelim + 'tiny-Q4_K_M.gguf', Dir + PathDelim + 'gone-Q4_K_M.gguf');
+    Check(D.Start('test/models', 'gone-Q4_K_M.gguf'), 'a good file on disk');
+    S := WaitDownload(D, 20000);
+    Check((S.State = ldDone) and S.Verified, 'is kept, checked, without a download: ' + S.Error);
+    CheckEq(FileSha(Dir + PathDelim + 'gone-Q4_K_M.gguf'), Whole, 'untouched');
+    Touch(Dir + PathDelim + 'gone-Q4_K_M.gguf', 300000);
+    Check(D.Start('test/models', 'gone-Q4_K_M.gguf'), 'a damaged file on disk');
+    S := WaitDownload(D, 20000);
+    Check(S.State = ldFailed, 'is not accepted when it cannot be replaced');
+    Check(not FileExists(Dir + PathDelim + 'gone-Q4_K_M.gguf'), 'and is not left as a model');
+
+    (* no hash listed: the size is all there is, and the status says so *)
+    Check(D.Start('test/models', 'nohash-Q4_K_M.gguf'), 'no-hash download starts');
+    S := WaitDownload(D, 20000);
+    Check(S.State = ldDone, 'no-hash done: ' + S.Error);
+    Check(not S.Verified, 'a file with no listed hash is not called checked');
+    Check(Pos('not checked', LocalDownloadText(S)) > 0, 'and the status says so');
+    CheckEq(FileSha(Dir + PathDelim + 'nohash-Q4_K_M.gguf'), Whole, 'the bytes are right all the same');
+    Check(D.Start('test/models', 'nohash-Q4_K_M.gguf'), 'no-hash again');
+    S := WaitDownload(D, 20000);
+    Check((S.State = ldDone) and not S.Verified, 'there already: still not called checked');
 
     { stopped part-way, then continued with a Range request }
     Check(D.Start('test/models', 'slow-Q4_K_M.gguf'), 'slow download starts');

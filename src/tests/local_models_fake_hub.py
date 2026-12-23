@@ -9,6 +9,7 @@ One repository, test/models, with:
   norange-Q4_K_M.gguf   the same bytes; ignores Range (always 200, whole)
   badhash-Q4_K_M.gguf   the same bytes, listed with another file's hash
   gone-Q4_K_M.gguf      listed, but the file answers 404 with a page
+  nohash-Q4_K_M.gguf    the same bytes, listed with a size and no hash
   Q4/parts-0000N-of-00003.gguf   three parts
 File requests are answered with a redirect first, as the real hub does.
 """
@@ -38,6 +39,7 @@ INFO = {
         sib("norange-Q4_K_M.gguf", DATA),
         sib("badhash-Q4_K_M.gguf", DATA, "0" * 64),
         sib("gone-Q4_K_M.gguf", DATA),
+        {"rfilename": "nohash-Q4_K_M.gguf", "size": len(DATA)},
         sib("Q4/parts-00001-of-00003.gguf", PARTS[0]),
         sib("Q4/parts-00002-of-00003.gguf", PARTS[1]),
         sib("Q4/parts-00003-of-00003.gguf", PARTS[2]),
@@ -45,7 +47,7 @@ INFO = {
 }
 FILES = {
     "tiny-Q4_K_M.gguf": DATA, "slow-Q4_K_M.gguf": DATA, "norange-Q4_K_M.gguf": DATA,
-    "badhash-Q4_K_M.gguf": DATA,
+    "badhash-Q4_K_M.gguf": DATA, "nohash-Q4_K_M.gguf": DATA,
     "Q4/parts-00001-of-00003.gguf": PARTS[0],
     "Q4/parts-00002-of-00003.gguf": PARTS[1],
     "Q4/parts-00003-of-00003.gguf": PARTS[2],

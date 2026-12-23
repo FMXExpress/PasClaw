@@ -29,8 +29,9 @@ fetch the two files again and update the commits above.
 The **Local models** tab ([docs/local-models.md](../../docs/local-models.md))
 is built with Embarcadero's Delphi bindings for llama.cpp, vendored in
 `src/pkg/vendor/llama-cpp-delphi/` at upstream commit
-`9a25fe52d89ec0e4e2a68a32681ac3b6d4b760cf` and compiled into
-`PasclawStudio.exe` for 64-bit Windows only. The upstream README states the
+`9a25fe52d89ec0e4e2a68a32681ac3b6d4b760cf`, with the changes that
+directory's `NOTICE` lists (one fix in `LlamaCpp.Completion.pas`), and
+compiled into `PasclawStudio.exe` for 64-bit Windows only. The upstream README states the
 MIT licence but the repository has no licence file, so the zips carry
 PasClaw's own record of it: `llama-cpp-delphi-LICENSE.txt` and
 `llama-cpp-delphi-NOTICE.txt`, copied from that directory's `LICENSE` and

@@ -30,7 +30,25 @@ Changes from upstream:
   - Nothing else, unless listed below. Each such edit is marked in the
     source with a "PasClaw:" comment.
 
-No other edits: every unit compiles under RAD Studio 13 for Win64 with no warnings as it is.
+  - LlamaCpp.Completion.pas, TLlamaCompletion.DoGenerate, the streaming
+    loop: after sending the first I pending tokens the loop kept the list
+    from index I - 1 instead of I. With one token pending that goes
+    unnoticed. With two or more -- which happens when a token that could be
+    the start of a stop sequence is held back and then released with the
+    next one -- the released token was sent twice and the next one was
+    never sent ("a < b" streamed as "a < <"). Changed to I, as in
+    llama-cpp-python, which this unit is a port of
+    (remaining_tokens = remaining_tokens[i:]). One line; reproduced and
+    checked with src/tests/local_model_win_tests.dpr. Not reported upstream
+    yet. Carry it over when the copy is updated, unless upstream has it.
+
+Every unit compiles under RAD Studio 13 for Win64 with no warnings.
+
+Known and left as upstream has it: TChatFormaterAdapter.Prepare takes the
+chat settings by value, so the stop words a chat format adds never reach
+the completion. An answer therefore ends on the model's end-of-turn token
+(or the token limit) only. PasClaw.Client.LocalModel.Llama can pass stop
+words of its own (TLocalEngine.StopWords); Studio sets none.
 
 Not vendored and not shipped: llama.cpp itself. Its DLLs (llama.dll,
 ggml.dll, ggml-base.dll, ggml-cpu.dll, ggml-rpc.dll) are downloaded by the

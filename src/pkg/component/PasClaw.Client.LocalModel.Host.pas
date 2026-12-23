@@ -52,6 +52,11 @@ type
   private
     FCancel: Integer;
   public
+    (* Text that ends an answer, besides the model's own end token; the text
+       itself is not part of the answer. Empty unless set. An engine that
+       streams holds back a piece that could be the start of one of these
+       until the next piece settles it. *)
+    StopWords: TLocalStrings;
     function EngineName: string; virtual; abstract;
     (* Raises ELocalModel (or what the library raises) when it cannot. *)
     procedure Load(const ModelPath: string; const Opts: TLocalLoadOptions); virtual; abstract;

@@ -103,7 +103,13 @@ by how much memory a model needs, then anything you searched for.
 only when you press it. It shows progress and speed, can be stopped, and
 continues where it stopped the next time. Each part is checked against
 the SHA-256 that Hugging Face lists for it; a file that does not match is
-deleted. Gated repositories (ones that ask for a sign-in) are not
+deleted. A file that is already in the folder is checked the same way, not
+taken on its size: pressing **Download** on a model that is on disk hashes
+it (the status says *Checking*) and fetches it again if it is damaged or is
+another repository's file of the same name. The status ends with
+*Downloaded and checked* only when every part was hashed and matched; a
+file Hugging Face lists no hash for ends with *Downloaded, not checked*.
+The loaded model's file is in use, so unload before checking it. Gated repositories (ones that ask for a sign-in) are not
 supported. Models are kept in `<PasClaw home>\models` (`~/.pasclaw/models`,
 or under `PASCLAW_HOME`) unless you choose another folder. **Delete**
 removes a model's files.
@@ -211,7 +217,7 @@ calling by prompt for the families that support it.
 | `...LocalModel.Files.pas` | The models folder, downloads and searches. |
 | `...LocalModel.Worker.pas` | The relay worker. |
 | `...LocalModel.Llama.pas` | The llama.cpp engine. Compiled only by Delphi for 64-bit Windows; a stub elsewhere. |
-| `src/pkg/vendor/llama-cpp-delphi/` | Embarcadero's bindings, vendored (see its `NOTICE`). |
+| `src/pkg/vendor/llama-cpp-delphi/` | Embarcadero's bindings, vendored, with one fix of PasClaw's in `LlamaCpp.Completion.pas` (its `NOTICE` lists it). |
 | `studio/MasterDetail.pas` (`Lm...`) | The tab. |
 
 Tests: `make test-local-models` (the logic, and downloads against a fake

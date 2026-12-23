@@ -245,6 +245,8 @@ begin
   if MaxTokens > 0 then Settings.MaxTokens := MaxTokens
   else Settings.MaxTokens := LOCAL_MAX_TOKENS_DEFAULT;
   Settings.Stream := True;
+  for I := 0 to High(StopWords) do
+    Settings.Stop := Settings.Stop + [StopWords[I]];
   Pieces := 0;
   First := 0;
   Text := TStringBuilder.Create;

@@ -683,7 +683,12 @@ begin
         if AData.TokenEndPosition > (LRemainingLenght - LFirstStopPosition) then
           Break;
 
-        LRemainingTokens := TArrayHelper.Slice<integer>(LRemainingTokens, I - 1);
+        // PasClaw: upstream slices from I - 1. Slice is zero-based, so that
+        // kept the piece just sent at the head of the list: when a held-back
+        // piece was released together with the next one, it went out twice
+        // and the next one never did ("a < b" arrived as "a < <"). The I
+        // pieces sent are the ones to drop. See NOTICE.
+        LRemainingTokens := TArrayHelper.Slice<integer>(LRemainingTokens, I);
         AData.ReturnedTokens := AData.ReturnedTokens + I;
 
         LCompletionResponse := TCreateCompletionResponse.Create(

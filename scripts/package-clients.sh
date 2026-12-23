@@ -342,7 +342,8 @@ sk4d.dll
 
 PasclawStudio.exe (the 64-bit build)
   The Local models tab is built with llama-cpp-delphi, Embarcadero's Delphi
-  bindings for llama.cpp, compiled into the program. Its README states the
+  bindings for llama.cpp, compiled into the program with the changes the
+  NOTICE lists. Its README states the
   MIT licence; the repository has no licence file of its own, so
   licenses\\llama-cpp-delphi-LICENSE.txt and
   licenses\\llama-cpp-delphi-NOTICE.txt are PasClaw's record of that.
