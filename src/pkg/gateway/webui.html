@@ -915,7 +915,8 @@
      buttons and Build never shrink; the model picker gives way first
      (down to its arrow), the reply-audio label goes, the gaps tighten,
      Send and Build show their sign alone, and on the narrowest bar the
-     model picker is left out. Nothing ever runs
+     model picker is left out. The thinking level beside the model drops
+     its name, then its caret, and stays as its sign. Nothing ever runs
      past the box. */
   .composer-bar{display:flex;align-items:center;flex-basis:100%;order:1;min-width:0;
     container-type:inline-size;container-name:cbar}
@@ -949,6 +950,26 @@
   #model-sel{max-width:14rem;min-width:2.5rem;flex:0 1 auto;background:transparent;border-color:transparent;color:var(--text-2);
     font-size:12.5px;padding:.26rem .3rem;cursor:pointer}
   #model-sel:hover{background:var(--surface-2);color:var(--text)}
+  /* The thinking level, beside the model: three bars filled to the level
+     in force, its name while there is room, a menu of the levels. Quiet
+     while the chat follows Settings; in the accent when the chat has its
+     own level. Dimmed, and its menu shut, for a model the gateway has no
+     thinking setting for. */
+  #think-btn{gap:.25rem;padding-left:.35rem;padding-right:.3rem;color:var(--text-2)}
+  #think-btn .lbl{font-size:12.5px}
+  #think-btn.own{background:var(--accent-soft);color:var(--accent)}
+  #think-btn[aria-disabled="true"]{opacity:.5;cursor:not-allowed}
+  #think-btn .ra-caret{width:11px;height:11px;opacity:.7}
+  #think-btn[aria-expanded="true"] .ra-caret{transform:rotate(180deg)}
+  .think-bars rect{fill:currentColor;stroke:none;opacity:.26}
+  #think-btn[data-eff="default"] .think-bars rect{opacity:.55}
+  #think-btn[data-eff="low"] .tb1,#think-btn[data-eff="medium"] .tb1,#think-btn[data-eff="medium"] .tb2,
+  #think-btn[data-eff="high"] .think-bars rect{opacity:1}
+  .think-menu{width:min(19rem,calc(100% - .5rem))}
+  @container cbar (max-width:600px){#think-btn .lbl{display:none}}
+  @container cbar (max-width:420px){#think-btn .ra-caret{display:none}}
+  .pf-note{margin:.3rem 0 0;font-size:11.5px;line-height:1.4;color:var(--text-3)}
+  .pf-note[hidden]{display:none}
 
   /* ===== In-tab sub-tabs (segmented control, e.g. Memory) ===== */
   .subtabs{display:flex;gap:.2rem;padding:.5rem .75rem;flex:0 0 auto;
@@ -3566,6 +3587,12 @@
             aria-haspopup="menu" aria-expanded="false" aria-controls="cu-menu"
             aria-label="Computer use: off" title="Computer use: off. Let the agent see this computer's screen, or also use its mouse and keyboard."><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg></button>
           <select id="model-sel" title="Model used for new messages (empty = server default)"></select>
+          <!-- The thinking level, one click from the model: this chat's own
+               level or "as in Settings". The same value as Parameters'
+               Thinking select (chatParams.think); its menu is #think-menu. -->
+          <button class="icon-btn" id="think-btn" type="button" data-level="" data-eff="default"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="think-menu" aria-disabled="false"
+            aria-label="Thinking: default, as in Settings" title="Thinking level"><svg class="ic think-bars" viewBox="0 0 16 16" aria-hidden="true"><rect class="tb1" x="2.5" y="9.5" width="2.6" height="4" rx=".8"/><rect class="tb2" x="6.7" y="6.25" width="2.6" height="7.25" rx=".8"/><rect class="tb3" x="10.9" y="3" width="2.6" height="10.5" rx=".8"/></svg><span class="lbl"></span><svg class="ic ra-caret" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           <!-- Dictate and Voice are actions on the next message, so they sit
                beside Send: icon only, named by aria-label and title; Voice's
                phase shows in its colour. -->
@@ -3581,6 +3608,15 @@
           <button type="button" role="menuitemradio" aria-checked="false" data-mode="control" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><span><b>See and use mouse and keyboard</b><small>Clicks and types on this computer, asking you before each action</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
           <button type="button" role="menuitem" data-mode="settings" class="ra-link" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span><b>Computer use settings&hellip;</b></span></button>
           <p class="ra-foot" id="cu-err" hidden></p>
+        </div>
+        <div id="think-menu" class="ra-menu think-menu" role="menu" aria-label="Thinking level" hidden>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="inherit" tabindex="-1"><span><b>As in Settings</b><small id="think-menu-cfg">This chat follows the Settings level</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="default" tabindex="-1"><span><b>Default</b><small>The provider decides; nothing is asked of it</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="off" tabindex="-1"><span><b>Off</b><small>No thinking, or the least the model takes</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="low" tabindex="-1"><span><b>Low</b><small>A little thinking: quick, cheap</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="medium" tabindex="-1"><span><b>Medium</b><small>Thinks before and between tool calls</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <button type="button" role="menuitemradio" aria-checked="false" data-mode="high" tabindex="-1"><span><b>High</b><small>Thinks hardest: more tokens, more time</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
+          <p class="ra-foot">For this chat, from the next message. Every chat's level: Settings &rsaquo; Models &amp; providers</p>
         </div>
         <div id="reply-audio-menu" class="ra-menu" role="menu" aria-label="Reply audio" hidden>
           <button type="button" role="menuitemradio" aria-checked="false" data-mode="off" tabindex="-1"><svg class="ic" aria-hidden="true"><use href="#i-ra-off"/></svg><span><b>Off</b><small>Nothing plays when a reply finishes</small></span><svg class="ic ra-tick" aria-hidden="true"><use href="#i-check"/></svg></button>
@@ -3725,6 +3761,7 @@
                   </select>
                 </label>
               </div>
+              <p class="pf-note" id="p-think-note" hidden></p>
             </div>
           </div>
         </section>
@@ -6078,6 +6115,7 @@ function showTab(name) {
   $$(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + name));
   /* the composer's computer-use button: Settings may have changed it */
   if (name === "chat" && curName && curName !== "chat" && typeof cuRefresh === "function") cuRefresh();
+  if (name === "chat" && curName && curName !== "chat" && typeof thinkRefresh === "function") thinkRefresh();
   // Reflect the active tab in the URL hash so it survives a reload, is
   // bookmarkable, and rides browser back/forward. Skip the write when the
   // hash already matches -- avoids a redundant history entry and the
@@ -9891,10 +9929,12 @@ const SLASH = {
       "/provider [name] — list providers, or set the default (restart to apply)<br>" +
       "/tools — list registered tools<br>" +
       "/context — what the next turn's context is made of<br>" +
+      "/think [level] — this chat's thinking level: settings, default, off, low, medium, high; alone, the next one<br>" +
       "/stats, /files, /memory, /logs, /settings, /mcp, /cron, /skills — open that tab");
   },
   clear() { activeTurns = []; activeSessionId = null; renderActive(); },
   context() { openContextPanel(); },
+  think(arg) { thinkSlash(arg); },
   new() { const b = $("#session-new"); if (b) b.click(); },
   async remember(arg) {
     const text = (arg || "").trim();
@@ -10538,6 +10578,7 @@ const SLASH_DESC = {
   remember: "<fact> — store a durable memory fact", forget: "<id> — delete a fact",
   model: "[name] — list models / set default", provider: "[name] — list providers / set default",
   tools: "list registered tools", context: "show what the context is made of",
+  think: "[level] — this chat's thinking level; alone, the next one",
   stats: "open the Stats tab", files: "open the Files tab",
   memory: "open the Memory tab", logs: "open the Logs tab", settings: "open the Settings tab",
   mcp: "open the MCP tab", cron: "open the Cron tab", skills: "open the Skills tab",
@@ -11108,6 +11149,7 @@ async function loadModels() {
     const ids = (j.data || j.models || [])
       .map(x => (typeof x === "string" ? x : (x.id || x.name)))
       .filter(Boolean);
+    thinkTake(j);
     for (const id of ids) {
       const o = document.createElement("option");
       o.value = id; o.textContent = id;
@@ -11116,6 +11158,7 @@ async function loadModels() {
     let saved = ""; try { saved = localStorage.getItem(MODEL_KEY) || ""; } catch {}
     if (saved && ids.indexOf(saved) >= 0) sel.value = saved;
   } catch { /* leave the default-model option as the only choice */ }
+  thinkPaint();
   sel.addEventListener("change", () => {
     try { localStorage.setItem(MODEL_KEY, sel.value); } catch {}
   });
@@ -12776,6 +12819,7 @@ function settingsInit() {
     const wasRaw = st.raw;
     soundsForget();
     cuRefresh();
+    thinkRefresh();   /* the level every chat follows may be what was saved */
     await load();
     if (wasRaw) enterRaw();
     const now = what.sched.length + (applied ? what.live.length : 0);
@@ -15840,6 +15884,7 @@ function updateParamsSummary() {
   if (el) el.textContent = bits.length ? bits.join(" · ") : "defaults";
   const pane = $("#rc-params-sum");
   if (pane) pane.textContent = bits.length ? bits.join(" · ") : "defaults";
+  thinkPaint();   /* the composer's view of the same level */
 }
 function loadPresets() { try { return JSON.parse(localStorage.getItem(PRESETS_KEY) || "{}"); } catch { return {}; } }
 function savePresets(p) { try { localStorage.setItem(PRESETS_KEY, JSON.stringify(p)); } catch {} }
@@ -15871,6 +15916,101 @@ function applyChatParams(body, history) {
   if (THINK_LEVELS.includes(chatParams.think)) body.thinking = chatParams.think;
   return history;
 }
+/* ===== The thinking level, beside the model picker =====
+   A second view of chatParams.think, the value Parameters' Thinking select
+   holds: "" follows Settings, else this chat's own level, sent as the
+   request's "thinking" (applyChatParams) and kept with the chat's other
+   parameters (persistChatParams). The button shows the level in force --
+   quiet when it is the Settings one, in the accent when it is the chat's --
+   and its menu sets it for the next message. GET /v1/models says which
+   level Settings holds ("thinking_level") and, per model, whether a level
+   changes what that model is sent ("thinking"); where it says a model
+   takes none, the button is dimmed and says why instead of offering a
+   choice that does nothing. Where it does not say (a relay worker, the
+   auto-router, an older gateway) the control stays on. */
+const THINK_NAMES = { "": "As in Settings", default: "Default", off: "Off", low: "Low", medium: "Medium", high: "High" };
+const thinkQ = { cfg: "default", def: "", caps: {} };
+function thinkTake(j) {
+  if (!j || typeof j !== "object") return;
+  if (THINK_LEVELS.includes(j.thinking_level)) thinkQ.cfg = j.thinking_level;
+  if (typeof j.default_model === "string") thinkQ.def = j.default_model;
+  const caps = {};
+  for (const x of (j.data || j.models || []))
+    if (x && typeof x === "object" && x.id && typeof x.thinking === "boolean") caps[x.id] = x.thinking;
+  thinkQ.caps = caps;
+}
+async function thinkRefresh() {
+  try {
+    const r = await gwFetch("/v1/models", { noPrompt: true });
+    if (r.ok) thinkTake(await r.json());
+  } catch {}
+  thinkPaint();
+}
+function thinkModel() { const s = $("#model-sel"); return (s && s.value) || thinkQ.def; }
+/* false only when the gateway says a level changes nothing for the model in use */
+function thinkSupported() { const mdl = thinkModel(); return !(mdl && thinkQ.caps[mdl] === false); }
+function thinkOwn() { return THINK_LEVELS.includes(chatParams.think) ? chatParams.think : ""; }
+function thinkPaint() {
+  const b = $("#think-btn"); if (!b) return;
+  const own = thinkOwn(), eff = own || thinkQ.cfg, ok = thinkSupported(), mdl = thinkModel();
+  const cfgName = THINK_NAMES[thinkQ.cfg].toLowerCase();
+  b.dataset.level = own; b.dataset.eff = ok ? eff : "none";
+  b.classList.toggle("own", !!own && ok);
+  b.setAttribute("aria-disabled", ok ? "false" : "true");
+  b.querySelector(".lbl").textContent = ok ? THINK_NAMES[eff] : "No thinking";
+  const said = own ? THINK_NAMES[own].toLowerCase() + ", for this chat" : cfgName + ", as in Settings";
+  const none = "A thinking level changes nothing with " + mdl + ": the gateway has no thinking setting for this model, so it thinks as it does by default.";
+  b.setAttribute("aria-label", ok ? "Thinking: " + said : "Thinking: not available for " + mdl);
+  b.title = ok
+    ? "Thinking: " + said + "." + (own ? " Settings says " + cfgName + "." : "") +
+      " How hard the model thinks before and between tool calls; higher levels cost more tokens and time. /think changes it too."
+    : none + " Pick another model to choose a level.";
+  const cfgLine = $("#think-menu-cfg");
+  if (cfgLine) cfgLine.textContent = "Settings says " + cfgName + "; this chat follows it";
+  for (const it of document.querySelectorAll("#think-menu [role=menuitemradio]"))
+    it.setAttribute("aria-checked", it.dataset.mode === (own || "inherit") ? "true" : "false");
+  const note = $("#p-think-note");
+  if (note) { note.hidden = ok; note.textContent = ok ? "" : none; }
+}
+/* The one way the level is set, whichever view asked. */
+function setChatThink(v) {
+  chatParams.think = THINK_LEVELS.includes(v) ? v : "";
+  const sel = $("#p-think");
+  if (sel) sel.value = chatParams.think;
+  persistChatParams();
+}
+function thinkInit() {
+  const b = $("#think-btn"), menu = $("#think-menu"); if (!b || !menu) return;
+  /* registered first, so a dimmed button's menu never opens */
+  const guard = e => {
+    if (b.getAttribute("aria-disabled") !== "true") return;
+    if (e.type === "keydown" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  };
+  b.addEventListener("click", guard);
+  b.addEventListener("keydown", guard);
+  composerMenu(b, menu, () => thinkOwn() || "inherit", m => setChatThink(m === "inherit" ? "" : m));
+  /* what Settings holds now, before the menu names it */
+  b.addEventListener("pointerdown", () => { if (menu.hidden) thinkRefresh(); });
+  const sel = $("#model-sel");
+  if (sel) sel.addEventListener("change", thinkPaint);
+  thinkPaint();
+}
+/* /think: no argument steps to the next level; a level's name sets it. */
+const THINK_CYCLE = ["", "off", "low", "medium", "high"];
+function thinkSlash(arg) {
+  let v = (arg || "").trim().toLowerCase();
+  if (v === "settings" || v === "inherit" || v === "auto") v = "";
+  else if (!v) v = THINK_CYCLE[(THINK_CYCLE.indexOf(thinkOwn()) + 1) % THINK_CYCLE.length];
+  else if (!THINK_LEVELS.includes(v)) {
+    sysNote("usage: <code>/think [settings | default | off | low | medium | high]</code> \u2014 with no level it steps to the next one");
+    return;
+  }
+  setChatThink(v);
+  sysNote("Thinking for this chat: <strong>" + escapeHtml(v ? THINK_NAMES[v].toLowerCase() : "as in Settings (" + THINK_NAMES[thinkQ.cfg].toLowerCase() + ")") + "</strong>" +
+          (thinkSupported() ? "" : " \u2014 the model in use takes no thinking level, so nothing changes until another is picked"));
+}
+
 function initParams() {
   const sys = $("#p-system"), temp = $("#p-temp"), maxtok = $("#p-maxtok");
   const presetSel = $("#p-preset");
@@ -15882,7 +16022,8 @@ function initParams() {
   if (temp)   temp.addEventListener("input",   () => { chatParams.temp   = temp.value.trim(); persistChatParams(); });
   if (maxtok) maxtok.addEventListener("input", () => { chatParams.maxtok = maxtok.value.trim(); persistChatParams(); });
   const think = $("#p-think");
-  if (think) think.addEventListener("change", () => { chatParams.think = think.value; persistChatParams(); });
+  if (think) think.addEventListener("change", () => setChatThink(think.value));
+  thinkInit();
 
   if (presetSel) presetSel.addEventListener("change", () => {
     if (!presetSel.value) return;

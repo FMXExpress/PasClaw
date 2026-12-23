@@ -629,6 +629,12 @@ _FIRST = stroke_outline("M8.25 3.5 3.75 8l4.5 4.5M12.75 3.5 8.25 8l4.5 4.5", _SW
 # Three bars: the web draws no menu glyph; its strokes, its weight.
 _MENU = stroke_outline("M2.75 4.25h10.5M2.75 8h10.5M2.75 11.75h10.5", _SW)
 
+# The thinking level: three bars, each taller than the last -- the web's
+# button beside the model picker (#think-btn's .think-bars), which fills
+# them to the level; here they are the sign and the label names the level.
+_EFFORT = butt(3.8, 13.5, 3.8, 9.5, 2.6) + butt(8.0, 13.5, 8.0, 6.25, 2.6) + \
+    butt(12.2, 13.5, 12.2, 3.0, 2.6)
+
 # "Mini bar": a screen with a small bar floating near its foot. No web
 # icon; drawn on the web's grid and stroke.
 _MINIBAR = stroke_outline("M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v7a1.75 1.75 0 0 1"
@@ -725,6 +731,7 @@ GLYPHS = {
     "SpeakerDroidToolButton": _SPEAKER_DROID,
     "ComputerToolButton":     web("monitor"),
     "PinToolButton":          web("pin"),
+    "EffortToolButton":       _EFFORT,
 }
 
 # Every glyph is drawn in the web's 16 px box -- the whole box, not the
