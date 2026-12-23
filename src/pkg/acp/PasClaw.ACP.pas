@@ -548,8 +548,8 @@ begin
       'refuse; the agent writes a plan."},' +
     '{"id":"improve","name":"Improve","description":"Benchmark, profile, ' +
       'change one thing, re-measure."},' +
-    '{"id":"space","name":"Space","description":"Search, plan, assert, ' +
-      'code, evaluate: writes unlock after a plan."}]}';
+    '{"id":"space","name":"SPACE","description":"Search, Plan, Assert, ' +
+      'Code, Evaluate: writes unlock after a plan."}]}';
 end;
 
 { ------------------------------------------------------------ TACPSession -- }

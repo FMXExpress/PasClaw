@@ -350,6 +350,13 @@ Off by default. `enabled` alone is read-only (`screen_capture`, `screen_windows`
 
 Each entry registers a `spawn(agent="<name>", prompt="...")` tool the parent agent can call. Optional `model` overrides the parent's default for that subagent.
 
+| Key | Default | Effect |
+|---|---|---|
+| `mode` | *(none)* | `build`, `plan`, `improve` or `space`: the [mode](./commands.md#agent-modes-build--plan--improve--space) this agent always runs in. A spawn call may ask for a stricter one, never a looser one. Without it the call's `mode` decides (default `build`). |
+| `report` | `true` | Append the closing report instruction (Done / Verified / Not done / Files) to the agent's system prompt. `false` for an agent whose prompt has its own ending. |
+
+See [Tools → Subagent tools](./tools.md#subagent-tools) for the brief, the report, `mode`, `context` and follow-ups.
+
 ## Environment variables
 
 ### Core

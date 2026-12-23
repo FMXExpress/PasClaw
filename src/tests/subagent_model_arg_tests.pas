@@ -170,8 +170,9 @@ begin
   Tool := MakeSpawn('spec-model', 'parent-default', Parent);
   try
     AssertTrue(Pos('"model"', Tool.Schema) > 0, 'schema exposes a model property');
-    AssertTrue(Pos('model', LowerCase(Tool.Description)) > 0,
-               'description mentions the model override');
+    { said once, on the property: the description is in every request }
+    AssertTrue(Pos('specific model', Tool.Schema) > 0,
+               'the model property says what it is for');
   finally
     Tool.Free; Parent.Free;
   end;

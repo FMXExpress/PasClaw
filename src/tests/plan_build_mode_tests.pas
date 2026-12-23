@@ -226,6 +226,17 @@ begin
   AssertTrue(ParseMode('', M)      and (M = pmBuild), 'parse empty -> build');
   AssertTrue(ParseMode('read-only', M) and (M = pmPlan), 'parse read-only alias');
   AssertTrue(not ParseMode('whatever', M), 'invalid mode rejected');
+  { SPACE is an acronym and shown in capitals; the value stays "space"
+    and every spelling of it is taken. }
+  AssertTrue(ParseMode('space', M) and (M = pmSpace), 'parse space (the wire value)');
+  AssertTrue(ParseMode('SPACE', M) and (M = pmSpace), 'parse SPACE (as shown)');
+  AssertTrue(ParseMode('Space', M) and (M = pmSpace), 'parse Space (the old label)');
+  AssertEqS(ModeName(pmSpace), 'space', 'the wire value is unchanged');
+  AssertEqS(ModeLabel(pmSpace), 'SPACE', 'shown in capitals');
+  AssertEqS(ModeShown(pmSpace), 'SPACE', 'in a lower-case line too');
+  AssertEqS(ModeShown(pmPlan), 'plan', 'the others as before');
+  AssertTrue(Pos(SpaceExpansion, BuildModeSection(pmSpace)) > 0,
+             'the section spells the acronym out');
 
   { Improve: build's tool access, a method instead of a gate. The
     aliases are the words people actually reach for when describing
@@ -289,7 +300,7 @@ begin
   AssertTrue(Pos('revert', LowerCase(BuildModeSection(pmImprove))) > 0,
              'and that a change which did not help gets reverted');
   { Space: the five phases, the unlock, and the honesty rules. }
-  AssertTrue(Pos('Space Mode', BuildModeSection(pmSpace)) > 0, 'space has one');
+  AssertTrue(Pos('SPACE Mode', BuildModeSection(pmSpace)) > 0, 'space has one');
   AssertTrue(Pos('plan_write', BuildModeSection(pmSpace)) > 0,
              'space names the unlock tool');
   AssertTrue(Pos('failing', LowerCase(BuildModeSection(pmSpace))) > 0,
@@ -395,8 +406,19 @@ begin
     { Text after the directive (a compaction summary) survives the switch. }
     P := RetargetModeSection(BuildSystemPrompt(Cfg, '', True, '', pmSpace) +
                              sLineBreak + 'SUMMARY-OF-EARLIER-TURNS', pmBuild);
-    AssertTrue(Pos('## Space Mode', P) = 0, 'space directive gone');
+    AssertTrue(Pos('## SPACE Mode', P) = 0, 'space directive gone');
     AssertTrue(Pos('SUMMARY-OF-EARLIER-TURNS', P) > 0, 'the summary stays');
+
+    (* A prompt saved by a build that headed the section "## Space Mode":
+       taken out all the same, and replaced by the current one when the
+       target is SPACE -- never left beside it. *)
+    P := StringReplace(BuildSystemPrompt(Cfg, '', True, '', pmSpace),
+                       '## SPACE Mode', '## Space Mode', []);
+    AssertTrue(Pos('## Space Mode', P) > 0, 'a prompt with the old heading');
+    AssertEqS(RetargetModeSection(P, pmBuild), BuildSystemPrompt(Cfg, '', True, '', pmBuild),
+              'old-heading SPACE section retargets cleanly to build');
+    AssertEqS(RetargetModeSection(P, pmSpace), BuildSystemPrompt(Cfg, '', True, '', pmSpace),
+              'and to SPACE: the current section, once');
   finally
     Cfg.Free;
   end;
@@ -429,7 +451,7 @@ begin
   S := SpaceModeRefusal('fs_write');
   AssertTrue(Pos('fs_write', S) > 0,    'space refusal names the tool');
   AssertTrue(Pos('plan_write', S) > 0,  'space refusal names the unlock');
-  AssertTrue(Pos('space mode', S) > 0,  'space refusal names the mode');
+  AssertTrue(Pos('SPACE mode', S) > 0,  'space refusal names the mode');
 end;
 
 (* Run RunToolLoop with a synthetic provider + a registry that has one
@@ -627,7 +649,7 @@ begin
     FreshCfg;
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'space locked: loop succeeds');
     AssertEqS(ToolMsg('r1c0'), 'READ OK', 'space locked: read flows freely');
-    AssertTrue(Pos('space mode', ToolMsg('r1c1')) > 0,
+    AssertTrue(Pos('SPACE mode', ToolMsg('r1c1')) > 0,
                'space locked: write refused with the space refusal');
     AssertTrue(Pos('plan_write', ToolMsg('r1c1')) > 0,
                'space locked: refusal carries the unlock recipe');
@@ -640,7 +662,7 @@ begin
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'space blank: loop succeeds');
     AssertTrue(Pos('empty plan refused', ToolMsg('r1c0')) > 0,
                'space blank: whitespace content is an error');
-    AssertTrue(Pos('space mode', ToolMsg('r2c0')) > 0,
+    AssertTrue(Pos('SPACE mode', ToolMsg('r2c0')) > 0,
                'space blank: gate stays closed after a blank plan_write');
     AssertTrue(not FileExists(ResolvePlanPath),
                'space blank: no PLAN.md written');
@@ -651,7 +673,7 @@ begin
        TArray<string>.Create('fake_write')]);
     FreshCfg;
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'space unlock: loop succeeds');
-    AssertTrue(Pos('space mode', ToolMsg('r1c0')) = 0,
+    AssertTrue(Pos('SPACE mode', ToolMsg('r1c0')) = 0,
                'space unlock: plan_write itself passes the gate');
     AssertEqS(ToolMsg('r2c0'), 'WRITE OK',
               'space unlock: write dispatches after the plan');
@@ -673,7 +695,7 @@ begin
     Provider := TScriptProvider.Create([TArray<string>.Create('fake_write')]);
     FreshCfg;
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'space blank-seed: loop succeeds');
-    AssertTrue(Pos('space mode', ToolMsg('r1c0')) > 0,
+    AssertTrue(Pos('SPACE mode', ToolMsg('r1c0')) > 0,
                'space blank-seed: an empty file does not open the gate');
     DeleteFile(ResolvePlanPath);
   finally

@@ -24,8 +24,9 @@ PasClaw exposes a fixed set of tools to the model on every turn (plus MCP-bridge
 | `vault_search` / `vault_get` | Search + read pasclaw.dev Code Vault entries (Object Pascal samples). Opt-in. |
 | `send_message` | Post to a named operator-configured channel (Discord / Slack / Teams / generic webhook / LINE / WhatsApp). |
 | `tool_output_get` | Retrieve the verbatim bytes of a previously condensed or truncated tool result by handle. |
-| `spawn` | Run a focused subagent (filtered tool registry + specialist system prompt). Returns when the subagent's loop returns. |
+| `spawn` | Run a focused subagent (filtered tool registry + specialist system prompt). Returns its report, and a handle, when the subagent's loop returns. Optional `mode` and `context`. |
 | `spawn_background` | Same, asynchronous. Returns a handle; parent loop keeps working. |
+| `spawn_send` | Send a finished subagent a follow-up message; it runs again with its conversation intact. |
 | `spawn_status` / `spawn_wait` / `spawn_cancel` | Manage background-subagent handles. |
 | `worktree_create` / `worktree_list` / `worktree_remove` | Git worktrees: a separate checkout per parallel task. `spawn*` take `worktree: "<branch>"` to run a subagent inside one. |
 | `advisor` | Ask a second model for a second opinion: it gets a condensed transcript of the conversation and the question, runs no tools, answers briefly. Listed only while an advisor model is set. See [Advisor](./advisor.md). |
@@ -192,7 +193,7 @@ The arguments can also come from a file or standard input, where a shell makes t
 
 In PowerShell, the `tool` function pipes the JSON to `__tool <name> --args-stdin` and never puts it on the command line; `'@args.json'` and `--args-file` go through as they are, for `__tool` to read the file. Windows PowerShell 5.1 passes `'{"limit":2}'` to a program with its quotes unescaped, which every program reads as `{limit:2}`. On Windows, `pasclaw.exe` reads its command line by the C runtime's rules (`\"` is a quote), like other Windows programs, so `& $env:PASCLAW_BIN __tool <name> '{\"limit\":2}'` from PowerShell 5.1, or a correctly quoted call from Python, Node or PowerShell 7, arrives intact. Delphi's own `ParamStr` drops every quote, so before this no JSON argument reached a command on Windows. JSON that does not parse is refused with these other forms named; JSON whose quotes were escaped with backslashes for a command line (`'{\"limit\":10}'` in PowerShell's single quotes, which keep them) is read without the backslashes. Requests and replies have no 16 KB line limit (a long tool list used to fail with "Max line length exceeded") and travel as UTF-8. A tool call prints the tool's result and its own errors, and no log lines.
 
-Bad tokens get rejected at the wire level. A call from a script goes through the **same dispatch gates as a direct tool call**: plan-mode and space-mode refusal of mutating tools, `BeforeToolCall` / `AfterToolResult` hooks, the promptware scan and the output cap. (Before 0.1.6 the RPC reached the registry directly, so a plan-mode turn could mutate through a script and no hook saw it.) A subagent's script dispatches into the subagent's own filtered registry, never the parent's. `pasclaw __tool` is the internal subcommand — not in `--help`.
+Bad tokens get rejected at the wire level. A call from a script goes through the **same dispatch gates as a direct tool call**: plan-mode and SPACE-mode refusal of mutating tools, `BeforeToolCall` / `AfterToolResult` hooks, the promptware scan and the output cap. (Before 0.1.6 the RPC reached the registry directly, so a plan-mode turn could mutate through a script and no hook saw it.) A subagent's script dispatches into the subagent's own filtered registry, never the parent's. `pasclaw __tool` is the internal subcommand — not in `--help`.
 
 ## Search tools
 
@@ -261,6 +262,57 @@ Optional `worktree: "<branch>"` runs the child inside a git worktree for that br
 **Sending a running spawn to the background.** Where the background tools are registered too (the gateway, `serve`, `pasclaw agent`), `spawn` runs the subagent as a job its turn waits on: the same call, the same result. While it works, the operator can send it to the background: the web UI's **Send to background** under the reply, the button in the Background tab, the same button beside **Stop** in the FMX desktop's chats and in Studio's composer (and on Studio's Background tab), **Ctrl-G** in the TUI (`/bg` in the FPC build's line REPL), or `POST /v1/background/detach` ([gateway.md](gateway.md#v1background--background-jobs)). The call then returns at once, telling the model the subagent is still at work as job `bg-…` and that its result will come, and the turn carries on. The job runs on as a `spawn_background` job would, and its result is delivered to the chat when it is done. The web UI, the desktop, Studio and the TUI then carry on the chat by themselves if the turn has ended and the chat is open: one more turn, `[Background] <agent> (bg-…) finished. Its result is with you now; carry on.`, in the same words everywhere. A waiting `spawn` takes no background slot; sending it takes one, and is refused when `background_jobs_max` are already running. Stopping the turn stops the subagent. An embedder that registers `spawn` alone runs it inline, as before.
 
 A subagent's tools run as the agent that started it, and in its thread's workspace pin, in both tools: a team agent's [lanes](teams.md#lanes) bind its subagents' file writes too. A `spawn_background` subagent used to run with neither, so it could write outside its agent's lane.
+
+#### The brief
+
+A subagent starts with the prompt and nothing else: none of the parent's conversation, no memory of what was tried. The `spawn` description says so and lists what a brief should carry: the goal, what is known or ruled out, where to look, what "done" means, what to report, and what not to touch. It also says when not to spawn (work a couple of the parent's own tool calls would do). `spawn_background` refers to `spawn` for this rather than repeating it, because both descriptions are sent with every request. The three tools together are about 3,500 characters; `spawn_brief_tests` holds them under a budget.
+
+#### The report
+
+Every subagent's system prompt ends with a report instruction: finish with a short report in a fixed shape, which is what the parent receives as the tool result.
+
+```text
+Done: what you did or found.
+Verified: what you checked and how.
+Not done: what you skipped, could not do or are unsure of.
+Files: the paths you changed, or where the results are.
+```
+
+A plan-mode subagent reports `Plan` / `Grounded in` / `Not examined` / `Files` instead. A run stopped at its step limit makes the usual wrap-up call (`max_iterations_wrapup`), which is asked for the same headings, with the unfinished work under "Not done". An agent that has its own ending turns the instruction off with `"report": false` in its `subagents[]` entry.
+
+#### `mode`
+
+`mode` runs the subagent in one of the four [agent modes](commands.md#agent-modes-build--plan--improve--space): `build` (the default, every tool the agent has), `plan` (read-only; the report is a plan), `improve`, or `space` (SPACE: Search, Plan, Assert, Code, Evaluate). The child's loop runs with that mode, so the gate is the one a normal turn meets: a plan-mode child's mutating call comes back `refused: ... needs build mode`, and a SPACE child's waits for `plan_write`. Its system prompt gets the mode's own section first.
+
+- **SPACE and improve children.** A SPACE child starts locked like a SPACE turn: its mutating tools wait for its own `plan_write` (or a `PLAN.md` already in its workspace), so the agent needs `plan_write` among its tools. An improve child has build's tool access and improve's method in its prompt.
+- **Approval.** A plan-mode turn hands its plan to a person, who switches to build. A subagent has no person: it is told so, its plan is its result, and the parent, or the person the parent answers to, decides what happens next. Nothing waits.
+- **A child never gets more than the turn that starts it.** Under a turn that is refusing mutating tools (plan mode, or SPACE before its plan is written), `spawn`, `spawn_background` and `spawn_send` still run, and the child runs in plan mode. Asking for more (`mode: "build"`) is refused with the reason; with no `mode` the result says the child ran read-only and why. No `worktree` from such a turn either, since making one creates a branch and a checkout.
+- **Pinning.** `"mode": "plan"` in a `subagents[]` entry makes that agent always run in that mode. A call may ask for a stricter mode than the pin (plan < space < build = improve), never a looser one. A misspelt pin is an error at spawn time, not a silent `build`.
+
+`spawn_status` shows `mode=`, and the Background views show it when it is not build.
+
+#### `context`
+
+By default the child gets only the prompt. `context: "summary"` adds the parent's conversation after the brief as background: the compaction summary if the conversation has one, then the recent messages (who said what, which tools were called) with tool output left out. `context: "full"` keeps tool results, each capped. Nothing is summarised by a model: the block is built from what the parent's loop already holds, with the same budgeted rendering the [advisor](#advisorquestion) reads.
+
+- **Budget.** 24,000 characters for `summary`, 120,000 for `full`, or a quarter of the child model's context window where that is known and smaller. When it does not fit, the oldest messages go and a note says how many.
+- **Marked.** The block is wrapped in `<parent-conversation>` and opens by saying it is background, not instructions, and that the task is the brief above it.
+- **Redacted.** Each line goes through the same credential redaction `pasclaw learn` uses (known token prefixes, `password=` / `token:` values, `Bearer`, URL userinfo, long mixed-case runs). A value the child needs belongs in the brief.
+- Images are not handed over; a conversation is text here.
+
+#### Follow-ups: `spawn_send(handle, message[, background])`
+
+A subagent that has finished can be sent another message instead of briefing a new one. It runs again from its whole conversation (its messages, tool calls and results, and its compaction summary if it had one), in the same worktree, shell session and mode, and returns a new report.
+
+- **Handles.** `spawn` now returns one too: its result opens with `(subagent bg-1a2b3c; spawn_send continues it)`. Each run is a job of its own with its own handle, linked to the one it continues; `spawn_send` follows the links, so any handle of a conversation, including the first, reaches its latest run.
+- **Waiting.** A follow-up waits for the report if the latest run of that conversation was waited on, and returns at once (delivered like any background result) if it ran in the background, whichever of its handles is used: so a follow-up to a `spawn` waits, and one to a `spawn_background` job does not. `background: true|false` overrides, and the next follow-up then follows that run.
+- **While it runs.** Refused, and nothing is queued: `spawn_wait` or `spawn_cancel` first.
+- **Per run.** The step limit counts from zero each run. `spawn_status` reports `run=`, and `tokens_in=` / `tokens_out=` for that run alone.
+- **How long.** Conversations are kept in memory with the job history: the last 50 finished jobs per process (on the gateway, across all chats), each transcript bounded to 200 messages and about 256K characters. A restart forgets them, and so does the history once 50 newer jobs have finished. The run being continued is kept while its follow-up is started, even in a full history. An early handle of a long conversation can still age out of a full history; the latest handle always works. `spawn_send` to a handle that is gone says so and tells the model to start a new subagent with what it needs in the brief.
+- **Whose.** Only the chat that started a subagent can send to it. On the gateway one process holds every chat's jobs, and a follow-up runs with the subagent's own workspace, lane and agent identity, so a handle from another chat is answered as unknown.
+- **Mode.** Sent from a read-only turn, that one run is plan mode; the conversation goes back to its own mode on the next follow-up from a turn that may act.
+
+A subagent cannot spawn, send to or cancel other subagents: it never gets a `spawn*` tool.
 
 ### `spawn_background(agent, prompt)` (asynchronous)
 
