@@ -152,6 +152,11 @@ def digest(sessions_dir):
     return out
 
 
+def kept(sessions_dir):
+    """digest() without the deletion markers a chat's delete leaves."""
+    return {k: v for k, v in digest(sessions_dir).items() if not k.endswith(".gone")}
+
+
 def main():
     global LOG, BASE
     if len(sys.argv) < 2 or not os.path.exists(sys.argv[1]):
@@ -259,7 +264,11 @@ def main():
             fail("the running subagent was never recorded")
         st, out = req("DELETE", "/v1/sessions/" + CHAT)
         check(st == 200, "DELETE the chat: %d %s" % (st, out[:200]))
-        check(digest(sdir) == {}, "its subagents' files went with it: %r" % digest(sdir))
+        # What is left is one deletion marker per conversation (a time, for
+        # other processes that hold it), and nothing of the conversations.
+        check(kept(sdir) == {}, "its subagents' files went with it: %r" % digest(sdir))
+        markers = sorted(digest(sdir))
+        check(markers and all(m.endswith(".gone") for m in markers), "leaving only markers: %r" % markers)
         st, out = req("GET", "/v1/background/" + running)
         j = json.loads(out)
         check(st == 200 and j["state"] == "cancelled", "the running one was told to stop: %d %s" % (st, out[:300]))
@@ -273,7 +282,8 @@ def main():
         else:
             fail("the cancelled subagent never ended: %s" % out[:300])
         time.sleep(0.3)
-        check(digest(sdir) == {}, "and its end wrote nothing back: %r" % digest(sdir))
+        check(kept(sdir) == {} and sorted(digest(sdir)) == markers,
+              "and its end wrote nothing back: %r" % digest(sdir))
         st, out = req("POST", "/v1/chat", {"message": "SEND %s hello" % handle}, session=CHAT)
         check(st == 200 and "no subagent with handle" in out and "HERON" not in out,
               "a new chat under the old id does not inherit them: %d %s" % (st, out[:300]))
