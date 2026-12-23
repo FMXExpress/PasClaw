@@ -62,8 +62,17 @@
   follow-up continues from: spawn_send for the model, the Background
   view's message box (ContinueBackgroundJob) for the operator. A `spawn`
   the turn waited on stays in that history too, so it has a handle to
-  follow up. All of it is memory: a restart forgets every job, and a
-  handle from before it is refused as unknown.
+  follow up. That list is memory; what outlasts it is on disk
+  (PasClaw.Session.Subagents): every subagent run of a chat is recorded
+  when it starts and its conversation saved when it ends, so a handle the
+  list has dropped, or one from before a restart, is found there again --
+  spawn_send, spawn_status and spawn_wait bring it back (RestoreJob) for
+  the chat that owns it, and spawn_list finds it by topic.
+
+  A message for a subagent that is still RUNNING is queued on its job and
+  folded into its next step's system prompt as a note from the agent that
+  started it (TToolLoopConfig.OnParentNote). One that arrives after the
+  last step is said so with the result.
 
   A follow-up is a new job (a new run) that starts from the old one's
   conversation; the two are linked, and spawn_send follows the links, so
@@ -248,6 +257,41 @@ type
     FContext:    string;
     FRun:        Integer;
     FRunTokensIn, FRunTokensOut: Int64;
+    (* The team member it started as ("team/member", '' = none), the model
+       and directory its loop was given, and the first run's handle of its
+       conversation -- the name of what is saved of it. *)
+    FPersona:    string;
+    FModel:      string;
+    FLoopDir:    string;
+    FRoot:       string;
+    { Its chat can own a saved conversation: runs are recorded on disk. }
+    FPersist:    Boolean;
+    (* The chat that owned it was deleted: no tool reaches it any more (a
+       later chat that takes the same id is not its owner), it is never
+       saved, and its result is delivered to nobody. The Background view
+       still shows it until the history drops it. Under FLock. *)
+    FOrphan:     Boolean;
+    { It was a saved conversation and its record has gone (removed, or past
+      its retention): held in memory only from then on, and a follow-up
+      says so. }
+    FSaveLost:   Boolean;
+    (* Brought back from disk (RestoreJob): a job that never had a thread
+       here. Its state is final; FAliases are the earlier handles of its
+       conversation, which name it too; FRestoreNote says what did not
+       survive. *)
+    FRestored:   Boolean;
+    FAliases:    TStringArray;
+    FRestoreNote: string;
+    (* Messages its parent sent while it runs (spawn_send), under
+       FStateLock: FNotes wait for the next step, which takes them
+       (TakeParentNotes). What is still waiting when the run ends was never
+       seen; FUndelivered says so with the result. *)
+    FNotes:       TStringArray;
+    FUndelivered: string;
+    { The report as the subagent gave it, without that notice. }
+    FReport:      string;
+    { What this run added to the conversation, for the transcript log. }
+    FRunLog:      TMessageArray;
     procedure RunShellJob;
     procedure NotifyDone;
     { RunToolLoop callbacks (the job's own thread) feeding FMessages. }
@@ -257,6 +301,12 @@ type
     procedure LiveToolResult(const Name, ResultText, Err: string);
     { ShouldCancel: the loop stops at its next step once a cancel came. }
     function  CancelAsked: Boolean;
+    { OnParentNote: the queued messages, as the block the loop folds in. }
+    function  TakeParentNotes: string;
+    { Record the run on disk: as it starts, and with its conversation as
+      it ends. No-ops unless FPersist. }
+    procedure PersistStart;
+    procedure PersistEnd;
   protected
     procedure Execute; override;
   public
@@ -285,6 +335,7 @@ type
     OutputTruncated: Boolean;
     Foreground: Boolean;             { a `spawn` its turn is waiting on }
     Mode:       string;              { subagent: build / plan / improve / space }
+    Persona:    string;              { "team/member" it started as, '' = none }
     Run:        Integer;             { 1; 2 and up for a follow-up }
     TokensIn, TokensOut: Int64;      { this run's, once it has finished }
   end;
@@ -292,7 +343,8 @@ type
 
   TBgCancelOutcome = (bcoNotFound, bcoKilled, bcoAdvisory, bcoAlreadyFinished);
   TBgContinueOutcome = (bmoStarted, bmoNotFound, bmoEmptyText, bmoNotSubagent,
-                        bmoRunning, bmoNoSuchAgent, bmoAtCap, bmoFailed);
+                        bmoRunning, bmoNoSuchAgent, bmoAtCap, bmoFailed,
+                        bmoQueued, bmoQueueRefused);
   { Whether the caller of a follow-up waits for it: as the run it
     continues was waited on, or said outright. }
   TBgContinueWait = (bwBackground, bwForeground, bwAsLatest);
@@ -305,12 +357,19 @@ type
      was in Foreground. ForcePlan: the turn sending it is read-only, so
      this run is plan mode whatever the conversation ran in before.
      OnlyChat: when set, the run continued must belong to that chat (its
-     drain key); another chat's reads as not found. *)
+     drain key); another chat's reads as not found. With it set, a handle
+     this process no longer holds is looked for on disk (RestoreJob).
+     QueueIfRunning: a subagent still at work is sent Text as a note for
+     its next step (bmoQueued) instead of being refused (bmoRunning).
+     Note (out): what a caller should be told about the run continued --
+     that it came back from disk, and what did not. *)
   TBgContinueHow = record
     FollowChain, ForcePlan: Boolean;
     Wait: TBgContinueWait;
     Foreground: Boolean;   { out: the new run is waited on }
     OnlyChat: string;
+    QueueIfRunning: Boolean;
+    Note: string;
   end;
   TBgDetachOutcome = (bdoDetached, bdoNotFound, bdoNotForeground, bdoNotRunning,
                       bdoAtCap);
@@ -331,6 +390,17 @@ type
     FExecCodeInner: TToolHandlerObj;
     function FindSpec(const N: string; out S: TSubagentSpec): Boolean;
     function FindJob(const Handle: string): TBgJob;
+    (* The job Handle names, from the list or -- for chat Owner, which must
+       own it -- brought back from disk as a finished job that continues
+       where its saved conversation ends. nil when neither has it. Caller
+       holds FLock. *)
+    function FindOwned(const Handle, Owner: string): TBgJob;
+    function FindOrRestore(const Handle, Owner: string): TBgJob;
+    function RestoreJob(const Handle, Owner: string): TBgJob;
+    { The chat a tool call on this thread belongs to. }
+    function CallerChat: string;
+    { spawn_list's liveness check: a run this process is still working on. }
+    function IsLiveRun(const Handle: string): Boolean;
     function RunningCount: Integer;
     function SlotsInUse: Integer;   { RunningCount + FReserved; caller holds FLock }
     function MaxJobs: Integer;
@@ -398,9 +468,13 @@ type
     (* spawn_send: a follow-up message to a finished subagent, by any
        handle of its conversation. Waits for the new report when the run
        it continues was waited on (a `spawn`), else returns at once like
-       spawn_background; `background` overrides either way. Refused while
-       that subagent is still running. *)
+       spawn_background; `background` overrides either way. To a subagent
+       still running, the message is queued for its next step. *)
     function HandleSend(const ArgsJSON: string; out ErrMsg: string): string;
+    (* spawn_list: this chat's subagents, from what is saved of them, by
+       words in their briefs and reports, state and limit; or with
+       personas:true the team members a subagent can start as. *)
+    function HandleList(const ArgsJSON: string; out ErrMsg: string): string;
 
     { Collect finished-and-not-yet-delivered jobs into a formatted
       block for the loop-top system-prompt fold. Marks them
@@ -414,6 +488,9 @@ type
       coordinator with these. }
     procedure AppendInfos(var Arr: TBgJobInfoArray);
     function  GetInfo(const Handle: string; out Info: TBgJobInfo): Boolean;
+    { The chat with this session id was deleted: stop and let go of its
+      subagents (see the implementation). }
+    procedure OwnerDeleted(const Owner: string);
     function  CancelJob(const Handle: string; out Msg: string): TBgCancelOutcome;
     function  ContinueJob(const Handle, Text: string;
                           out NewJobHandle, Msg: string): TBgContinueOutcome;
@@ -570,6 +647,8 @@ uses
   PasClaw.Workspaces,          { ThreadWorkspace -- a job keeps its spawner's pin }
   PasClaw.Agents.Tools,        { CallingAgent -- a job keeps its spawner's lanes }
   PasClaw.Agent.Prompt,        { RetargetModeSection -- a follow-up forced to plan mode }
+  PasClaw.Session.Store,       { IsSafeSessionId -- which chats can own a saved subagent }
+  PasClaw.Session.Subagents,   { what is kept of a subagent between processes }
   PasClaw.Tools.ToolLoop;
 
 type
@@ -765,6 +844,11 @@ end;
 
 { ------------------------- job: live transcript ---------------------- }
 
+const
+  { A run's log is what it said and did, message by message; a run that
+    somehow passes this is logged up to here. }
+  BgRunLogMaxMessages = 1000;
+
 procedure TBgJob.LiveAppend(const M: TMessage);
 var
   N: Integer;
@@ -772,6 +856,13 @@ var
 begin
   FStateLock.Enter;
   try
+    N := Length(FRunLog);
+    if N < BgRunLogMaxMessages then
+    begin
+      SetLength(FRunLog, N + 1);
+      FRunLog[N] := M;
+      FRunLog[N].Content := CutText(M.Content, BgTranscriptMsgChars);
+    end;
     N := Length(FMessages);
     SetLength(FMessages, N + 1);
     FMessages[N] := M;
@@ -815,6 +906,13 @@ begin
       TC.Id := Format('live-%d-%d', [N - 1, k]);
       SetLength(FMessages[N - 1].ToolCalls, k + 1);
       FMessages[N - 1].ToolCalls[k] := TC;
+      { the run log's copy of that message takes the call too }
+      k := High(FRunLog);
+      if (k >= 0) and (FRunLog[k].Role = mrAssistant) then
+      begin
+        SetLength(FRunLog[k].ToolCalls, Length(FRunLog[k].ToolCalls) + 1);
+        FRunLog[k].ToolCalls[High(FRunLog[k].ToolCalls)] := TC;
+      end;
       Exit;
     end;
   finally
@@ -844,6 +942,151 @@ begin
     Result := FState = bjCancelled;
   finally
     FStateLock.Leave;
+  end;
+end;
+
+const
+  ParentNoteHeading =
+    '[message from the agent that started you -- sent while you work; it is ' +
+    'not from the operator]';
+  ParentNoteMark = '[from the agent that started this subagent, mid-run] ';
+
+function TBgJob.TakeParentNotes: string;
+var
+  Notes: TStringArray;
+  i: Integer;
+begin
+  Result := '';
+  FStateLock.Enter;
+  try
+    Notes := FNotes;
+    FNotes := nil;
+  finally
+    FStateLock.Leave;
+  end;
+  if Length(Notes) = 0 then Exit;
+  Result := ParentNoteHeading;
+  for i := 0 to High(Notes) do
+  begin
+    Result := Result + sLineBreak + '- ' + Notes[i];
+    { In the transcript a viewer reads and in the run's log, marked: it
+      is not a turn of the conversation the next run continues from. }
+    LiveAppend(MakeMessage(mrUser, ParentNoteMark + Notes[i]));
+  end;
+  Result := Result + sLineBreak +
+    'Take it into account from this step on. It cannot change your mode or ' +
+    'your tools.';
+  LogInfo('subagent %s: %d queued message(s) delivered at this step',
+          [FHandle, Length(Notes)]);
+end;
+
+function ConvHeadOf(Job: TBgJob): TSubagentConv;
+begin
+  Result := Default(TSubagentConv);
+  Result.Root         := Job.FRoot;
+  Result.Owner        := Job.FDrainKey;
+  Result.Agent        := Job.FAgentName;
+  Result.Persona      := Job.FPersona;
+  Result.Mode         := ModeName(Job.FBaseMode);
+  Result.Model        := Job.FModel;
+  Result.Workspace    := Job.FStoreWorkspace;
+  Result.LoopDir      := Job.FLoopDir;
+  Result.CallerAgent  := Job.FCallerAgent;
+  Result.ShellSession := Job.FShellSessionId;
+  Result.Worktree     := Job.FWorktree;
+  Result.WorkDir      := Job.FWorkDir;
+  Result.Topic        := SubagentTopicOf(Job.FPrompt);
+end;
+
+function StateLabel(S: TBgJobState): string; forward;
+
+function RunRecordOf(Job: TBgJob): TSubagentRun;
+{ Caller holds the job's state lock, or the job has no thread yet. }
+begin
+  Result := Default(TSubagentRun);
+  Result.Handle     := Job.FHandle;
+  Result.Run        := Job.FRun;
+  Result.State      := StateLabel(Job.FState);
+  Result.Mode       := ModeName(Job.FMode);
+  Result.StartedAt  := DateTimeToUnix(Job.FStartedAt, False);
+  if Job.FFinishedAt <> 0 then
+    Result.FinishedAt := DateTimeToUnix(Job.FFinishedAt, False);
+  Result.Brief      := Job.FPrompt;
+  Result.Report     := Job.FReport;
+  Result.Error      := Job.FErrMsg;
+  Result.TokensIn   := Job.FRunTokensIn;
+  Result.TokensOut  := Job.FRunTokensOut;
+  Result.Foreground := Job.FForeground;
+end;
+
+procedure TBgJob.PersistStart;
+var
+  Prev: string;
+begin
+  if not FPersist then Exit;
+  if FOrphan then begin FPersist := False; Exit; end;
+  { In the workspace its spawner works in, whichever thread this is (the
+    Background view's follow-up comes from a request thread). }
+  Prev := ThreadWorkspace;
+  SetThreadWorkspace(FStoreWorkspace);
+  try
+    try
+      (* A first run makes the record. A later one adds to it, and if it
+         has gone since (its chat deleted, or past its retention) the
+         conversation is no longer a saved one: this run and those after
+         it are held in memory only. *)
+      if not SaveSubagentRun(ConvHeadOf(Self), RunRecordOf(Self),
+                             (FRun <= 1) and not FRestored) then
+      begin
+        FPersist := False;
+        FSaveLost := True;
+        LogInfo('subagent %s: its saved record is gone; this run is not saved', [FHandle]);
+      end;
+    except
+      on E: Exception do
+        LogWarn('subagent %s: not recorded (%s)', [FHandle, E.Message]);
+    end;
+  finally
+    SetThreadWorkspace(Prev);
+  end;
+end;
+
+procedure TBgJob.PersistEnd;
+var
+  Head: TSubagentConv;
+  Run: TSubagentRun;
+  Msgs, NewMsgs: TMessageArray;
+  SysPrompt: string;
+begin
+  if (not FPersist) or FOrphan then Exit;
+  FStateLock.Enter;
+  try
+    Head := ConvHeadOf(Self);
+    Run  := RunRecordOf(Self);
+    Msgs := Copy(FMessages, 0, Length(FMessages));
+    NewMsgs := Copy(FRunLog, 0, Length(FRunLog));
+    FRunLog := nil;
+    SysPrompt := FFinalSystemPrompt;
+  finally
+    FStateLock.Leave;
+  end;
+  SetThreadWorkspace(FStoreWorkspace);
+  try
+    try
+      { Into a record that is still there, or nowhere: a conversation
+        deleted while this run worked is not written back. }
+      if not SaveSubagentRunEnd(Head, Run, SysPrompt, Msgs, NewMsgs) then
+      begin
+        FPersist := False;
+        FSaveLost := True;
+        LogInfo('subagent %s: its saved record is gone; nothing was saved', [FHandle]);
+      end;
+    except
+      on E: Exception do
+        LogWarn('subagent %s: not saved (%s)', [FHandle, E.Message]);
+    end;
+  finally
+    SetThreadWorkspace('');
   end;
 end;
 
@@ -1132,6 +1375,10 @@ begin
         FMessages := BoundTranscript(Hist, T);
         FTrimmed := T;
         FSeedHistory := nil;   { held by FMessages and Hist from here }
+        { this run's part of the conversation starts with its message }
+        SetLength(FRunLog, 1);
+        FRunLog[0] := Hist[High(Hist)];
+        FRunLog[0].Content := CutText(FRunLog[0].Content, BgTranscriptMsgChars);
       finally
         FStateLock.Leave;
       end;
@@ -1198,17 +1445,45 @@ begin
     FFinalSystemPrompt := Loop.FinalSystemPrompt;
     FRunTokensIn  := Loop.TotalUsage.InputTokens;
     FRunTokensOut := Loop.TotalUsage.OutputTokens;
+    { The answer closes the run's log, unless the loop's own callback
+      already put it there. }
+    if Ok and (not Loop.Cancelled) and (Trim(Loop.Content) <> '') and
+       (Length(FRunLog) > 0) and (Length(FRunLog) < BgRunLogMaxMessages) and
+       not ((FRunLog[High(FRunLog)].Role = mrAssistant) and
+            (FRunLog[High(FRunLog)].Content = CutText(Loop.Content, BgTranscriptMsgChars))) then
+    begin
+      SetLength(FRunLog, Length(FRunLog) + 1);
+      FRunLog[High(FRunLog)] := MakeMessage(mrAssistant,
+        CutText(Loop.Content, BgTranscriptMsgChars));
+    end;
+    (* Messages its parent queued that no step took: the run ended first.
+       Said with the result -- ahead of it, where a truncated preview still
+       shows it -- so the sender knows to send again. *)
+    FUndelivered := '';
+    for i := 0 to High(FNotes) do
+      FUndelivered := FUndelivered + sLineBreak + '- ' + FNotes[i];
+    FNotes := nil;
+    if FUndelivered <> '' then
+      FUndelivered := '[NOT DELIVERED] You sent this subagent a message while ' +
+        'it was running, but it finished before its next step and never saw ' +
+        'it:' + FUndelivered + sLineBreak + 'spawn_send it again to have the ' +
+        'subagent act on it.';
     if FState = bjCancelled then
       { Keep the cancelled marker; result discarded by policy. }
     else if Ok then
     begin
       FState      := bjDone;
-      FResultText := LoopResultText(Loop);   { never a bare '' for a done job }
+      FReport     := LoopResultText(Loop);   { never a bare '' for a done job }
+      FResultText := FReport;
+      if FUndelivered <> '' then
+        FResultText := FUndelivered + sLineBreak + sLineBreak + FResultText;
     end
     else
     begin
       FState := bjFailed;
       if FErrMsg = '' then FErrMsg := 'subagent loop failed';
+      if FUndelivered <> '' then
+        FErrMsg := FErrMsg + sLineBreak + FUndelivered;
     end;
     { Abandoned by a torn-down coordinator: nobody will ever Free
       us, so self-free on the way out. }
@@ -1216,6 +1491,7 @@ begin
   finally
     FStateLock.Leave;
   end;
+  PersistEnd;
   NotifyDone;
 end;
 
@@ -1373,12 +1649,23 @@ end;
 
 function TBackgroundSpawnCoordinator.FindJob(const Handle: string): TBgJob;
 var
-  i: Integer;
+  i, k: Integer;
 begin
   Result := nil;
   for i := 0 to FJobs.Count - 1 do
     if TBgJob(FJobs[i]).FHandle = Handle then
       Exit(TBgJob(FJobs[i]));
+  { an earlier handle of a conversation brought back from disk }
+  for i := 0 to FJobs.Count - 1 do
+    for k := 0 to High(TBgJob(FJobs[i]).FAliases) do
+      if TBgJob(FJobs[i]).FAliases[k] = Handle then
+        Exit(TBgJob(FJobs[i]));
+end;
+
+function JobEnded(J: TBgJob): Boolean;
+{ Its thread is done, or it never had one (restored from disk). }
+begin
+  Result := J.Finished or J.FRestored;
 end;
 
 function TBackgroundSpawnCoordinator.RunningCount: Integer;
@@ -1404,10 +1691,14 @@ function TBackgroundSpawnCoordinator.NewHandle(const Prefix: string): string;
 { 6 hex chars. Unique among the jobs kept: with a history to browse and
   follow-ups addressed by handle, two jobs answering to one would be a
   real mix-up. Caller holds FLock. }
+var
+  C: TSubagentConv;
 begin
   repeat
     Result := Prefix + RandHex(3);
-  until FindJob(Result) = nil;
+    { nor a subagent's that is saved: its handle outlives this process }
+  until (FindJob(Result) = nil) and
+        ((Prefix <> 'bg-') or not FindSubagentConv(Result, C));
 end;
 
 procedure WireJobLoop(Job: TBgJob; Box: TLoopCfgBox);
@@ -1419,6 +1710,7 @@ begin
   Box.Cfg.OnToolCall   := Job.LiveToolCall;
   Box.Cfg.OnToolResult := Job.LiveToolResult;
   Box.Cfg.ShouldCancel := Job.CancelAsked;
+  Box.Cfg.OnParentNote := Job.TakeParentNotes;
 end;
 
 procedure TBackgroundSpawnCoordinator.PruneHistory;
@@ -1433,7 +1725,7 @@ var
 begin
   Done := 0;
   for i := 0 to FJobs.Count - 1 do
-    if TBgJob(FJobs[i]).Finished then Inc(Done);
+    if JobEnded(TBgJob(FJobs[i])) then Inc(Done);
   Excess := Done - BackgroundHistoryMax;
   for Pass := 0 to 1 do
   begin
@@ -1441,7 +1733,7 @@ begin
     while (Excess > 0) and (i < FJobs.Count) do
     begin
       J := TBgJob(FJobs[i]);
-      if J.Finished and (J.FPins = 0) and ((Pass = 1) or J.FCollected) then
+      if JobEnded(J) and (J.FPins = 0) and ((Pass = 1) or J.FCollected) then
       begin
         FJobs.Delete(i);
         J.Free;
@@ -1522,6 +1814,275 @@ begin
   end;
 end;
 
+function ChatCanOwnSubagents(const Key: string): Boolean;
+(* A saved subagent belongs to a chat, and is found again through it: a
+   job with no chat (an embedder's bare loop), or one that reports to a
+   gateway stats bucket, has nobody to come back to it and is not saved. *)
+begin
+  Result := (Key <> '') and IsSafeSessionId(Key) and
+            (not IsGatewayBucketSessionId(Key)) and (not IsSubagentSessionId(Key));
+end;
+
+procedure InitChildLoopCfg(var Cfg: TToolLoopConfig; const Ctx: TSubagentContext;
+  const Spec: TSubagentSpec; const Model: string; Mode: TPasClawMode);
+{ What a subagent's loop is given whether it starts now or is brought back
+  from disk: the parent's provider and fallbacks, its own model, step
+  limit and mode. The registry, prompt and callbacks are the caller's. }
+var
+  MaxIter: Integer;
+begin
+  MaxIter := Spec.MaxIter;
+  if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
+  Cfg.Provider      := Ctx.Provider;
+  Cfg.Model         := Model;
+  Cfg.MaxIterations := MaxIter;
+  { The mode's gate is the loop's own: a plan-mode child's mutating
+    calls are refused where a plan-mode turn's are. }
+  Cfg.Mode          := Mode;
+  Cfg.WrapUpExtra   := SubagentWrapUpExtra(Spec, Mode);
+  Cfg.Parallel      := True;
+  Cfg.Fallbacks     := Ctx.Fallbacks;
+  Cfg.FallbackModels := Ctx.FallbackModels;
+  Cfg.Options       := DefaultChatOptions;
+  ApplyPromptCacheConfig(Cfg.Options, Ctx.PromptCache);
+  ApplyThinkingConfig(Cfg.Options);   { as its parent's loop: config.json "thinking" }
+end;
+
+function TBackgroundSpawnCoordinator.CallerChat: string;
+begin
+  Result := CurrentDispatchDrainKey;
+  if Result = '' then Result := FKey;
+end;
+
+function TBackgroundSpawnCoordinator.IsLiveRun(const Handle: string): Boolean;
+var
+  J: TBgJob;
+begin
+  FLock.Enter;
+  try
+    J := FindJob(Handle);
+    Result := False;
+    if J = nil then Exit;
+    J.FStateLock.Enter;
+    try
+      Result := (J.FFinishedAt = 0) and not J.FRestored;
+    finally
+      J.FStateLock.Leave;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TBackgroundSpawnCoordinator.FindOwned(const Handle, Owner: string): TBgJob;
+(* The one place a tool's handle becomes a job. A job belongs to the chat
+   whose turn started it (FDrainKey: that turn's session id, or this
+   coordinator's key for a turn with none), and only that chat's turns
+   find it -- to any other the handle does not exist, whether the job is
+   running, finished, or was brought back from disk by its owner. The
+   Background view is the operator's and uses FindJob. *)
+begin
+  Result := FindJob(Handle);
+  if (Result <> nil) and (Result.FOrphan or (Result.FDrainKey <> Owner)) then
+    Result := nil;
+end;
+
+function TBackgroundSpawnCoordinator.FindOrRestore(const Handle, Owner: string): TBgJob;
+begin
+  Result := FindOwned(Handle, Owner);
+  { Held here but not Owner's: unknown, and nothing on disk is looked at
+    (a handle names one conversation). }
+  if (Result = nil) and (FindJob(Handle) = nil) then
+    Result := RestoreJob(Handle, Owner);
+end;
+
+procedure TBackgroundSpawnCoordinator.OwnerDeleted(const Owner: string);
+(* Chat Owner was deleted. Its subagents go with it: one still running is
+   told to stop (it ends at its next step and saves nothing), and all of
+   them are let go of -- unreachable by handle, never saved, their results
+   delivered to nobody. Shell jobs of the chat are left to finish; they
+   have no conversation to keep. *)
+var
+  i: Integer;
+  J: TBgJob;
+begin
+  if Owner = '' then Exit;
+  FLock.Enter;
+  try
+    for i := 0 to FJobs.Count - 1 do
+    begin
+      J := TBgJob(FJobs[i]);
+      if (J.FKind <> bjkSubagent) or (J.FDrainKey <> Owner) or J.FOrphan then Continue;
+      J.FStateLock.Enter;
+      try
+        J.FOrphan := True;
+        J.FPersist := False;
+        J.FCollected := True;
+        J.FNotes := nil;
+        if J.FState = bjRunning then
+        begin
+          J.FState := bjCancelled;
+          LogInfo('subagent %s: its chat %s was deleted; told to stop', [J.FHandle, Owner]);
+        end;
+      finally
+        J.FStateLock.Leave;
+      end;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TBackgroundSpawnCoordinator.RestoreJob(const Handle, Owner: string): TBgJob;
+(* A saved conversation as a job: finished, never started, holding what a
+   follow-up continues from. One job stands for the whole conversation --
+   its latest run -- and answers to every earlier handle of it (FAliases).
+
+   Only for the chat that owns it. What comes back is what was saved: the
+   transcript and the system prompt of the last run that ENDED, its mode,
+   model, workspace and worktree path. What does not: anything that lived
+   in the old process (a shell, a background job of its own), the
+   checkpoint session it wrote under, and a result that was never
+   delivered -- the job is marked delivered, since its chat can read the
+   report with spawn_wait. A run the old process died in the middle of is
+   marked failed ("interrupted"); its conversation is the previous run's,
+   or empty for a first run. *)
+var
+  C: TSubagentConv;
+  Last: TSubagentRun;
+  J: TBgJob;
+  Spec: TSubagentSpec;
+  Box: TLoopCfgBox;
+  Mode, Pinned: TPasClawMode;
+  Msgs: TMessageArray;
+  SysPrompt, Note, Err: string;
+  HaveSpec, HaveTranscript, T: Boolean;
+  i, N: Integer;
+begin
+  Result := nil;
+  if not ChatCanOwnSubagents(Owner) then Exit;
+  if not LooksLikeSubagentHandle(Handle) then Exit;
+  if not FindSubagentConv(Handle, C) then Exit;
+  if not SubagentOwnedBy(C, Owner) then Exit;
+  Last := SubagentLastRun(C);
+  if Last.Handle = '' then Exit;
+
+  { Its latest run is still held here (an earlier one was pruned): that
+    job is the conversation, and now answers to this handle too. }
+  J := FindJob(Last.Handle);
+  if J <> nil then
+  begin
+    if J.FHandle <> Handle then
+    begin
+      N := Length(J.FAliases);
+      SetLength(J.FAliases, N + 1);
+      J.FAliases[N] := Handle;
+    end;
+    Exit(J);
+  end;
+
+  HaveSpec := FindSpec(C.Agent, Spec);
+  if not HaveSpec then
+  begin
+    Spec := DefaultSubagentSpec;
+    Spec.Name := C.Agent;
+  end;
+  (* The saved mode, unless the agent's entry pins a stricter one today:
+     a conversation must not keep a mode its agent has since lost. *)
+  if not ParseMode(C.Mode, Mode) then Mode := pmBuild;
+  if not ResolveChildMode(Spec, ModeName(Mode), False, 'spawn_send', Pinned, Note, Err) then
+    if ResolveChildMode(Spec, '', False, 'spawn_send', Pinned, Note, Err) then
+      Mode := Pinned
+    else
+      Mode := pmPlan;
+
+  HaveTranscript := LoadSubagentTranscript(C.Root, Msgs, SysPrompt);
+
+  J := TBgJob.Create(True);   { suspended, and never started }
+  J.FStateLock := TCriticalSection.Create;
+  J.FRestored  := True;
+  J.FKind      := bjkSubagent;
+  J.FHandle    := Last.Handle;
+  J.FRoot      := C.Root;
+  for i := 0 to High(C.Runs) do
+    if C.Runs[i].Handle <> Last.Handle then
+    begin
+      N := Length(J.FAliases);
+      SetLength(J.FAliases, N + 1);
+      J.FAliases[N] := C.Runs[i].Handle;
+    end;
+  J.FAgentName := C.Agent;
+  J.FPersona   := C.Persona;
+  J.FModel     := C.Model;
+  J.FPrompt    := Last.Brief;
+  J.FRun       := Last.Run;
+  if J.FRun < 1 then J.FRun := Length(C.Runs);
+  J.FMode      := Mode;
+  J.FBaseMode  := Mode;
+  J.FDrainKey  := C.Owner;
+  J.FPersist   := True;
+  J.FShellSessionId := C.ShellSession;
+  J.FCallerAgent    := C.CallerAgent;
+  J.FStoreWorkspace := C.Workspace;
+  J.FWorktree  := C.Worktree;
+  J.FWorkDir   := C.WorkDir;
+  J.FLoopDir   := C.LoopDir;
+  J.FForeground := Last.Foreground;
+  J.FCollected := True;
+  J.FStartedAt := UnixToDateTime(Last.StartedAt, False);
+  if Last.FinishedAt > 0 then
+    J.FFinishedAt := UnixToDateTime(Last.FinishedAt, False)
+  else
+    J.FFinishedAt := Now;
+  J.FRunTokensIn  := Last.TokensIn;
+  J.FRunTokensOut := Last.TokensOut;
+  J.FReport     := Last.Report;
+  J.FResultText := Last.Report;
+  J.FErrMsg     := Last.Error;
+  Note := 'It was restored from disk (this process did not run it): its ' +
+          'conversation is as saved, and anything it had running -- a shell, ' +
+          'a background job -- is gone.';
+  if Last.State = 'done' then J.FState := bjDone
+  else if Last.State = 'cancelled' then J.FState := bjCancelled
+  else if Last.State = 'failed' then J.FState := bjFailed
+  else
+  begin
+    { "running", with nobody running it }
+    J.FState := bjFailed;
+    J.FErrMsg := 'interrupted: the process running it stopped before it finished';
+    if HaveTranscript then
+      Note := Note + ' Its last run was interrupted and is not in the ' +
+              'conversation; the runs before it are.'
+    else
+      Note := Note + ' Its only run was interrupted before anything was ' +
+              'saved, so there is no conversation to continue: brief it again.';
+  end;
+  J.FRestoreNote := Note;
+  J.FMessages := BoundTranscript(Msgs, T);
+  J.FTrimmed  := T;
+  J.FFinalSystemPrompt := SysPrompt;
+
+  Box := TLoopCfgBox.Create;
+  InitChildLoopCfg(Box.Cfg, FCtx, Spec, C.Model, Mode);
+  if Box.Cfg.Model = '' then Box.Cfg.Model := FCtx.DefaultModel;
+  if SysPrompt <> '' then Box.Cfg.Options.SystemPrompt := SysPrompt
+  else Box.Cfg.Options.SystemPrompt := BuildChildSystemPrompt(Spec, Mode);
+  Box.Cfg.Workspace := C.LoopDir;
+  Box.Cfg.ShellSessionId := C.ShellSession;
+  J.FCfg := Box;
+
+  FJobs.Add(J);
+  Inc(J.FPins);        { the caller is about to use it; a prune must not take it }
+  try
+    PruneHistory;
+  finally
+    Dec(J.FPins);
+  end;
+  LogInfo('subagent %s restored from disk: conversation %s, run %d, %d message(s), state %s',
+          [J.FHandle, C.Root, J.FRun, Length(Msgs), Last.State]);
+  Result := J;
+end;
+
 function TBackgroundSpawnCoordinator.StartSubagent(const Ctx: TSubagentContext;
   const Spec: TSubagentSpec; const Tool, AgentName, Prompt, Model, Worktree: string;
   const Opt: TSpawnOptions; Foreground: Boolean; out Job: TBgJob;
@@ -1529,7 +2090,6 @@ function TBackgroundSpawnCoordinator.StartSubagent(const Ctx: TSubagentContext;
 var
   WorkDir, WtErr: string;
   Box: TLoopCfgBox;
-  MaxIter: Integer;
   SysPrompt, DeferredSec: string;
 begin
   Result := False;
@@ -1587,9 +2147,6 @@ begin
   try
     if not Foreground then Dec(FReserved);   { the reservation becomes this job, below }
 
-    MaxIter := Spec.MaxIter;
-    if MaxIter <= 0 then MaxIter := DefaultSubagentMaxIter;
-
     Job := TBgJob.Create(True);   { suspended }
     Job.FStateLock := TCriticalSection.Create;
     Job.FKind      := bjkSubagent;
@@ -1604,6 +2161,9 @@ begin
     Job.FModeNote  := Opt.ModeNote;
     Job.FContext   := Opt.Context;
     Job.FRun       := 1;
+    Job.FPersona   := Opt.Persona;
+    Job.FModel     := Model;
+    Job.FRoot      := Job.FHandle;
     { Capture on THIS (parent) thread -- the worker thread can't see the
       parent's threadvar-scoped context. }
     Job.FCheckpointHandle := CurrentCheckpointHandle;
@@ -1612,13 +2172,14 @@ begin
     Job.FShellSessionId := GetCurrentSessionId;
     Job.FCallerAgent    := CallingAgent;
     Job.FStoreWorkspace := ThreadWorkspace;
+    Job.FPersist   := ChatCanOwnSubagents(Job.FDrainKey);
     Job.FChildReg  := BuildFilteredRegistry(Ctx.ParentRegistry, Spec.Tools);
     Box := TLoopCfgBox.Create;
     { Give a child that inherited deferred MCP tools its own registry-bound
       tool_search + "## Deferred Tools" prompt section -- same progressive
       disclosure as the parent. FChildDisc lives as long as the job (freed in
       the job's destructor with FChildReg). }
-    SysPrompt := BuildChildSystemPrompt(Spec, Opt.Mode);
+    SysPrompt := BuildChildSystemPrompt(Spec, Opt.Mode, Opt.PersonaPrompt);
     if (Ctx.Cfg <> nil) and (Length(Job.FChildReg.DeferredNames) > 0) then
     begin
       Job.FChildDisc := RegisterMCPDisclosureTools(Job.FChildReg, Ctx.Cfg, False);
@@ -1626,20 +2187,8 @@ begin
       if DeferredSec <> '' then
         SysPrompt := SysPrompt + sLineBreak + sLineBreak + DeferredSec;
     end;
-    Box.Cfg.Provider      := Ctx.Provider;
+    InitChildLoopCfg(Box.Cfg, Ctx, Spec, Model, Opt.Mode);
     Box.Cfg.Registry      := Job.FChildReg;
-    Box.Cfg.Model         := Model;
-    Box.Cfg.MaxIterations := MaxIter;
-    { The mode's gate is the loop's own: a plan-mode child's mutating
-      calls are refused where a plan-mode turn's are. }
-    Box.Cfg.Mode          := Opt.Mode;
-    Box.Cfg.WrapUpExtra   := SubagentWrapUpExtra(Spec, Opt.Mode);
-    Box.Cfg.Parallel      := True;
-    Box.Cfg.Fallbacks     := Ctx.Fallbacks;
-    Box.Cfg.FallbackModels := Ctx.FallbackModels;
-    Box.Cfg.Options       := DefaultChatOptions;
-    ApplyPromptCacheConfig(Box.Cfg.Options, Ctx.PromptCache);
-    ApplyThinkingConfig(Box.Cfg.Options);   { as its parent's loop: config.json "thinking" }
     Box.Cfg.Options.SystemPrompt := SysPrompt;
     WireJobLoop(Job, Box);
     { The job's thread has no thread-scoped context of its own, so what
@@ -1648,6 +2197,7 @@ begin
       one), and its shell session. }
     if WorkDir <> '' then Box.Cfg.Workspace := WorkDir
     else Box.Cfg.Workspace := ThreadSandboxWorkspace;
+    Job.FLoopDir := Box.Cfg.Workspace;
     Box.Cfg.ShellSessionId := Job.FShellSessionId;
     if WorkDir <> '' then
       Box.Cfg.Options.SystemPrompt := Box.Cfg.Options.SystemPrompt + sLineBreak + sLineBreak +
@@ -1656,6 +2206,9 @@ begin
     Job.FCfg := Box;
     Job.FWorkDir  := WorkDir;
     Job.FWorktree := Worktree;
+    { On disk before it can finish: the record of its end must be the
+      later write. }
+    Job.PersistStart;
     { The waiter holds it outside the lock: pinned, so a prune cannot free
       it under the waiter the moment it finishes. }
     if Foreground then Inc(Job.FPins);
@@ -1663,10 +2216,12 @@ begin
     PruneHistory;
     if Foreground then
       LogInfo('subagent spawn: handle=%s name=%s model=%s mode=%s tools=%d workspace=%s (the turn waits on it)',
-              [Job.FHandle, AgentName, Model, ModeName(Opt.Mode), Job.FChildReg.Count, WorkDir])
+              [Job.FHandle, SubagentDisplayName(AgentName, Opt.Persona), Model,
+               ModeName(Opt.Mode), Job.FChildReg.Count, WorkDir])
     else
       LogInfo('subagent bg-spawn: handle=%s name=%s model=%s mode=%s tools=%d workspace=%s',
-              [Job.FHandle, AgentName, Model, ModeName(Opt.Mode), Job.FChildReg.Count, WorkDir]);
+              [Job.FHandle, SubagentDisplayName(AgentName, Opt.Persona), Model,
+               ModeName(Opt.Mode), Job.FChildReg.Count, WorkDir]);
     Job.Start;
     Result := True;
   finally
@@ -1677,7 +2232,7 @@ end;
 function TBackgroundSpawnCoordinator.HandleSpawnBackground(
   const ArgsJSON: string; out ErrMsg: string): string;
 var
-  AgentName, Prompt, Model, Worktree: string;
+  AgentName, Prompt, Model, Worktree, PersonaModel: string;
   Spec: TSubagentSpec;
   Ctx: TSubagentContext;
   Job: TBgJob;
@@ -1713,7 +2268,11 @@ begin
            Trim(ParseArgStr(ArgsJSON, 'mode')), Trim(ParseArgStr(ArgsJSON, 'context')),
            Worktree, Opt.Mode, Opt.ModeNote, CtxKind, ErrMsg) then
     Exit;
-  Model := Spec.Model;
+  if not CheckSpawnPersona('spawn_background', Spec,
+           Trim(ParseArgStr(ArgsJSON, 'persona')), Ctx.Cfg, Opt, PersonaModel, ErrMsg) then
+    Exit;
+  Model := PersonaModel;   { a "fast" team member: config fast_model }
+  if Model = '' then Model := Spec.Model;
   if Model = '' then Model := Ctx.DefaultModel;
   if CtxKind <> sckNone then
   begin
@@ -1728,7 +2287,8 @@ begin
                    'Its result will be delivered to you automatically when ' +
                    'it completes; you can keep working meanwhile, or call ' +
                    'spawn_status("%s") / spawn_wait("%s") explicitly.',
-                   [AgentName, Job.FHandle, Job.FHandle, Job.FHandle]);
+                   [SubagentDisplayName(AgentName, Opt.Persona), Job.FHandle,
+                    Job.FHandle, Job.FHandle]);
   if Opt.ModeNote <> '' then
     Result := Result + ' It ' + Opt.ModeNote + '.'
   else if Opt.Mode <> pmBuild then
@@ -2282,7 +2842,7 @@ begin
 
   FLock.Enter;
   try
-    Job := FindJob(Handle);
+    Job := FindOrRestore(Handle, CallerChat);
     if Job = nil then
     begin
       ErrMsg := 'spawn_status: no job with handle ' + Handle;
@@ -2303,6 +2863,12 @@ begin
         Result := Format('handle=%s agent=%s state=%s elapsed=%ds mode=%s run=%d',
                          [Job.FHandle, Job.FAgentName,
                           StateLabel(Job.FState), ElapsedSec, ModeName(Job.FMode), Job.FRun]);
+        if Job.FPersona <> '' then
+          Result := Result + ' persona=' + Job.FPersona;
+        if Length(Job.FNotes) > 0 then
+          Result := Result + Format(' queued_messages=%d', [Length(Job.FNotes)]);
+        if Job.FRestored then
+          Result := Result + ' restored_from_disk=yes';
         if Job.FContinuedFrom <> '' then
           Result := Result + ' continues=' + Job.FContinuedFrom;
         if Job.FContinuedBy <> '' then
@@ -2349,7 +2915,7 @@ begin
     must not be pruned and freed under us by another spawn. }
   FLock.Enter;
   try
-    Job := FindJob(Handle);
+    Job := FindOrRestore(Handle, CallerChat);
     if Job <> nil then Inc(Job.FPins);
   finally
     FLock.Leave;
@@ -2403,12 +2969,24 @@ function TBackgroundSpawnCoordinator.HandleCancel(
   const ArgsJSON: string; out ErrMsg: string): string;
 var
   Handle: string;
+  Outcome: TBgCancelOutcome;
 begin
   Result := '';
   ErrMsg := '';
   Handle := ParseArgStr(ArgsJSON, 'handle');
   if Handle = '' then begin ErrMsg := 'spawn_cancel: handle required'; Exit; end;
-  if CancelJob(Handle, Result) = bcoNotFound then
+  { Only the caller's own job; one that exists only on disk has nothing
+    running to cancel. CancelJob takes the same (re-entrant) lock. }
+  FLock.Enter;
+  try
+    if FindOwned(Handle, CallerChat) = nil then
+      Outcome := bcoNotFound
+    else
+      Outcome := CancelJob(Handle, Result);
+  finally
+    FLock.Leave;
+  end;
+  if Outcome = bcoNotFound then
   begin
     Result := '';
     ErrMsg := 'spawn_cancel: no job with handle ' + Handle;
@@ -2504,7 +3082,7 @@ begin
         if Job.FKind = bjkShell then
           Who := 'shell "' + Copy(Job.FCommand, 1, 80) + '"'
         else
-          Who := 'agent "' + Job.FAgentName + '"';
+          Who := 'agent "' + SubagentDisplayName(Job.FAgentName, Job.FPersona) + '"';
         { A follow-up the operator sent from the Background view: the model
           did not start it, so say what it continues. }
         if Job.FContinuedFrom <> '' then
@@ -2608,6 +3186,7 @@ begin
     if J.FKind = bjkSubagent then
     begin
       Info.Mode := ModeName(J.FMode);
+      Info.Persona := J.FPersona;
       Info.Run  := J.FRun;
       Info.TokensIn  := J.FRunTokensIn;
       Info.TokensOut := J.FRunTokensOut;
@@ -2727,13 +3306,14 @@ var
   Spec: TSubagentSpec;
   Box: TLoopCfgBox;
   Hist: TMessageArray;
-  SysPrompt, OldHandle, NewHandleStr, AgentName: string;
+  SysPrompt, OldHandle, NewHandleStr, AgentName, WorkDir, WtErr: string;
   Busy, Registered: Boolean;
-  Hops, Run: Integer;
+  Hops, Run, N: Integer;
   Mode: TPasClawMode;
 begin
   Job := nil;
   How.Foreground := How.Wait = bwForeground;
+  How.Note := '';
   Msg := '';
   if Trim(Text) = '' then
   begin
@@ -2742,7 +3322,10 @@ begin
   end;
   FLock.Enter;
   try
-    Old := FindJob(Handle);
+    { For a chat's own call, what this process no longer holds is looked
+      for on disk; the Background view works on what is in memory. }
+    if How.OnlyChat <> '' then Old := FindOrRestore(Handle, How.OnlyChat)
+    else Old := FindJob(Handle);
     if Old = nil then
     begin
       Msg := 'no job with handle ' + Handle;
@@ -2786,6 +3369,34 @@ begin
       Busy := Old.FFinishedAt = 0;
       Hist := Copy(Old.FMessages, 0, Length(Old.FMessages));
       SysPrompt := Old.FFinalSystemPrompt;
+      (* Still at work, and the caller would rather be heard than refused:
+         the message waits on the job for its next step. Decided and
+         queued under the one lock the job's ending takes, so a message is
+         either taken by a step or counted as never seen -- not lost
+         between the two.
+
+         Not from a read-only turn to a subagent that may act: a follow-up
+         from such a turn is forced into plan mode, and a running job's
+         mode cannot be lowered, so the message is not sent. And not to a
+         job already told to stop. *)
+      if Busy and How.QueueIfRunning and (Old.FState = bjRunning) then
+      begin
+        if How.ForcePlan and (Old.FMode <> pmPlan) then
+        begin
+          Msg := 'this turn is read-only (plan mode, or SPACE before its plan ' +
+                 'is written) and subagent ' + OldHandle + ' is running in ' +
+                 ModeLabel(Old.FMode) + ' mode, where a message could have it ' +
+                 'change things';
+          Exit(bmoQueueRefused);
+        end;
+        N := Length(Old.FNotes);
+        SetLength(Old.FNotes, N + 1);
+        Old.FNotes[N] := Text;
+        Msg := OldHandle;
+        LogInfo('subagent %s: message queued for its next step (%d waiting)',
+                [OldHandle, N + 1]);
+        Exit(bmoQueued);
+      end;
     finally
       Old.FStateLock.Leave;
     end;
@@ -2793,6 +3404,34 @@ begin
     begin
       Msg := 'job ' + OldHandle + ' is still running; message it once it has finished';
       Exit(bmoRunning);
+    end;
+    How.Note := Old.FRestoreNote;
+    (* A conversation back from disk worked in a worktree that is gone:
+       make it again from its branch, which holds what was committed, and
+       say that what was not is lost. Not in the main checkout instead --
+       that is exactly where it was told it would not write. *)
+    WorkDir := Old.FWorkDir;
+    if Old.FRestored and (Old.FWorktree <> '') and (WorkDir <> '') and
+       (not DirectoryExists(WorkDir)) then
+    begin
+      if How.ForcePlan then
+      begin
+        Msg := 'its worktree ' + WorkDir + ' is gone, and a read-only turn ' +
+               'cannot make it again; send again from a turn that may act';
+        Exit(bmoFailed);
+      end;
+      if not EnsureWorktree(Old.FWorktree, WorkDir, WtErr) then
+      begin
+        Msg := 'its worktree ' + Old.FWorkDir + ' is gone and could not be ' +
+               'made again from branch ' + Old.FWorktree + ': ' + WtErr;
+        Exit(bmoFailed);
+      end;
+      How.Note := How.Note + ' Its worktree was gone and has been made again ' +
+                  'from branch ' + Old.FWorktree + ' at ' + WorkDir +
+                  ': changes it had not committed are lost.';
+      Old.FWorkDir := WorkDir;
+      Old.FLoopDir := WorkDir;
+      TLoopCfgBox(Old.FCfg).Cfg.Workspace := WorkDir;
     end;
     if not FindSpec(Old.FAgentName, Spec) then
     begin
@@ -2829,6 +3468,14 @@ begin
     Job.FWorktree  := Old.FWorktree;
     Job.FCallerAgent := Old.FCallerAgent;
     Job.FStoreWorkspace := Old.FStoreWorkspace;
+    Job.FPersona   := Old.FPersona;
+    Job.FModel     := Old.FModel;
+    Job.FLoopDir   := Old.FLoopDir;
+    Job.FRoot      := Old.FRoot;
+    Job.FPersist   := Old.FPersist and not Old.FOrphan;
+    { A run back from disk wrote under a checkpoint session that is gone:
+      this one writes under its sender's. }
+    if Old.FRestored then Job.FCheckpointHandle := CurrentCheckpointHandle;
     Job.FSeedHistory := Hist;
     Job.FContinuedFrom := OldHandle;
     Job.FChildReg  := BuildFilteredRegistry(FCtx.ParentRegistry, Spec.Tools);
@@ -2877,6 +3524,16 @@ begin
     if How.Foreground then Inc(Job.FPins);
     FJobs.Add(Job);
     Registered := True;
+    Job.PersistStart;   { before it can finish; see StartSubagent }
+    if Old.FSaveLost or (Old.FPersist and not Job.FPersist) then
+    begin
+      Old.FPersist := False;
+      Job.FSaveLost := True;
+      How.Note := Trim(How.Note + ' The saved record of this subagent is gone ' +
+                  '(past its retention, or removed), so from here on it is ' +
+                  'not saved: it is kept in memory only, and a restart ' +
+                  'forgets it.');
+    end;
     { Old is pinned, so this cannot free the run being continued: the
       handle the caller just used stays good. }
     PruneHistory;
@@ -2923,11 +3580,12 @@ begin
   if Handle = '' then begin ErrMsg := 'spawn_send: handle required'; Exit; end;
   if Trim(Text) = '' then begin ErrMsg := 'spawn_send: message required'; Exit; end;
 
-  Gone := 'spawn_send: no subagent with handle ' + Handle + '. Subagent ' +
-          'conversations are kept in memory -- the last ' +
-          IntToStr(BackgroundHistoryMax) + ' finished jobs, until this ' +
-          'process restarts -- so this one is gone. Start a new one with ' +
-          'spawn, and put what it needs to know in the brief.';
+  Gone := 'spawn_send: no subagent with handle ' + Handle + ' in this chat. ' +
+          'Subagent conversations are saved (the newest ' +
+          IntToStr(SubagentKeepCount) + ', for ' + IntToStr(SubagentKeepDays) +
+          ' days), so this one was never this chat''s, or is past that. ' +
+          'spawn_list shows what there is; or start a new one with spawn, and ' +
+          'put what it needs to know in the brief.';
   (* Only the chat that started a subagent may continue it. A gateway's
      coordinator holds every chat's jobs, and a follow-up runs with the
      job's own workspace, lane and agent identity: a handle seen from
@@ -2953,9 +3611,27 @@ begin
   else if BgArg = 'false' then How.Wait := bwForeground;
   { A child never gets more than the turn that starts it -- or restarts it. }
   How.ForcePlan := CurrentDispatchReadOnly;
+  { Still running: the message waits for its next step. }
+  How.QueueIfRunning := True;
 
   case ContinueJobHow(Handle, Text, How, Job, Msg) of
     bmoStarted: ;
+    bmoQueued:
+      begin
+        Result := Format('queued for subagent %s, which is still running: it ' +
+                         'reads your message at its next step, as a note from ' +
+                         'you (no new run, no new handle). If it finishes ' +
+                         'before that, its result will say the message was not ' +
+                         'delivered.', [Msg]);
+        Exit;
+      end;
+    bmoQueueRefused:
+      begin
+        ErrMsg := 'spawn_send: ' + Msg + '. Nothing was sent. spawn_wait for ' +
+                  'it to finish and send then (that run will be in plan mode), ' +
+                  'or spawn_cancel it.';
+        Exit;
+      end;
     bmoNotFound:
       begin
         ErrMsg := Gone;
@@ -2963,9 +3639,9 @@ begin
       end;
     bmoRunning:
       begin
-        ErrMsg := 'spawn_send: that subagent is still running (' + Msg + '). ' +
-                  'Nothing was sent. spawn_wait for it to finish, or spawn_cancel ' +
-                  'it, then send again.';
+        ErrMsg := 'spawn_send: that subagent was told to stop and is still ' +
+                  'finishing its last step (' + Msg + '). Nothing was sent. ' +
+                  'spawn_wait for it, then send again.';
         Exit;
       end;
   else
@@ -2977,15 +3653,97 @@ begin
   if How.Foreground then
   begin
     Result := WaitForeground(Job, 'spawn_send', ErrMsg);
+    if (How.Note <> '') and (Result <> '') then
+      Result := '(' + How.Note + ')' + sLineBreak + Result;
     Exit;
   end;
   Result := Format('sent to subagent %s -- it runs again as handle=%s, with its ' +
                    'conversation so far. Its report will be delivered to you ' +
                    'automatically when it finishes; spawn_wait("%s") if you need ' +
                    'it now.', [Handle, NewHandle, NewHandle]);
+  if How.Note <> '' then Result := Result + ' ' + How.Note;
   if How.ForcePlan then
     Result := Result + ' This run is in plan mode (read-only): the turn sending ' +
               'it is read-only.';
+end;
+
+function TBackgroundSpawnCoordinator.HandleList(const ArgsJSON: string;
+  out ErrMsg: string): string;
+const
+  DefaultLimit = 10;
+  MaxLimit     = 50;
+var
+  Query, State, Owner, Caller, Rows: string;
+  Limit, Total, i, N: Integer;
+  Convs: TSubagentConvArray;
+  J: TBgJob;
+begin
+  ErrMsg := '';
+  if ParseArgTriBool(ArgsJSON, 'personas') = 1 then
+    Exit('Team members a subagent can start as -- spawn or spawn_background ' +
+         'with persona "<team>/<member>":' + sLineBreak + SpawnPersonaRoster);
+  Query := ParseArgStr(ArgsJSON, 'query');
+  State := LowerCase(Trim(ParseArgStr(ArgsJSON, 'state')));
+  Limit := ParseArgInt(ArgsJSON, 'limit', DefaultLimit);
+  if Limit < 1 then Limit := 1;
+  if Limit > MaxLimit then Limit := MaxLimit;
+  if (State <> '') and (State <> 'running') and (State <> 'done') and
+     (State <> 'failed') and (State <> 'cancelled') and (State <> 'interrupted') then
+  begin
+    ErrMsg := 'spawn_list: unknown state "' + State + '" -- running, done, ' +
+              'failed, cancelled or interrupted';
+    Exit('');
+  end;
+  Owner := CallerChat;
+  if ChatCanOwnSubagents(Owner) then
+    Convs := ListSubagentConvs
+  else
+  begin
+    (* No chat to own a saved one (a turn with no session, an embedder's
+       bare loop): what this process holds for that same caller, shaped
+       the same way, newest first. *)
+    Caller := Owner;
+    Owner := 'here';
+    FLock.Enter;
+    try
+      SetLength(Convs, 0);
+      for i := FJobs.Count - 1 downto 0 do
+      begin
+        J := TBgJob(FJobs[i]);
+        if J.FKind <> bjkSubagent then Continue;
+        if J.FOrphan or (J.FDrainKey <> Caller) then Continue;
+        N := Length(Convs);
+        SetLength(Convs, N + 1);
+        J.FStateLock.Enter;
+        try
+          Convs[N] := ConvHeadOf(J);
+          Convs[N].Owner := Owner;
+          Convs[N].Root := J.FHandle;
+          Convs[N].UpdatedAt := DateTimeToUnix(J.FStartedAt, False);
+          Convs[N].Exists := True;
+          SetLength(Convs[N].Runs, 1);
+          Convs[N].Runs[0] := RunRecordOf(J);
+        finally
+          J.FStateLock.Leave;
+        end;
+      end;
+    finally
+      FLock.Leave;
+    end;
+  end;
+  Rows := SubagentRowsText(Convs, Owner, Query, State, Limit, IsLiveRun, Total);
+  if Total = 0 then
+  begin
+    if (Trim(Query) <> '') or (State <> '') then
+      Exit('(no subagent of this chat matches)');
+    Exit('(this chat has started no subagent)');
+  end;
+  Result := 'handle  state  last active  runs  agent  mode  topic' + sLineBreak + Rows;
+  if Total > Limit then
+    Result := Result + sLineBreak + Format('(%d of %d -- narrow it with query, ' +
+              'or raise limit)', [Limit, Total]);
+  Result := Result + sLineBreak + 'session_read session_id=<handle> reads one; ' +
+            'spawn_send continues one.';
 end;
 
 { Every coordinator, under GMapLock, which the caller holds. The lock keeps
@@ -3065,6 +3823,28 @@ begin
       CollectCoordinators(L);
       for i := 0 to L.Count - 1 do
         if TBackgroundSpawnCoordinator(L[i]).GetInfo(Handle, Info) then Exit(True);
+    finally
+      GMapLock.Leave;
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+{ GSubagentOwnerDeletedHook: every coordinator of this process. }
+procedure SubagentOwnerDeleted(const Owner: string);
+var
+  L: TList;
+  i: Integer;
+begin
+  if GMapLock = nil then Exit;
+  L := TList.Create;
+  try
+    GMapLock.Enter;
+    try
+      CollectCoordinators(L);
+      for i := 0 to L.Count - 1 do
+        TBackgroundSpawnCoordinator(L[i]).OwnerDeleted(Owner);
     finally
       GMapLock.Leave;
     end;
@@ -3236,7 +4016,7 @@ begin
     if Jobs[i].Kind = 'shell' then
       What := 'shell: ' + Utf8SafeTruncate(Jobs[i].Command, 60)
     else
-      What := Jobs[i].AgentName + ': ' +
+      What := SubagentDisplayName(Jobs[i].AgentName, Jobs[i].Persona) + ': ' +
               Utf8SafeTruncate(StringReplace(Jobs[i].Prompt, #10, ' ', [rfReplaceAll]), 60);
     St := Jobs[i].State;
     if Jobs[i].Stopping then St := 'stopping';
@@ -3377,7 +4157,8 @@ begin
         '"prompt":' + SpawnPromptParamJSON + ',' +
         '"worktree":{"type":"string","description":"Optional git branch: run the subagent in a worktree for it (created if needed), so parallel jobs edit separate checkouts."},' +
         '"mode":' + SpawnModeParamJSON + ',' +
-        '"context":' + SpawnContextParamJSON + '},' +
+        '"context":' + SpawnContextParamJSON + ',' +
+        '"persona":' + SpawnPersonaParamJSON + '},' +
         '"required":["agent","prompt"]}'
     else
       T.Schema :=
@@ -3385,7 +4166,8 @@ begin
         '"agent":{"type":"string","description":"Name of the subagent to spawn."},' +
         '"prompt":' + SpawnPromptParamJSON + ',' +
         '"mode":' + SpawnModeParamJSON + ',' +
-        '"context":' + SpawnContextParamJSON + '},' +
+        '"context":' + SpawnContextParamJSON + ',' +
+        '"persona":' + SpawnPersonaParamJSON + '},' +
         '"required":["agent","prompt"]}';
     T.Handler     := nil;
     T.HandlerObj  := Result.HandleSpawnBackground;
@@ -3394,11 +4176,12 @@ begin
     Reg.Register(T);
 
     T.Name        := 'spawn_send';
-    T.Description := 'Send a finished subagent a follow-up message. It runs ' +
-                     'again with its whole conversation intact and gives a new ' +
-                     'report, so it need not be briefed again. Takes any handle ' +
-                     'from spawn or spawn_background. Refused while that ' +
-                     'subagent is still running.';
+    T.Description := 'Send a subagent a follow-up message, by any handle of ' +
+                     'it (they are saved, so after a restart too). Finished, ' +
+                     'it runs again with its conversation intact and gives a ' +
+                     'new report, so it need not be briefed again. Still ' +
+                     'running, the message is queued and it reads it at its ' +
+                     'next step.';
     T.Schema      :=
       '{"type":"object","properties":{' +
       '"handle":{"type":"string","description":"The subagent''s handle."},' +
@@ -3409,6 +4192,22 @@ begin
     T.HandlerObj  := Result.HandleSend;
     T.IsCore      := True;
     T.Category    := tcMutating;
+    Reg.Register(T);
+
+    T.Name        := 'spawn_list';
+    T.Description := 'Find this chat''s earlier subagents by topic: handle, ' +
+                     'state, when, runs, agent, mode and one line of what each ' +
+                     'was for. Then session_read or spawn_send by handle.';
+    T.Schema      :=
+      '{"type":"object","properties":{' +
+      '"query":{"type":"string","description":"Words from its brief or report."},' +
+      '"state":{"type":"string","description":"running, done, failed, cancelled or interrupted."},' +
+      '"limit":{"type":"integer","description":"Default 10, max 50."},' +
+      '"personas":{"type":"boolean","description":"true: list the team members a subagent can start as, instead."}}}';
+    T.Handler     := nil;
+    T.HandlerObj  := Result.HandleList;
+    T.IsCore      := True;
+    T.Category    := tcReadOnly;
     Reg.Register(T);
   end;
 
@@ -3562,8 +4361,10 @@ initialization
   GDoneHookLock := TCriticalSection.Create;
   GBackgroundDrainHook := DrainByKey;
   GSpawnRunner := ForegroundSpawnRunner;
+  GSubagentOwnerDeletedHook := SubagentOwnerDeleted;
 
 finalization
+  GSubagentOwnerDeletedHook := nil;
   GSpawnRunner := nil;
   GBackgroundDrainHook := nil;
   SetBackgroundDoneHook(nil);

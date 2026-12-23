@@ -78,6 +78,13 @@ type
 
 function NewSessionSearchIndex: ISessionSearchIndex;
 
+(* The same index over the OTHER kind of saved conversation: subagents'
+   (PasClaw.Session.Subagents; ListSubagentSessions). A database of its own
+   -- ".subagents.db" beside ".search.db" -- so a search over chats never
+   returns a subagent's transcript, and whoever searches these checks who
+   owns each hit before showing it. *)
+function NewSubagentSearchIndex: ISessionSearchIndex;
+
 type
   { One chat of a search by chat: its best-ranked message, and how many
     of its messages matched. }
@@ -128,6 +135,7 @@ type
     FConn:  TFDConnection;
     {$ENDIF}
     FOpen:  Boolean;
+    FSubagents: Boolean;   { index subagent conversations, not chats }
     FLastError: string;
     procedure ExecSQL(const SQL: string);
     procedure EnsureSchema;
@@ -147,6 +155,15 @@ type
 function NewSessionSearchIndex: ISessionSearchIndex;
 begin
   Result := TSessionSearchImpl.Create;
+end;
+
+function NewSubagentSearchIndex: ISessionSearchIndex;
+var
+  Impl: TSessionSearchImpl;
+begin
+  Impl := TSessionSearchImpl.Create;
+  Impl.FSubagents := True;
+  Result := Impl;
 end;
 
 function SearchSessionChats(const Idx: ISessionSearchIndex; const Query: string;
@@ -618,7 +635,8 @@ begin
   if not FOpen then Exit;
   { Default ListSessions hides gateway stat buckets -- good, those
     are empty pseudo-sessions with nothing worth searching. }
-  Sessions := ListSessions;
+  if FSubagents then Sessions := ListSubagentSessions
+  else Sessions := ListSessions;
   Known := TStringList.Create;
   try
     for i := 0 to High(Sessions) do

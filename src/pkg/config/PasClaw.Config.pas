@@ -455,6 +455,9 @@ type
     MaxIter:       Integer;
     Mode:          string;
     Report:        string;
+    { "team/member": the team member this agent starts as ('' = none).
+      See PasClaw.Agent.Subagent.ResolveSpawnPersona. }
+    Persona:       string;
   end;
   { Named-type alias for dcc64 strict-array compatibility -- assigning
     Cfg.Subagents into a `TSubagentSpecArray` parameter (which
@@ -2067,6 +2070,7 @@ begin
   if S.MaxIter > 0 then Result.PutInt('max_iterations', S.MaxIter);
   if S.Mode <> '' then Result.PutStr('mode', S.Mode);
   if S.Report = 'off' then Result.PutBool('report', False);
+  if S.Persona <> '' then Result.PutStr('persona', S.Persona);
 end;
 
 function SameRouterWeights(const A, B: TRouterWeights): Boolean;
@@ -3745,6 +3749,7 @@ begin
           Subagents[i].Mode         := LowerCase(Trim(Item.GetStr('mode', '')));
           if Item.GetBool('report', True) then Subagents[i].Report := ''
           else Subagents[i].Report := 'off';
+          Subagents[i].Persona      := Trim(Item.GetStr('persona', ''));
           ToolsArr := Item.ChildArray('tools');
           if ToolsArr <> nil then
           try

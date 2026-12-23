@@ -653,19 +653,21 @@ begin
   Out_ := Wait(R, HandleIn(Copy(Res, Pos('handle=', Res), MaxInt)));
   Has(Out_, 'users=4', 'its report comes by spawn_wait');
 
-  { refused while it is still running }
+  { to one still running the message is queued, not refused; this one is
+    in its only model call, so no step is left to read it -- and the
+    result says so instead of losing it (TestQueuedMessages has the rest) }
   GEntered.ResetEvent;
   GRelease.ResetEvent;
   Res := R.Coord.HandleSpawnBackground('{"agent":"worker","prompt":"BLOCK until released"}', Err);
   H1 := HandleIn(Res);
   Check(GEntered.WaitFor(5000) = wrSignaled, 'the job is in its model call');
   Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"hurry"}', Err);
-  Eq(Res, '', 'nothing is returned as a result');
-  Has(Err, 'still running', 'spawn_send to a running subagent is refused');
-  Has(Err, 'Nothing was sent', 'and says the message was not queued');
+  Eq(Err, '', 'spawn_send to a running subagent is not an error');
+  Has(Res, 'queued', 'it says the message was queued');
+  HasNot(Res, 'handle=bg-', 'and starts no new run');
   { a spawn_background's follow-up goes to the background by default }
   GRelease.SetEvent;
-  Wait(R, H1);
+  Has(Wait(R, H1), 'NOT DELIVERED', 'a message no step took is reported with the result');
   Res := R.Coord.HandleSend('{"handle":"' + H1 + '","message":"after"}', Err);
   Eq(Err, '', 'once it has finished the message goes');
   Has(Res, 'handle=bg-', 'in the background, as that subagent ran');
@@ -703,8 +705,8 @@ begin
   R2 := MakeRig;
   Res := R2.Coord.HandleSend('{"handle":"' + H2 + '","message":"still there?"}', Err);
   Has(Err, 'no subagent with handle ' + H2, 'an unknown handle is refused');
-  Has(Err, 'kept in memory', 'saying where conversations live');
-  Has(Err, 'restarts', 'and that a restart forgets them');
+  Has(Err, 'are saved', 'saying where conversations live');
+  Has(Err, 'spawn_list', 'and how to see what there is');
 
   { expiry: past the history cap the oldest finished jobs are dropped }
   Res := R2.Spawn.Run('{"agent":"worker","prompt":"the old one"}', Err);
@@ -713,7 +715,6 @@ begin
     R2.Spawn.Run('{"agent":"worker","prompt":"filler"}', Err);
   Res := R2.Coord.HandleSend('{"handle":"' + H1 + '","message":"anyone?"}', Err);
   Has(Err, 'no subagent with handle ' + H1, 'a handle the history has dropped is refused');
-  Has(Err, IntToStr(BackgroundHistoryMax) + ' finished jobs', 'saying how many are kept');
   Check(Length(ListBackgroundJobs) < 3 * BackgroundHistoryMax, 'the history is bounded');
   WriteLn('  ok: spawn_send continues a subagent with its context; refusals say why');
 end;

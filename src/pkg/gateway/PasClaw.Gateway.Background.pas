@@ -184,7 +184,15 @@ begin
   Finished := I.FinishedAt <> 0;
   Result.PutStr('handle', I.Handle);
   Result.PutStr('kind', I.Kind);
-  Result.PutStr('agent', I.AgentName);
+  { A subagent that started as a team member reads "agent as team/member":
+    the one name every client shows. The member alone is "persona". }
+  if I.Persona <> '' then
+  begin
+    Result.PutStr('agent', I.AgentName + ' as ' + I.Persona);
+    Result.PutStr('persona', I.Persona);
+  end
+  else
+    Result.PutStr('agent', I.AgentName);
   if I.Kind = 'shell' then
   begin
     if Detail then Result.PutStr('command', I.Command)

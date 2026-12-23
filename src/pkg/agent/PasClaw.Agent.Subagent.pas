@@ -133,6 +133,19 @@ type
     Mode:     TPasClawMode;
     ModeNote: string;
     Context:  string;
+    { The team member it starts as: "team/member" and the text that leads
+      its system prompt ('' = none). See ResolveSpawnPersona. }
+    Persona:       string;
+    PersonaPrompt: string;
+  end;
+
+  (* A team member a subagent can start as: a member of a team template
+     (PasClaw.Teams -- the built-in teams and workspace/teams/*.json).
+     Name is "team/member"; Prompt is the member's role followed by a note
+     that this is a one-off subagent, not the standing agent on a board;
+     ModelTier is the member's ('' or "fast"). *)
+  TSpawnPersona = record
+    Name, Title, Prompt, ModelTier: string;
   end;
 
 (* Who runs a `spawn` call, when not this unit. PasClaw.Agent.SubagentBg
@@ -218,7 +231,35 @@ function ResolveChildMode(const Spec: TSubagentSpec; const ModeArg: string;
    plan-mode child -- nobody will switch its mode; the plan is its result
    and the agent that spawned it decides -- and the report instruction,
    unless the spec turned that off ("report": false). *)
-function BuildChildSystemPrompt(const Spec: TSubagentSpec; Mode: TPasClawMode): string;
+function BuildChildSystemPrompt(const Spec: TSubagentSpec; Mode: TPasClawMode): string; overload;
+(* The same for a child that starts as a team member: PersonaPrompt leads,
+   then the mode's section and the agent's own prompt; the report
+   instruction is still last. '' is the plain prompt above. *)
+function BuildChildSystemPrompt(const Spec: TSubagentSpec; Mode: TPasClawMode;
+  const PersonaPrompt: string): string; overload;
+
+(* Find the team member Arg names: "team/member" (":" works too), or a
+   member's name alone when only one team has it. False with ErrMsg, which
+   lists every team and its members, when there is no such member or the
+   bare name is ambiguous. *)
+function ResolveSpawnPersona(const Arg: string; out P: TSpawnPersona;
+  out ErrMsg: string): Boolean;
+
+{ Every team and its members, one line a team:
+    software-team: foreman (Foreman), pm (Product Manager, fast), ... }
+function SpawnPersonaRoster: string;
+
+(* What spawn and spawn_background share for `persona`: the call's argument,
+   else the spec's own ("persona" in its subagents[] entry), resolved into
+   Opt. Model is what the member's tier asks for -- config fast_model for a
+   "fast" member -- or '' to leave the model to the spec and the parent.
+   False with ErrMsg (prefixed with Tool) for an unknown member. *)
+function CheckSpawnPersona(const Tool: string; const Spec: TSubagentSpec;
+  const PersonaArg: string; Cfg: TConfig; var Opt: TSpawnOptions;
+  out Model, ErrMsg: string): Boolean;
+
+{ "agent", or "agent as team/member": how a subagent is named to a reader. }
+function SubagentDisplayName(const AgentName, Persona: string): string;
 
 (* The closing instruction: end with a report in a fixed shape -- Done /
    Verified / Not done / Files, or for a plan-mode child Plan / Grounded
@@ -265,6 +306,7 @@ function ComposeSpawnPrompt(const Prompt, ContextBlock: string): string;
 function SpawnPromptParamJSON: string;
 function SpawnModeParamJSON: string;
 function SpawnContextParamJSON: string;
+function SpawnPersonaParamJSON: string;
 
 (* The line a `spawn` result opens with when its subagent can be continued:
    the handle, the mode when it is not build (and why, when it was
@@ -294,6 +336,7 @@ uses
   PasClaw.Agent.Advisor,    { BuildConversationTranscript -- the budgeted rendering }
   PasClaw.Learn,            { RedactSecrets -- the hand-over, line by line }
   PasClaw.Providers.Models, { KnownContextWindow -- the child model's window }
+  PasClaw.Teams,            { the team templates a persona comes from }
   PasClaw.Tools.ToolLoop;
 
 function RegisterSpawnTool(Reg: TToolRegistry;
@@ -553,6 +596,12 @@ begin
 end;
 
 function BuildChildSystemPrompt(const Spec: TSubagentSpec; Mode: TPasClawMode): string;
+begin
+  Result := BuildChildSystemPrompt(Spec, Mode, '');
+end;
+
+function BuildChildSystemPrompt(const Spec: TSubagentSpec; Mode: TPasClawMode;
+  const PersonaPrompt: string): string;
 const
   Sep = sLineBreak + sLineBreak;
 var
@@ -565,6 +614,11 @@ begin
     if Result <> '' then Result := Sec + Sep + Result
     else Result := Sec;
   end;
+  if PersonaPrompt <> '' then
+  begin
+    if Result <> '' then Result := PersonaPrompt + Sep + Result
+    else Result := PersonaPrompt;
+  end;
   if Mode = pmPlan then
     Result := Result + Sep +
       'You are a subagent: there is no operator to ask and nobody will ' +
@@ -575,6 +629,123 @@ begin
     if Result <> '' then Result := Result + Sep;
     Result := Result + SubagentReportInstruction(Mode);
   end;
+end;
+
+const
+  (* After a member's role, which is written for a standing agent on a
+     team's board: what is different here. *)
+  PersonaSubagentNote =
+    'You are working as a one-off subagent in this role, not as the standing ' +
+    'team member: there is no task board, mailbox or colleague here unless ' +
+    'your brief gives you one. Where the role says to claim, hand off or ' +
+    'submit a task, do the work in your brief yourself and report it.';
+
+function SpawnPersonaRoster: string;
+var
+  All: TTeamTemplateArray;
+  i, j: Integer;
+  Line: string;
+begin
+  Result := '';
+  All := TeamTemplates;
+  for i := 0 to High(All) do
+  begin
+    Line := All[i].Name + ':';
+    for j := 0 to High(All[i].Agents) do
+    begin
+      if j > 0 then Line := Line + ',';
+      Line := Line + ' ' + All[i].Agents[j].Name + ' (' + All[i].Agents[j].Title;
+      if All[i].Agents[j].Model <> '' then
+        Line := Line + ', ' + All[i].Agents[j].Model;
+      Line := Line + ')';
+    end;
+    if Result <> '' then Result := Result + sLineBreak;
+    Result := Result + Line;
+  end;
+  if Result = '' then Result := '(no team templates)';
+end;
+
+function ResolveSpawnPersona(const Arg: string; out P: TSpawnPersona;
+  out ErrMsg: string): Boolean;
+var
+  All: TTeamTemplateArray;
+  A, Team, Member, Where: string;
+  i, j, k, Hits: Integer;
+begin
+  Result := False;
+  ErrMsg := '';
+  P := Default(TSpawnPersona);
+  A := LowerCase(Trim(Arg));
+  Team := '';
+  Member := A;
+  k := Pos('/', A);
+  if k = 0 then k := Pos(':', A);
+  if k > 0 then
+  begin
+    Team := Trim(Copy(A, 1, k - 1));
+    Member := Trim(Copy(A, k + 1, MaxInt));
+  end;
+  All := TeamTemplates;
+  Hits := 0;
+  Where := '';
+  if Member <> '' then
+    for i := 0 to High(All) do
+    begin
+      if (Team <> '') and (All[i].Name <> Team) then Continue;
+      for j := 0 to High(All[i].Agents) do
+        if All[i].Agents[j].Name = Member then
+        begin
+          Inc(Hits);
+          if Where <> '' then Where := Where + ', ';
+          Where := Where + All[i].Name + '/' + Member;
+          if Hits > 1 then Continue;
+          P.Name      := All[i].Name + '/' + Member;
+          P.Title     := All[i].Agents[j].Title;
+          P.ModelTier := LowerCase(Trim(All[i].Agents[j].Model));
+          P.Prompt    := Trim(All[i].Agents[j].Role) + sLineBreak + sLineBreak +
+                         PersonaSubagentNote;
+        end;
+    end;
+  if Hits = 1 then Exit(True);
+  P := Default(TSpawnPersona);
+  if Hits > 1 then
+    ErrMsg := Format('"%s" is a member of more than one team (%s) -- name the ' +
+                     'team: persona "<team>/%s"', [Arg, Where, Member])
+  else
+    ErrMsg := Format('no team member "%s" -- persona is "<team>/<member>". ' +
+                     'Teams and members:', [Arg]) + sLineBreak + SpawnPersonaRoster;
+end;
+
+function CheckSpawnPersona(const Tool: string; const Spec: TSubagentSpec;
+  const PersonaArg: string; Cfg: TConfig; var Opt: TSpawnOptions;
+  out Model, ErrMsg: string): Boolean;
+var
+  Want, Err: string;
+  P: TSpawnPersona;
+begin
+  Result := True;
+  Model := '';
+  ErrMsg := '';
+  Want := Trim(PersonaArg);
+  if Want = '' then Want := Trim(Spec.Persona);
+  if Want = '' then Exit;
+  if not ResolveSpawnPersona(Want, P, Err) then
+  begin
+    ErrMsg := Tool + ': ' + Err;
+    Exit(False);
+  end;
+  Opt.Persona := P.Name;
+  Opt.PersonaPrompt := P.Prompt;
+  { A tier, never a model id: "fast" is the operator's fast_model, served
+    by the same provider this child runs on. With none set, the tier asks
+    for nothing. }
+  if (P.ModelTier = 'fast') and (Cfg <> nil) then Model := Trim(Cfg.FastModel);
+end;
+
+function SubagentDisplayName(const AgentName, Persona: string): string;
+begin
+  if Persona = '' then Result := AgentName
+  else Result := AgentName + ' as ' + Persona;
 end;
 
 function CheckSpawnArgs(const Tool: string; const Spec: TSubagentSpec;
@@ -734,6 +905,14 @@ begin
     SpaceExpansion + '). Never more than your own mode allows."}';
 end;
 
+function SpawnPersonaParamJSON: string;
+begin
+  Result :=
+    '{"type":"string","description":"Optional: start it as a team member, ' +
+    '\"<team>/<member>\" (e.g. software-team/qa). spawn_list with ' +
+    'personas:true lists them."}';
+end;
+
 function SpawnContextParamJSON: string;
 begin
   Result :=
@@ -826,7 +1005,7 @@ begin
           + 'out, where to look, what "done" means, what to report, what '
           + 'not to touch. Not for what a couple of your own tool calls '
           + 'would do. The result names a handle; spawn_send continues '
-          + 'that subagent.';
+          + 'that subagent, and spawn_list finds earlier ones.';
   if Length(FSpecs) > 0 then
   begin
     Result := Result + ' Available subagents:';
@@ -899,6 +1078,7 @@ begin
       end;
       Props.PutRaw('mode', SpawnModeParamJSON);
       Props.PutRaw('context', SpawnContextParamJSON);
+      Props.PutRaw('persona', SpawnPersonaParamJSON);
     finally
       Obj.PutObject('properties', Props);
     end;
@@ -940,7 +1120,7 @@ var
   Loop: TToolLoopResult;
   Model, ReqModel: string;
   Worktree, WorkDir, WtErr: string;
-  ModeArg, CtxArg: string;
+  ModeArg, CtxArg, PersonaArg, PersonaModel: string;
   CtxKind: TSpawnContextKind;
   Opt: TSpawnOptions;
   ParentHist: TMessageArray;
@@ -963,6 +1143,7 @@ begin
     Worktree  := Trim(Args.GetStr('worktree', ''));
     ModeArg   := Trim(Args.GetStr('mode', ''));
     CtxArg    := Trim(Args.GetStr('context', ''));
+    PersonaArg := Trim(Args.GetStr('persona', ''));
   finally
     Args.Free;
   end;
@@ -990,6 +1171,9 @@ begin
   if not CheckSpawnArgs('spawn', Spec, ModeArg, CtxArg, Worktree, Opt.Mode,
                         Opt.ModeNote, CtxKind, ErrMsg) then
     Exit;
+  if not CheckSpawnPersona('spawn', Spec, PersonaArg, FCtx.Cfg, Opt,
+                           PersonaModel, ErrMsg) then
+    Exit;
 
   { Model precedence: an explicit per-call `model` arg wins, so the spawning
     model can pick a cheaper/faster sibling from the SAME active provider
@@ -997,6 +1181,9 @@ begin
     spec's configured Model; else the parent's model. The string is handed to
     the parent's provider verbatim, so it must be one that provider serves. }
   Model := ReqModel;
+  { then what the team member it starts as asks for (a "fast" member:
+    config fast_model), which is more specific than the agent's own }
+  if Model = '' then Model := PersonaModel;
   if Model = '' then Model := Spec.Model;
   if Model = '' then Model := FCtx.DefaultModel;
 
@@ -1045,7 +1232,7 @@ begin
       its prompt, so the subagent has the same progressive disclosure the
       parent does. ChildDisc is freed below (it's bound to ChildReg, which we
       also free). }
-    SysPrompt := BuildChildSystemPrompt(Spec, Opt.Mode);
+    SysPrompt := BuildChildSystemPrompt(Spec, Opt.Mode, Opt.PersonaPrompt);
     if (FCtx.Cfg <> nil) and (Length(ChildReg.DeferredNames) > 0) then
     begin
       ChildDisc := RegisterMCPDisclosureTools(ChildReg, FCtx.Cfg, False);
