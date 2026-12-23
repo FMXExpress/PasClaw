@@ -322,6 +322,17 @@ Five kinds, cheapest first:
 `permissions.network` and `permissions.env` are **shown to the user before
 the app opens**, not buried in a file nobody reads.
 
+**The app a turn builds opens.** When a turn in a project's chat writes the
+project's app -- the `project` tool's `action="app"`, a file tool writing
+into `app/`, or anything else the feed's `app-updated` reports while the
+turn runs -- the web desktop opens the app's window as the turn ends, with
+the conversation in its left pane and the keyboard in its message box, and
+reloads an app window that is already open (an app with unsaved work keeps
+it and offers **Reload**). The FMX desktop opens the app after a turn that
+leaves one ready. On the web desktop, if you are typing somewhere else when the build ends,
+the window still opens, but the keyboard and the front window stay where
+you are. A turn that did not touch the app opens nothing.
+
 ### Making an app from any chat
 
 Apps are not only the desktop's. Any conversation -- the web UI's chat, the
@@ -1095,7 +1106,12 @@ Installs seven apps into the active workspace:
 **They are not toys over private state.** Brain reads the same fact store the
 model is primed from, so tearing up a card genuinely makes the next turn not
 know it. A note is a markdown file in the directory the memory index walks,
-so writing one is the cheapest way to tell PasClaw something durable. A to-do
+so writing one is the cheapest way to tell PasClaw something durable -- and
+every `.md` file in `memory/notes/` is a note, whoever put it there: Notes
+names the ones it makes with a slug (`tram-times.md`), and lists, opens,
+saves and deletes one you or the agent wrote under its own name (`Gift
+list.md`), titled by the `# heading` it opens with or else by its file name.
+A name that is not a slug only ever means a file already there. A to-do
 is an ordinary task on the project board — the agent can see it and close it.
 Calendar writes real `crons[]` entries. That equivalence is the point; a
 suite over its own copies would have been easier and would have meant
@@ -1193,8 +1209,10 @@ windows — render the way the web UI's chat does, restyled for whichever
 retro skin is on.
 
 **Replies are markdown.** Headings, bold and italics, inline code,
-bullet and numbered lists, blockquotes, links, and code fences with a
-language label and a **copy** button. What you typed stays plain text.
+bullet and numbered lists, blockquotes, links, tables (a row of pipes
+over a `|---|` row: a ruled box that scrolls sideways when it is wider than
+the pane, cells formatted and escaped like any other text), and code fences
+with a language label and a **copy** button. What you typed stays plain text.
 The renderer is safe by construction: everything is HTML-escaped first
 and formatting added back after, links are http(s)-only and images
 http(s)/data:image-only, so a reply cannot smuggle script into the page.
@@ -1495,6 +1513,10 @@ shared with the web UI, in Chromium; and the [project icons](#project-icons)
 each project and suite chip gets), and `test-webui-attach-e2e` (file
 attachments in a project chat and the shell, as in the web UI's chat: chips,
 text inline, a binary as a workspace path, cards live and after a reload).
+`test-desktop-chat-apps-e2e` covers, in Chromium, a table in a reply (a
+project's chat, Ask PasClaw, reopened from the record, and the same HTML as
+the web UI's), the app a turn builds opening by itself, and Notes listing
+notes whose files were named by hand.
 `lint-desktop-icons` checks that the page's icons are the FMX client's, and
 `lint-chat-attach` that both pages carry the same attachment logic. `test-client-api` additionally exercises the
 shared native-client library against a live gateway when
