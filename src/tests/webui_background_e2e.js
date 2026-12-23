@@ -227,6 +227,10 @@ function freePort() {
     await until(async () => (await page.locator(`#bg-detail a[data-job="${h1}"]`).count()) === 1, "the link to the old job");
     await until(async () => /follow-up answer for HOLD-1/.test(await page.textContent("#bg-detail")), "the follow-up's answer", 10000);
     if (!/HOLD-1 research the frobnicator/.test(await page.textContent("#bg-detail"))) fail("the follow-up does not show the earlier conversation");
+    if (!/run 2/.test(await page.textContent("#bg-detail .bg-dmeta")))
+      fail("the follow-up's detail does not say it is run 2: " + (await page.textContent("#bg-detail .bg-dmeta")));
+    if (/ mode/.test(await page.textContent("#bg-detail .bg-dmeta")))
+      fail("a build-mode subagent's detail names a mode: " + (await page.textContent("#bg-detail .bg-dmeta")));
     ok("a follow-up opens the new job " + h2 + ", linked to " + h1 + ", which answers");
 
     /* ---- Stop a running subagent; a shell job's output ---- */

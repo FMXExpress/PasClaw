@@ -271,6 +271,8 @@ begin
     AssertTrue(O.Has('session'), 'session');
     AssertContains(O.GetStr('result_preview'), 'ECHO[summarise the frobnicator]', 'result preview');
     AssertTrue(O.GetBool('can_message') and not O.GetBool('can_cancel'), 'finished subagent flags');
+    AssertEq(O.GetStr('mode'), 'build', 'a subagent says its mode');
+    AssertTrue(O.GetInt('run') = 1, 'and that this is its first run');
 
     O := FindJobObj(Jobs, HLong);
     Pv := O.GetStr('prompt');
@@ -282,6 +284,7 @@ begin
     AssertEq(O.GetStr('kind'), 'shell', 'shell kind');
     AssertEq(O.GetStr('command'), 'echo listing-shell-out', 'shell command');
     AssertTrue(O.GetInt('exit_code', -1) = 0, 'shell exit code');
+    AssertTrue(not O.Has('mode') and not O.Has('run'), 'a command has no mode or run');
 
     O := FindJobObj(Jobs, HSleep);
     AssertEq(O.GetStr('state'), 'running', 'sleep is running');
@@ -446,7 +449,9 @@ begin
         Seen := Seen + '|' + IntToStr(Ord(GSeen[i].Role)) + ':' + StripTurnClock(GSeen[i].Content);
       AssertEq(Seen, '|1:first question|2:ECHO[first question]|1:second question',
                'the follow-up continues the conversation');
-      AssertEq(GSeenSystem, 'you are research', 'under the same system prompt');
+      { the agent's prompt, then the report instruction every run carries }
+      AssertTrue(Pos('you are research', GSeenSystem) = 1, 'under the same system prompt');
+      AssertTrue(Pos('## Report', GSeenSystem) > 0, 'which still asks for the report');
     finally
       GSeenLock.Leave;
     end;

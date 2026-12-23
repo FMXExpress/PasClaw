@@ -215,6 +215,18 @@ begin
   if I.Worktree <> '' then Result.PutStr('worktree', I.Worktree);
   if I.ContinuedFrom <> '' then Result.PutStr('continued_from', I.ContinuedFrom);
   if I.ContinuedBy <> '' then Result.PutStr('continued_by', I.ContinuedBy);
+  { A subagent's mode, and which run of its conversation this is; a
+    finished run's own token use. }
+  if I.Kind = 'subagent' then
+  begin
+    if I.Mode <> '' then Result.PutStr('mode', I.Mode);
+    Result.PutInt('run', I.Run);
+    if (I.TokensIn > 0) or (I.TokensOut > 0) then
+    begin
+      Result.PutInt('tokens_in', I.TokensIn);
+      Result.PutInt('tokens_out', I.TokensOut);
+    end;
+  end;
   Result.PutBool('can_cancel', I.State = 'running');
   { A `spawn` its turn is waiting on; detach sends it to the background. }
   Result.PutBool('foreground', I.Foreground);

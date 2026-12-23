@@ -1157,6 +1157,17 @@ begin
   CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
     'finished 10:02' + META_SEP + 'its chat has the result' + META_SEP + 'continued by bg_4',
     'delivered, continued');
+  { a follow-up run, and a mode worth saying: build is not, SPACE in capitals }
+  J.Run := 2;
+  J.Mode := 'space';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'its chat has the result' + META_SEP + 'continued by bg_4' +
+    META_SEP + 'run 2' + META_SEP + 'SPACE mode', 'run and mode');
+  J.Run := 1;
+  J.Mode := 'build';
+  CheckEq(BgJobFacts(J), 'bg_3' + META_SEP + 'chat abc' + META_SEP + 'started 10:00' + META_SEP +
+    'finished 10:02' + META_SEP + 'its chat has the result' + META_SEP + 'continued by bg_4',
+    'a first run in build mode: neither is said');
 
   CheckEq(BgSummaryText(0, 0, False), 'No background jobs', 'none');
   CheckEq(BgSummaryText(0, 0, True), 'No background jobs in this chat', 'none in this chat');

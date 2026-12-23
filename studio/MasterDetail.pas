@@ -24496,6 +24496,12 @@ begin
   V := Obj.GetValue('continued_by');
   if V <> nil then
     Result.ContinuedBy := V.Value;
+  V := Obj.GetValue('mode');
+  if V <> nil then
+    Result.Mode := V.Value;
+  V := Obj.GetValue('run');
+  if V is TJSONNumber then
+    Result.Run := TJSONNumber(V).AsInt;
   V := Obj.GetValue('worktree');
   if V <> nil then
     Result.Worktree := V.Value;
@@ -25668,14 +25674,14 @@ begin
   else if SameText(FMode, 'improve') then
     FModeButton.Text := 'Improve'
   else if SameText(FMode, 'space') then
-    FModeButton.Text := 'Space'
+    FModeButton.Text := 'SPACE'
   else
   begin
     FMode := 'build';
     FModeButton.Text := 'Build';
   end;
   FModeButton.Hint := FModeButton.Text + '. Build runs tools; Plan only ' +
-    'proposes; Improve benchmarks before and after; Space refuses edits ' +
+    'proposes; Improve benchmarks before and after; SPACE refuses edits ' +
     'until the plan is written. Click to cycle.';
   FModeButton.ShowHint := True;
   { short of room, its sign alone: the mode's initial (the hint names it) }
@@ -44508,7 +44514,7 @@ begin
   AddCommand('regen', 'regenerate from a previous turn');
   AddCommand('relay', 'open relay status');
   AddCommand('sessions', 'open the session drawer');
-  AddCommand('space', 'switch to space mode (plan first; edits unlock after plan_write)');
+  AddCommand('space', 'switch to SPACE mode: Search, Plan, Assert, Code, Evaluate (edits unlock after plan_write)');
   AddCommand('settings', 'open settings');
   AddCommand('skills', 'open skills');
   AddCommand('stats', 'open usage stats');

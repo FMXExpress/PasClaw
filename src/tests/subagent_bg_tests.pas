@@ -1308,8 +1308,11 @@ begin
   Tool := WireSpawn(TFakeEchoProvider.Create, [], Coord, Reg);
   R := Tool.Run('{"agent":"researcher","prompt":"inline please"}', Err);
   AssertEqStr(Err, '', 'spawn through the coordinator succeeds');
-  AssertEqStr(R, 'ECHO[inline please]', 'its result is the call''s, as an inline spawn''s was');
-  AssertTrue(not JobListed('inline please'), 'a spawn that finished in its turn is not left listed');
+  AssertContains(R, 'ECHO[inline please]', 'its result is the call''s, as an inline spawn''s was');
+  AssertTrue(Pos('(subagent bg-', R) = 1, 'and opens with the handle to follow up with');
+  AssertContains(R, 'spawn_send continues it', 'saying how');
+  { kept, with its conversation, so spawn_send has something to continue }
+  AssertTrue(JobListed('inline please'), 'a spawn that finished in its turn stays in the history');
   AssertEqStr(Coord.DrainFinishedBlock(0, ''), '', 'nor left to deliver a second time');
   WriteLn('  ok: spawn runs as a foreground job: the result is the call''s, nothing left behind');
 end;
@@ -1424,7 +1427,7 @@ begin
     AssertContains(Msg, 'already running', 'and says why');
     GCallRelease.SetEvent;
     AssertTrue(WaitFinished(Caller, 5000), 'the spawn finishes');
-    AssertEqStr(Caller.Res, 'ECHO[capped spawn]', 'still in its turn: the call gets its result');
+    AssertContains(Caller.Res, 'ECHO[capped spawn]', 'still in its turn: the call gets its result');
   finally
     GCallRelease.SetEvent;
     WaitFinished(Caller, 5000);
@@ -1499,7 +1502,7 @@ begin
   try
     R := Tool.Run('{"agent":"researcher","prompt":"who are you"}', Err);
     AssertEqStr(Err, '', 'the spawn ran');
-    AssertEqStr(R, 'SAW[pm|workspace3]', 'spawn: its tools run as the agent, in its workspace');
+    AssertContains(R, 'SAW[pm|workspace3]', 'spawn: its tools run as the agent, in its workspace');
     Out_ := Coord.HandleSpawnBackground('{"agent":"researcher","prompt":"who in bg"}', Err);
     H := ExtractHandle(Out_);
     AssertTrue(H <> '', 'spawn_background started: ' + Out_ + Err);

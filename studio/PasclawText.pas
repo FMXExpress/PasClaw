@@ -802,6 +802,10 @@ type
     ContinuedFrom: string;
     ContinuedBy: string;
     Worktree: string;
+    { A subagent: its mode (build, plan, improve, space) and which run of
+      its conversation this is (2 and up for a follow-up). }
+    Mode: string;
+    Run: Integer;
   end;
   TBgJobs = array of TBgJob;
 
@@ -3896,6 +3900,12 @@ begin
     Add(S, 'continues ' + J.ContinuedFrom);
   if J.ContinuedBy <> '' then
     Add(S, 'continued by ' + J.ContinuedBy);
+  if J.Run > 1 then
+    Add(S, 'run ' + IntToStr(J.Run));
+  if SameText(J.Mode, 'space') then
+    Add(S, 'SPACE mode')
+  else if (J.Mode <> '') and not SameText(J.Mode, 'build') then
+    Add(S, J.Mode + ' mode');
   if J.Worktree <> '' then
     Add(S, 'worktree ' + J.Worktree);
   Result := S;

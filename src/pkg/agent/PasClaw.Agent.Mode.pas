@@ -56,9 +56,12 @@
   attempt mutating tools (which would refuse anyway). This is belt and
   braces; the dispatch gate is the authority.
 
-  Subagent propagation: when a parent agent in pmPlan spawns via the
-  `spawn` tool, the child inherits pmPlan. Plan mode is therefore
-  contagious downward.
+  Subagents: `spawn`, `spawn_background` and `spawn_send` take a `mode`
+  and pass the plan and SPACE gates themselves (they are mutating by
+  category), because they carry the gate down: under a turn that is
+  refusing mutating tools -- plan mode, or SPACE before its plan -- the
+  child runs in plan mode whatever was asked. A child never gets more
+  than the turn that starts it (PasClaw.Agent.Subagent.ResolveChildMode).
 *)
 unit PasClaw.Agent.Mode;
 
@@ -105,7 +108,21 @@ type
      Improve. *)
   TPasClawMode = (pmBuild, pmPlan, pmImprove, pmSpace);
 
+const
+  (* What SPACE stands for. The name is an acronym, so it is written in
+     capitals wherever a person or the model reads it (ModeLabel), with
+     this expansion beside it where the mode is explained. The value on
+     the wire, in config and on the command line stays "space"
+     (ModeName), and ParseMode takes either spelling. *)
+  SpaceExpansion = 'Search, Plan, Assert, Code, Evaluate';
+
+{ The wire / config / CLI value: build, plan, improve, space. }
 function ModeName(M: TPasClawMode): string;
+{ The name as shown: Build, Plan, Improve, SPACE. }
+function ModeLabel(M: TPasClawMode): string;
+{ For a line that shows the modes in lower case (the TUI's badge and
+  flashes): build, plan, improve, SPACE. }
+function ModeShown(M: TPasClawMode): string;
 function ParseMode(const S: string; out M: TPasClawMode): Boolean;
 function CycleMode(M: TPasClawMode): TPasClawMode;
 
@@ -143,6 +160,23 @@ begin
   else
     Result := 'build';
   end;
+end;
+
+function ModeLabel(M: TPasClawMode): string;
+begin
+  case M of
+    pmPlan:    Result := 'Plan';
+    pmImprove: Result := 'Improve';
+    pmSpace:   Result := 'SPACE';
+  else
+    Result := 'Build';
+  end;
+end;
+
+function ModeShown(M: TPasClawMode): string;
+begin
+  if M = pmSpace then Result := 'SPACE'
+  else Result := ModeName(M);
 end;
 
 function ParseMode(const S: string; out M: TPasClawMode): Boolean;
@@ -230,7 +264,7 @@ end;
 
 function SpaceModeRefusal(const ToolName: string): string;
 begin
-  Result := 'refused: space mode -- write the plan first. Tool "' + ToolName +
+  Result := 'refused: SPACE mode -- write the plan first. Tool "' + ToolName +
             '" mutates state, and in SPACE mode mutating tools unlock only ' +
             'after the plan exists: finish Searching, then call plan_write ' +
             'with the plan (checkable steps, each with its assertion). ' +

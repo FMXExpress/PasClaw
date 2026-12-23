@@ -435,7 +435,17 @@ type
        MaxIter      iteration cap for the subagent's tool loop. 0
                     means default (4). Keep this tight -- the
                     subagent should produce a focused answer, not
-                    nest into a long conversation. *)
+                    nest into a long conversation.
+       Mode         "mode" in config: build, plan, improve or space --
+                    the mode this agent always runs in. '' leaves it to
+                    the spawn call (default build). A call may ask for a
+                    stricter mode than the pin, never a looser one.
+       Report       "report": false in config stores 'off' here: the
+                    closing report instruction is not added to this
+                    agent's system prompt (it has its own ending). ''
+                    = added. Strings, not Booleans, so a spec built on
+                    the stack and filled field by field reads as the
+                    default instead of as whatever the stack held. *)
   TSubagentSpec = record
     Name:          string;
     Description:   string;
@@ -443,6 +453,8 @@ type
     Tools:         array of string;
     Model:         string;
     MaxIter:       Integer;
+    Mode:          string;
+    Report:        string;
   end;
   { Named-type alias for dcc64 strict-array compatibility -- assigning
     Cfg.Subagents into a `TSubagentSpecArray` parameter (which
@@ -2053,6 +2065,8 @@ begin
   end;
   if S.Model <> '' then Result.PutStr('model', S.Model);
   if S.MaxIter > 0 then Result.PutInt('max_iterations', S.MaxIter);
+  if S.Mode <> '' then Result.PutStr('mode', S.Mode);
+  if S.Report = 'off' then Result.PutBool('report', False);
 end;
 
 function SameRouterWeights(const A, B: TRouterWeights): Boolean;
@@ -3728,6 +3742,9 @@ begin
           Subagents[i].SystemPrompt := Item.GetStr('system_prompt', '');
           Subagents[i].Model        := Item.GetStr('model',         '');
           Subagents[i].MaxIter      := Item.GetInt('max_iterations', 0);
+          Subagents[i].Mode         := LowerCase(Trim(Item.GetStr('mode', '')));
+          if Item.GetBool('report', True) then Subagents[i].Report := ''
+          else Subagents[i].Report := 'off';
           ToolsArr := Item.ChildArray('tools');
           if ToolsArr <> nil then
           try
