@@ -8,7 +8,7 @@
        nothing in the bar runs past the composer's box: Send's right edge
        is inside it, and so is every other control;
      - Dictate and Voice are icons only, named by aria-label, and sit
-       immediately left of Send (model, Dictate, Voice, Send);
+       immediately left of Send (model, thinking level, Dictate, Voice, Send);
      - the reply-audio button opens a menu of Off, Tones, Droid and Read aloud
        with the current one checked; the keyboard opens it (ArrowDown),
        moves in it and picks (Enter), Escape closes it; a click picks too;
@@ -127,8 +127,8 @@ function measure() {
                  lblShown: !!(l && l.getBoundingClientRect().width), text: (b.innerText || "").trim() }; };
       return { ids, dictate: info("dictate-btn"), voice: info("voice-btn"), send: info("b"), model: info("model-sel") };
     });
-    const tail = bar.ids.slice(-4).join(",");
-    if (tail !== "model-sel,dictate-btn,voice-btn,b") fail("the bar should end model, Dictate, Voice, Send: " + bar.ids.join(","));
+    const tail = bar.ids.slice(-5).join(",");
+    if (tail !== "model-sel,think-btn,dictate-btn,voice-btn,b") fail("the bar should end model, thinking level, Dictate, Voice, Send: " + bar.ids.join(","));
     for (const [name, b, want] of [["Dictate", bar.dictate, "Dictate"], ["Voice", bar.voice, "Voice conversation"]]) {
       if (b.lblShown || b.text) fail(name + " should be an icon only, shows " + JSON.stringify(b.text));
       if (b.width > 40) fail(name + " is " + b.width + " px wide: an icon button is narrower");

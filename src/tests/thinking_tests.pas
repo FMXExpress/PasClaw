@@ -25,6 +25,9 @@ program thinking_tests;
     - the session store: thinking kept on its message; the reasoning blob
       kept only for the turn in progress;
     - the config key: its five values, the default left out of the file;
+    - ModelThinkingSupport, what GET /v1/models reports per model: yes or
+      no from each provider's own table, unknown for a relay or an entry
+      that does not resolve;
     - the tool loop: each round's thinking delivered (streamed in pieces, or
       once after a round that was not streamed), kept on the round's
       message and in FinalThinking, capped, never in the content; the
@@ -47,6 +50,7 @@ uses
   PasClaw.Providers.OpenAI,
   PasClaw.Providers.Gemini,
   PasClaw.Providers.Relay,
+  PasClaw.Providers.Factory,
   PasClaw.Session.Store,
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
@@ -1343,6 +1347,47 @@ begin
   WriteLn('  ok: the loop: a stream that thought and then failed leaves nothing behind; the retry''s or fallback''s thinking takes its place');
 end;
 
+procedure TestModelSupport;
+var
+  C: TConfig;
+
+  procedure Check(const Prov, Model: string; Want: TModelThinkingSupport; const What: string);
+  begin
+    AssertTrue(ModelThinkingSupport(C, Prov, Model) = Want, 'ModelThinkingSupport: ' + What);
+  end;
+
+begin
+  C := TConfig.Create;
+  try
+    C.FromJSON('{"providers":[' +
+      '{"name":"oa","kind":"openai","api_key":"k","model":"gpt-4o"},' +
+      '{"name":"compat","kind":"openai-compat","api_key":"k","model":"gpt-5-mini"},' +
+      '{"name":"openrouter","api_key":"k","model":"some/model"},' +
+      '{"name":"claude","kind":"anthropic","api_key":"k","model":"claude-sonnet-4-5"},' +
+      '{"name":"gem","kind":"gemini","api_key":"k","model":"gemini-2.5-flash"},' +
+      '{"name":"rl","kind":"relay","model":"anything"}]}');
+    Check('oa', 'gpt-5-mini', mtsYes, 'a model the OpenAI table has an effort for');
+    Check('oa', 'gpt-4o', mtsNo, 'one it has none for');
+    Check('oa', '', mtsNo, 'no model named: the entry''s own');
+    Check('compat', '', mtsYes, 'an openai-compat entry''s own model');
+    Check('compat', 'llama-3.3-70b', mtsNo, 'an unknown model on a compatible server gets nothing');
+    Check('openrouter', 'anything/at-all', mtsYes, 'any model on OpenRouter');
+    Check('claude', '', mtsYes, 'a Claude model with extended thinking');
+    Check('claude', 'claude-3-5-haiku-20241022', mtsNo, 'a Claude model older than it');
+    Check('gem', 'gemini-2.5-pro', mtsYes, 'a Gemini model that thinks');
+    Check('gem', 'gemini-1.5-flash', mtsNo, 'one that does not');
+    Check('rl', 'anything', mtsUnknown, 'a relay worker maps the level itself');
+    Check('nobody', 'gpt-5', mtsUnknown, 'an entry that is not configured');
+    AssertTrue(ModelThinkingSupport(nil, 'oa', 'gpt-5') = mtsUnknown, 'ModelThinkingSupport: no config');
+    { the answer is the request builder's: a level is sent exactly where it says yes }
+    AssertTrue((OpenAIReasoningEffort('openai', 'gpt-5-mini', 'low') <> '') and
+               (OpenAIReasoningEffort('openai', 'gpt-4o', 'low') = ''),
+               'ModelThinkingSupport agrees with what the builder sends');
+  finally
+    C.Free;
+  end;
+end;
+
 var
   Golden: string;
 begin
@@ -1357,6 +1402,7 @@ begin
   TestGemini;
   TestRelay;
   TestTypesAndConfig;
+  TestModelSupport;
   if GetEnvironmentVariable('PASCLAW_HOME') <> '' then
     TestSessionStore
   else

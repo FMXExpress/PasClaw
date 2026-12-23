@@ -41,6 +41,33 @@ in `tool_details`: a card record's own `thinking`, and a last record
 `{"final":true,"thinking":"..."}` for the answer's (the web UI's shape; Studio
 reads both and never draws that record as a tool card).
 
+**Thinking level beside the model box.** The composer has the web UI's thinking
+level button right after the model box: three bars (`efforttoolbutton`, from
+`scripts/gen-studio-icons.py`) and the level in words. A click opens **As in
+Settings**, **Default**, **Off**, **Low**, **Medium**, **High**; a pick is this
+chat's level from the next message, sent as `"thinking"` in the request, and
+**As in Settings** sends nothing. The icon is in the accent colour when the
+chat has its own level and muted when it follows Settings (whose level it then
+shows, read from `thinking_level` of `GET /v1/models`). It is one value
+(`FChatThink`) with two views: the button and **Details › Parameters →
+Thinking** change each other, and it is saved with the chat's other parameters
+(`thinking` in `[chat_params.<session>]` of `pasclaw-studio.ini`). `/think`
+cycles and `/think high` sets a level. With a model `GET /v1/models` marks
+`"thinking": false`, the button is dimmed and a click says in the status line
+that a level changes nothing with that model instead of opening the menu.
+What the gateway says (the Settings level, the default model, which models
+take a level) is asked again (`ThinkRefresh`) when Settings or config.json is
+saved (`ThinkStaleAfter`), when the Chat tab is shown again, when setup is
+closed and when the button is pressed, besides every connect; an answer that
+a later question has overtaken is dropped (`ThinkAnswerApplies`).
+
+The button takes its room from the model box, never from the rest of the bar
+(`ThinkQuickFit` in `PasclawText.pas`, tested by `make test-studio-text`): icon
+and word while the model box keeps 150 px, the icon alone while it keeps 64 px,
+and the icon in the model box's place once the bar has dropped the box. Where
+the bar has no room for the icon either, the level is still in Details ›
+Parameters and `/think`.
+
 Gaps against the web UI's Thinking blocks:
 
 | Web UI | Studio |
@@ -48,7 +75,7 @@ Gaps against the web UI's Thinking blocks:
 | Each block collapses on its own, collapsed by default | A Thinking card opens and closes with **Tool details**, like every card; collapsed it shows the end of the thinking on its header line |
 | The live block streams the whole text inside the reply | The thinking row's line shows the newest of it; the card appears with the round's first piece and is filled in when the round's tool call or the answer arrives |
 | Toolbar **Thinking** button hides the blocks (`pasclaw.thinking.v1`) | none: the cards are always drawn |
-| Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | none: Studio's chats follow Settings → Thinking level |
+| Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | ✅ Details › Parameters → **Thinking**, and the thinking level button beside the model box (below) |
 
 **tool_details persistence.** `PUT /v1/sessions/<id>` accepts a top-level
 `tool_details` (bare JSON array, index-aligned to the flattened user/assistant

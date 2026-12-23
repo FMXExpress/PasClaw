@@ -50,7 +50,10 @@ program studio_text_tests;
       the notes, the run question;
     - chat's tool cards: a part for reading (JSON as lines, an MCP result
       unwrapped, a script as a labelled block, plain text, errors, limits)
-      and which of its URLs are pictures.
+      and which of its URLs are pictures;
+    - the thinking level beside the chat's model box: the value, the names,
+      the level in force, the button's label and hint, /think's step, and
+      whether the button shows its name, its sign, or is left out.
 
   Studio builds only with Delphi; this unit is the part FPC can check.
 *)
@@ -2008,6 +2011,110 @@ begin
   CheckEq(MiniNoticeLine('first line'#10'second', 80), 'first line' + TEXT_ELLIPSIS, 'one line of it');
 end;
 
+procedure TestThinkStale;
+begin
+  Check(ThinkStaleAfter('PUT', '/v1/config', True), 'a saved config makes the level stale');
+  Check(ThinkStaleAfter('put', '/V1/Config?live=1', True), 'in any case, with a query');
+  Check(ThinkStaleAfter('POST', '/v1/config/reload', True), 'a part of the config too');
+  Check(ThinkStaleAfter('POST', '/v1/profiles/use', True), 'a profile switch too');
+  Check(not ThinkStaleAfter('PUT', '/v1/config', False), 'a failed save changed nothing');
+  Check(not ThinkStaleAfter('GET', '/v1/config', True), 'a read changed nothing');
+  Check(not ThinkStaleAfter('HEAD', '/v1/config', True), 'nor a HEAD');
+  Check(not ThinkStaleAfter('', '/v1/config', True), 'no method, no change');
+  Check(not ThinkStaleAfter('POST', '/v1/chat/completions', True), 'another endpoint is not the config');
+  Check(not ThinkStaleAfter('PUT', '/v1/configuration', True), 'a name that only starts like it is not');
+  Check(ThinkAnswerApplies(3, 3), 'the newest answer applies');
+  Check(not ThinkAnswerApplies(2, 3), 'an older one does not');
+  Check(not ThinkAnswerApplies(0, 1), 'nor one from before any');
+end;
+
+procedure TestThinkQuick;
+var
+  F: TThinkQuickFit;
+  I: Integer;
+  S: string;
+begin
+  { the value }
+  CheckEq(ThinkLevelNorm(' High '), 'high', 'a level: lower case, trimmed');
+  CheckEq(ThinkLevelNorm('default'), 'default', 'default is a level of its own here');
+  CheckEq(ThinkLevelNorm('settings'), '', 'settings: no level of the chat''s own');
+  CheckEq(ThinkLevelNorm('max'), '', 'not a level: none');
+  CheckEq(ThinkLevelNorm(''), '', 'nothing: none');
+  Check(ThinkLevelKnown('LOW') and ThinkLevelKnown('settings') and ThinkLevelKnown('inherit') and
+    ThinkLevelKnown('auto'), '/think takes the levels and the words for Settings');
+  Check(not ThinkLevelKnown('loud') and not ThinkLevelKnown(''), 'and nothing else');
+  CheckEq(IntToStr(THINK_LEVEL_COUNT), '6', 'six choices');
+  S := '';
+  for I := 0 to High(THINK_LEVELS) do
+  begin
+    S := S + ThinkLevelTitle(THINK_LEVELS[I]) + '|';
+    CheckEq(IntToStr(ThinkLevelIndex(THINK_LEVELS[I])), IntToStr(I), 'a level''s place: ' + THINK_LEVELS[I]);
+    Check(ThinkLevelDesc(THINK_LEVELS[I], 'low') <> '', 'every line says something');
+  end;
+  CheckEq(S, 'As in Settings|Default|Off|Low|Medium|High|', 'the names, in the menu''s order');
+  CheckEq(ThinkLevelDesc('', 'HIGH'), 'Settings says high; this chat follows it', 'the Settings line names the level');
+  CheckEq(ThinkLevelDesc('', ''), 'Settings says default; this chat follows it', 'not known yet: default');
+  { the level in force }
+  CheckEq(ThinkLevelInForce('', 'medium'), 'medium', 'following Settings');
+  CheckEq(ThinkLevelInForce('off', 'medium'), 'off', 'the chat''s own wins');
+  CheckEq(ThinkLevelInForce('default', 'high'), 'default', 'also its own "default"');
+  CheckEq(ThinkLevelInForce('', 'nonsense'), 'default', 'Settings unknown: default');
+  { the button }
+  CheckEq(ThinkQuickLabel('', 'medium', True), 'Medium', 'the label: the Settings level');
+  CheckEq(ThinkQuickLabel('high', 'medium', True), 'High', 'the label: the chat''s');
+  CheckEq(ThinkQuickLabel('high', 'medium', False), 'No thinking', 'the label: a model that takes none');
+  CheckEq(ThinkQuickHint('', 'medium', 'gpt-5', True),
+    'Thinking: medium, as in Settings. How hard the model thinks before and between tool calls; ' +
+    'higher levels cost more tokens and time. /think changes it too.', 'the hint, following Settings');
+  S := ThinkQuickHint('low', 'medium', 'gpt-5', True);
+  Check(Pos('Thinking: low, for this chat. Settings says medium.', S) = 1, 'the hint, the chat''s own: ' + S);
+  S := ThinkQuickHint('low', 'medium', 'gpt-4o', False);
+  Check((Pos('gpt-4o', S) > 0) and (Pos('no thinking setting', S) > 0) and (Pos('Pick another model', S) > 0),
+    'the hint for a model that takes none says why: ' + S);
+  Check(Pos('this model', ThinkUnsupportedText('')) > 0, 'no model named: "this model"');
+  { /think }
+  CheckEq(ThinkLevelNext(''), 'off', 'the step from Settings');
+  CheckEq(ThinkLevelNext('off'), 'low', 'off to low');
+  CheckEq(ThinkLevelNext('low'), 'medium', 'low to medium');
+  CheckEq(ThinkLevelNext('medium'), 'high', 'medium to high');
+  CheckEq(ThinkLevelNext('high'), '', 'high back to Settings');
+  CheckEq(ThinkLevelNext('default'), '', 'default back to Settings');
+  CheckEq(ThinkParamsBit('High'), 'thinking high', 'the summary''s part');
+  CheckEq(ThinkParamsBit(''), '', 'none when the chat follows Settings');
+  CheckEq(ThinkSetText('low', 'high'), 'thinking: low for this chat', 'the status line, a level');
+  CheckEq(ThinkSetText('', 'high'), 'thinking: as in Settings (high)', 'the status line, Settings');
+  { the bar: the sign is 34 wide, the name adds 52, the gap is 8 }
+  F := ThinkQuickFit(260, 40, 34, 52, 8);
+  Check((F.Shape = tqLabel) and (F.ModelW = 260 - 94), 'a full model box: sign and name, taken from the model box');
+  F := ThinkQuickFit(THINK_MODEL_KEEP + 94, 0, 34, 52, 8);
+  Check((F.Shape = tqLabel) and (F.ModelW = THINK_MODEL_KEEP), 'exactly enough for the name');
+  F := ThinkQuickFit(THINK_MODEL_KEEP + 93, 0, 34, 52, 8);
+  Check((F.Shape = tqIcon) and (F.ModelW = THINK_MODEL_KEEP + 93 - 42), 'one short: the sign alone');
+  F := ThinkQuickFit(260, 0, 34, 0, 8);
+  Check((F.Shape = tqIcon) and (F.ModelW = 218), 'no name to show: the sign');
+  F := ThinkQuickFit(THINK_MODEL_MIN + 42, 0, 34, 52, 8);
+  Check((F.Shape = tqIcon) and (F.ModelW = THINK_MODEL_MIN), 'the model box at its least beside the sign');
+  F := ThinkQuickFit(THINK_MODEL_MIN + 41, 0, 34, 52, 8);
+  Check((F.Shape = tqIcon) and (F.ModelW = 0), 'no room for both: the sign in the model box''s place');
+  F := ThinkQuickFit(0, 42, 34, 52, 8);
+  Check((F.Shape = tqIcon) and (F.ModelW = 0), 'no model box, room in the bar: the sign');
+  F := ThinkQuickFit(0, 41, 34, 52, 8);
+  Check((F.Shape = tqHidden) and (F.ModelW = 0), 'no model box, no room: left out, never clipped');
+  F := ThinkQuickFit(260, 40, 0, 52, 8);
+  Check((F.Shape = tqHidden) and (F.ModelW = 260), 'no sign: nothing, the model box as it was');
+  { whatever the shape, the pair never takes more than the model box had }
+  for I := 0 to 400 do
+  begin
+    F := ThinkQuickFit(I, 0, 34, 52, 8);
+    case F.Shape of
+      tqLabel: Check((F.ModelW >= THINK_MODEL_KEEP) and (F.ModelW + 8 + 34 + 52 <= I), 'the name never overflows at ' + IntToStr(I));
+      tqIcon: Check(((F.ModelW = 0) and (34 <= I)) or
+        ((F.ModelW >= THINK_MODEL_MIN) and (F.ModelW + 8 + 34 <= I)), 'the sign never overflows at ' + IntToStr(I));
+      tqHidden: Check(F.ModelW = I, 'left out: the model box keeps its width at ' + IntToStr(I));
+    end;
+  end;
+end;
+
 procedure TestModelGuess;
 begin
   CheckEq(IntToStr(ModelSmallScore('gemini-3.5-flash-lite')), '2', 'flash-lite: two small names');
@@ -2056,6 +2163,8 @@ begin
   TestToolParts;
   TestSetup;
   TestModelGuess;
+  TestThinkQuick;
+  TestThinkStale;
   TestMiniBar;
   if Failures > 0 then
   begin
