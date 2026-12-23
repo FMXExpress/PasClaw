@@ -29,6 +29,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}   { TestHoldKeepsNewTurnsOut runs a turn on a thread }
   SysUtils, Classes,
   PasClaw.Agent.Mode,
+  PasClaw.Agent.Hooks,
   PasClaw.Providers.Types,
   PasClaw.Providers.Intf,
   PasClaw.Tools.Types,
@@ -369,6 +370,79 @@ begin
   end;
 end;
 
+(* A BeforeTurn hook that ends the turn -- what the gateway's hook does when
+   the client that asked has gone. The loop leaves with the last response
+   still asking for tools, exactly as it does at the cap, and the gateway
+   took that for a limit stop: a turn its client left after two steps was
+   logged as having hit MaxIterations. StoppedByHook is what tells the two
+   apart; the control above (TestNoHookRunsToTheCap) has it False. *)
+type
+  TStopAtRound = class(TPasClawHook)
+  private
+    FRound, FStopAt: Integer;
+  public
+    constructor Create(AStopAt: Integer);
+    procedure BeforeTurn(var ContinueTurn: Boolean;
+                         var Messages: TMessageArray); override;
+  end;
+
+constructor TStopAtRound.Create(AStopAt: Integer);
+begin
+  inherited Create;
+  FStopAt := AStopAt;
+end;
+
+procedure TStopAtRound.BeforeTurn(var ContinueTurn: Boolean;
+                                  var Messages: TMessageArray);
+begin
+  Inc(FRound);
+  if FRound >= FStopAt then ContinueTurn := False;
+end;
+
+procedure TestHookStopIsNotALimitStop;
+var
+  Reg: TToolRegistry;
+  Prov: TNeverDoneProvider;
+  IProv: ILLMProvider;
+  Hook: TStopAtRound;
+  Cfg: TToolLoopConfig;
+  Loop: TToolLoopResult;
+  Msgs: array of TMessage;
+begin
+  Reg := MakeRegistry;
+  Prov := TNeverDoneProvider.Create;
+  IProv := Prov;
+  Hook := TStopAtRound.Create(3);   { two rounds run; the third is refused }
+  try
+    GToolRuns := 0;
+    Cfg := BaseConfig(Reg, IProv);
+    SetLength(Cfg.Hooks, 1);
+    Cfg.Hooks[0] := Hook;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, 'start something long');
+
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop succeeds');
+    AssertEqI(Prov.Calls, 2, 'the hook stopped it after two rounds, with no wrap-up call');
+    AssertTrue(Length(Loop.LastResp.ToolCalls) > 0,
+      'the last response still asks for a tool, as at the cap');
+    AssertTrue(Loop.StoppedByHook, 'and the result says a hook stopped it');
+    AssertTrue(not Loop.HitMaxIterations, 'not that it ran out of steps');
+    AssertTrue(not Loop.Cancelled, 'nor that an operator stopped it');
+    AssertEqS(FormatMaxIterNotice(Loop, CAP, 'raise it', True), '',
+      'so there is no step-limit notice');
+
+    { and the next turn on the same record does not inherit it }
+    Cfg.Hooks := nil;
+    Cfg.DisableLimitWrapUp := True;
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'the control loop succeeds');
+    AssertTrue(Loop.HitMaxIterations, 'the control runs to the cap');
+    AssertTrue(not Loop.StoppedByHook, 'a turn at the cap was not stopped by a hook');
+  finally
+    Hook.Free;
+    Reg.Free;
+  end;
+end;
+
 (* A brake that is asked and always says no must cost nothing. *)
 procedure TestBrakeSayingNoChangesNothing;
 var
@@ -702,6 +776,7 @@ begin
   TestCancelBeforeFirstCall;
   TestCancelAfterToolBatch;
   TestNoHookRunsToTheCap;
+  TestHookStopIsNotALimitStop;
   TestBrakeSayingNoChangesNothing;
   TestResultDoesNotLeakBetweenTurns;
   TestNotice;

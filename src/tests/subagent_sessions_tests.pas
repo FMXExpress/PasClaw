@@ -15,6 +15,13 @@ program subagent_sessions_tests;
       as a marked note; a read-only turn cannot queue one for a subagent
       that may act;
     - retention: count, age, and the owner's deletion;
+    - the owner's deletion by ANOTHER process (the files and the marker
+      go as `pasclaw session delete` leaves them, and this process is not
+      told): a running subagent stops at its next step, what is held is out
+      of a same-id chat's reach from the first lookup, nothing is saved or
+      delivered; the marker's lifetime;
+    - a run reads as finished (to the turn waiting on it, to spawn_wait)
+      only once its end is saved, shown with the save held open by a hook;
     - `persona`: the member's role leads the child's prompt, the report
       instruction is still last, a pinned mode still holds, a "fast" member
       takes config fast_model, an unknown member lists what there is.
@@ -149,6 +156,7 @@ begin
 end;
 
 (* What the model does, by the last USER message:
+     HOLDEND...      signal, wait to be released, then answer "END-DONE".
      TWOSTEP...      first call: signal, wait to be released, then call the
                      read-only tool; after its result: "TWO-DONE".
      CALL:<t>:<json> that tool call; after its result "GOT[<result>]".
@@ -193,6 +201,15 @@ begin
     end;
   LastM := Messages[High(Messages)];
 
+  if Copy(Last, 1, 7) = 'HOLDEND' then
+  begin
+    { its only model call, held: when it is let go the run is over, with
+      no step left to stop at }
+    GEntered.SetEvent;
+    GRelease.WaitFor(15000);
+    Result.Content := 'END-DONE[' + Last + ']';
+    Exit;
+  end;
   if Copy(Last, 1, 7) = 'TWOSTEP' then
   begin
     if LastM.Role = mrTool then
@@ -878,6 +895,433 @@ begin
   WriteLn('  ok: a deleted chat''s subagents are stopped, stay deleted, and are out of reach');
 end;
 
+procedure DeleteAsAnotherProcess(const Chat: string);
+(* What `pasclaw session delete` in a second process does to this one:
+   the files go (with the marker a chat's delete leaves), and nobody here
+   is told -- the hook that tells the coordinator belongs to the process
+   that deletes. *)
+var
+  Hook: TSubagentOwnerProc;
+begin
+  Hook := GSubagentOwnerDeletedHook;
+  GSubagentOwnerDeletedHook := nil;
+  try
+    Check(DeleteSession(Chat), 'chat ' + Chat + ' is deleted');
+  finally
+    GSubagentOwnerDeletedHook := Hook;
+  end;
+end;
+
+function SeenAnywhere(const Needle: string): Boolean;
+var
+  i, k: Integer;
+begin
+  Result := True;
+  GSeenLock.Enter;
+  try
+    for i := 0 to High(GSeen) do
+    begin
+      if Pos(Needle, GSeen[i].System) > 0 then Exit;
+      for k := 0 to High(GSeen[i].Msgs) do
+        if Pos(Needle, GSeen[i].Msgs[k].Content) > 0 then Exit;
+    end;
+  finally
+    GSeenLock.Leave;
+  end;
+  Result := False;
+end;
+
+type
+  TDoneCounter = class
+    Count: Integer;
+    Last: string;
+    procedure OnDone(const Key, Handle, Summary: string);
+  end;
+
+procedure TDoneCounter.OnDone(const Key, Handle, Summary: string);
+begin
+  InterlockedIncrement(Count);
+  Last := Key + ' ' + Handle + ' ' + Summary;
+end;
+
+procedure TestDeletedByAnotherProcess;
+(* The chat is deleted by a process that is not this one (the CLI while a
+   gateway runs). This process learns it from the store: the record is
+   gone and a marker says its chat was deleted. It looks at each step of
+   the subagent's loop and wherever a chat's handle or a delivery finds
+   the job, and then treats the job exactly as its own delete does. *)
+var
+  R: TRig;
+  Res, H, H2, H3: string;
+  Info: TBgJobInfo;
+  C: TSubagentConv;
+  Outcome: TBgContinueOutcome;
+  Msg: string;
+  Done: TDoneCounter;
+  R2: TRig;
+  i: Integer;
+begin
+  R := MakeRig;
+
+  { running, and a chat of the same id asks before its next step }
+  MakeChat('chat-x1');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-x1', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"TWOSTEP dig for the WHIMBREL"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is running');
+  DeleteAsAnotherProcess('chat-x1');
+  Check(not FindSubagentConv(H, C), 'the record went with the chat');
+  Check(FileExists(SubagentGonePath(H)), 'and a deletion marker is left');
+  Check(R.Coord.GetInfo(H, Info) and (Info.State = 'running'),
+        'nobody told this process: ' + Info.State);
+  MakeChat('chat-x1');   { a new chat takes the id }
+  Res := Turn(R, 'chat-x1', pmBuild, 'CALL:spawn_status:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'the same-id chat cannot reach the running job');
+  Check(R.Coord.GetInfo(H, Info) and ((Info.State = 'cancelled') or Info.Stopping),
+        'and that lookup told it to stop: ' + Info.State);
+  Res := Turn(R, 'chat-x1', pmBuild, 'CALL:spawn_cancel:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'nor cancel it');
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H);
+  Eq(Info.State, 'cancelled', 'it ends cancelled');
+  Check(not FindSubagentConv(H, C), 'its end did not write the record again');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor a transcript');
+  Check(not HasSessionLog(SubagentSessionId(H)), 'nor a log');
+
+  { running, and nobody asks: its own next step notices }
+  MakeChat('chat-x2');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-x2', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"TWOSTEP ring the TURNSTONE"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is running');
+  DeleteAsAnotherProcess('chat-x2');
+  ResetSeen;
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H);
+  Eq(Info.State, 'cancelled', 'the step after the delete stops it');
+  Check(SeenCount(ChildMark) = 0, 'it made no model call after the delete: ' +
+        IntToStr(SeenCount(ChildMark)));
+  Check(not FindSubagentConv(H, C), 'nothing is written back');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'no transcript either');
+  MakeChat('chat-x2');
+  ResetSeen;
+  Res := Turn(R, 'chat-x2', pmBuild, 'CALL:spawn_list:{}');
+  HasNot(Res, 'TURNSTONE', 'a same-id chat does not list it');
+  Check(not SeenAnywhere('TURNSTONE'), 'and is handed nothing of it');
+
+  { finished in the background, its result not yet collected: delivered to
+    its chat's next turn (the control), but not to a same-id chat after the
+    delete }
+  { (held until the turn that started it is over, so that turn cannot be
+    the one that collects it) }
+  MakeChat('chat-x3');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-x3', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND fetch the PIPIT"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+  GRelease.SetEvent;
+  WaitEnded(R, H);
+  ResetSeen;
+  Turn(R, 'chat-x3', pmBuild, 'CALL:ro:{}');
+  Check(SeenAnywhere('END-DONE[HOLDEND fetch the PIPIT'),
+        'control: a finished job is delivered to its chat');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-x3', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND fetch the WAGTAIL"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H);
+  Eq(Info.State, 'done', 'it finished, and nobody has collected it');
+  DeleteAsAnotherProcess('chat-x3');
+  MakeChat('chat-x3');
+  ResetSeen;
+  Turn(R, 'chat-x3', pmBuild, 'CALL:ro:{}');
+  Check(not SeenAnywhere('WAGTAIL'), 'a same-id chat is not handed the deleted chat''s result');
+  Res := Turn(R, 'chat-x3', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'nor can it wait for it');
+  HasNot(Res, 'WAGTAIL', 'with nothing of it');
+
+  { finished and held: no follow-up from memory; the id's new chat is its own }
+  MakeChat('chat-x4');
+  Res := Turn(R, 'chat-x4', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the DOTTEREL"}');
+  H := HandleIn(Res);
+  DeleteAsAnotherProcess('chat-x4');
+  MakeChat('chat-x4');
+  ResetSeen;
+  Res := Turn(R, 'chat-x4', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"hello again","background":false}');
+  Has(Res, 'no subagent with handle', 'a same-id chat cannot continue it from memory');
+  Check(SeenCount(ChildMark) = 0, 'and no subagent ran');
+  Res := Turn(R, 'chat-x4', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the PLOVER"}');
+  H2 := HandleIn(Res);
+  Check((H2 <> '') and (H2 <> H) and FindSubagentConv(H2, C), 'the new chat''s own subagent is saved');
+  Res := Turn(R, 'chat-x4', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H2) + '}');
+  Has(Res, 'PLOVER', 'and reached: the old marker is not about it');
+  { the operator's follow-up to the one that was let go (the Background
+    view still shows it) is as cut off as what it continues }
+  Outcome := ContinueBackgroundJob(H, 'operator says carry on', H3, Msg);
+  Check(Outcome = bmoStarted, 'the view may still follow it up: ' + Msg);
+  Info := WaitEnded(R, H3);
+  Eq(Info.State, 'done', 'and that run is the operator''s: it is not stopped');
+  Res := Turn(R, 'chat-x4', pmBuild, 'CALL:spawn_status:{"handle":' + J(H3) + '}');
+  Has(Res, 'no job with handle', 'that follow-up is out of the same-id chat''s reach');
+  ResetSeen;
+  Turn(R, 'chat-x4', pmBuild, 'CALL:ro:{}');
+  Check(not SeenAnywhere('operator says carry on'), 'and its result is delivered to nobody');
+  Check(not FindSubagentConv(H, C), 'and it is not saved');
+
+  { the same when the operator's follow-up is the first to look }
+  MakeChat('chat-x4b');
+  Res := Turn(R, 'chat-x4b', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the SMEW"}');
+  H := HandleIn(Res);
+  DeleteAsAnotherProcess('chat-x4b');
+  Outcome := ContinueBackgroundJob(H, 'operator asks once more', H3, Msg);
+  Check(Outcome = bmoStarted, 'the view follows up a job nobody has looked at since: ' + Msg);
+  Info := WaitEnded(R, H3);
+  Eq(Info.State, 'done', 'it runs for the operator');
+  Check(not FindSubagentConv(H, C), 'unsaved');
+  MakeChat('chat-x4b');
+  Res := Turn(R, 'chat-x4b', pmBuild, 'CALL:spawn_status:{"handle":' + J(H3) + '}');
+  Has(Res, 'no job with handle', 'and out of the same-id chat''s reach');
+  ResetSeen;
+  Turn(R, 'chat-x4b', pmBuild, 'CALL:ro:{}');
+  Check(not SeenAnywhere('operator asks once more'), 'its result delivered to nobody');
+
+  { a follow-up run at work when the chat is deleted }
+  MakeChat('chat-x5');
+  Res := Turn(R, 'chat-x5', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the REDSHANK"}');
+  H := HandleIn(Res);
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-x5', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"TWOSTEP and again","background":true}');
+  H2 := HandleIn(Copy(Res, Pos('handle=bg-', Res), 40));
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'the follow-up is running');
+  DeleteAsAnotherProcess('chat-x5');
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H2);
+  Eq(Info.State, 'cancelled', 'the follow-up stops at its next step');
+  Check(not FindSubagentConv(H, C), 'and does not bring the conversation back');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor its transcript');
+  MakeChat('chat-x5');
+  Res := Turn(R, 'chat-x5', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'the run it continued is out of reach too');
+
+  { the marker outlives the delete by the retention period and no longer;
+    a job that ended longer ago than that is let go of without one }
+  MakeChat('chat-x6');
+  Res := Turn(R, 'chat-x6', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the GREENSHANK"}');
+  H := HandleIn(Res);
+  DeleteAsAnotherProcess('chat-x6');
+  SweepSubagentConvs(DateTimeToUnix(Now, False) + 29 * 86400);
+  Check(FileExists(SubagentGonePath(H)), 'a marker is kept while a conversation would be');
+  SweepSubagentConvs(DateTimeToUnix(Now, False) + 31 * 86400);
+  Check(not FileExists(SubagentGonePath(H)), 'and swept after that');
+  MakeChat('chat-x6');
+  SetSubagentClockSkewForTests(31);
+  try
+    Res := Turn(R, 'chat-x6', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
+  finally
+    SetSubagentClockSkewForTests(0);
+  end;
+  Has(Res, 'no job with handle',
+      'a job that ended before any marker could have expired is let go of without one');
+  HasNot(Res, 'GREENSHANK', 'with nothing of it');
+
+  { deleted after its last step: the run is over with nothing left to stop,
+    and its end still saves nothing and tells nobody }
+  Done := TDoneCounter.Create;
+  SetBackgroundDoneHook(Done.OnDone);
+  try
+    MakeChat('chat-x7');
+    Res := Turn(R, 'chat-x7', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"fetch the LAPWING"}');
+    WaitEnded(R, HandleIn(Res));
+    for i := 1 to 200 do
+      if Done.Count = 0 then Sleep(25);
+    Check(Done.Count = 1, 'control: a finished background job is announced: ' + IntToStr(Done.Count));
+    GEntered.ResetEvent;
+    GRelease.ResetEvent;
+    Res := Turn(R, 'chat-x7', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND for the AVOCET"}');
+    H := HandleIn(Res);
+    Check(GEntered.WaitFor(5000) = wrSignaled, 'it is in its last model call');
+    DeleteAsAnotherProcess('chat-x7');
+    GRelease.SetEvent;
+    Info := WaitEnded(R, H);
+    Sleep(400);
+    Check(Done.Count = 1, 'its end is announced to nobody: ' + Done.Last);
+    Check(not FindSubagentConv(H, C), 'and saves nothing');
+    Check(not FileExists(SessionPath(SubagentSessionId(H))), 'no transcript');
+    MakeChat('chat-x7');
+    ResetSeen;
+    Turn(R, 'chat-x7', pmBuild, 'CALL:ro:{}');
+    Check(not SeenAnywhere('END-DONE'), 'and a same-id chat is not handed its result');
+  finally
+    SetBackgroundDoneHook(nil);
+    Done.Free;
+  end;
+
+  { brought back from disk by its chat, then the chat is deleted: the
+    restored copy is let go of like any other }
+  MakeChat('chat-x8');
+  Res := Turn(R, 'chat-x8', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the GARGANEY"}');
+  H := HandleIn(Res);
+  R2 := MakeRig;   { a new process: nothing in memory }
+  Res := Turn(R2, 'chat-x8', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
+  Has(Res, 'GARGANEY', 'its chat brings it back from disk');
+  DeleteAsAnotherProcess('chat-x8');
+  MakeChat('chat-x8');
+  Res := Turn(R2, 'chat-x8', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'a restored copy is out of a same-id chat''s reach too');
+  HasNot(Res, 'GARGANEY', 'with nothing of it');
+  WriteLn('  ok: a chat deleted by another process: its subagents stop at their next step, ' +
+          'are out of reach at once, and stay unsaved');
+end;
+
+var
+  GEndMark: string = '';   { in the brief of the job to look at }
+  GEndSeenState: string = '';
+  GEndSeenFinished: Boolean = False;
+  GEndProbeHits: Integer = 0;
+  GEndRaise: Boolean = False;
+  GEndCoord: TBackgroundSpawnCoordinator = nil;
+  GEndSendArgs: string = '';   { a spawn_send to try from inside the save }
+  GEndSendRes: string = '';
+
+procedure EndProbe(const Stage: string);
+(* Inside the save of a run's end, with the record found and nothing
+   written yet: what does the job look like to an observer, and -- by
+   staying here a while -- does anyone who waits on it get away before the
+   save is done? *)
+var
+  Info: TBgJobInfo;
+  All: TBgJobInfoArray;
+  i: Integer;
+  Err: string;
+begin
+  if Stage <> 'end-checked' then Exit;
+  Inc(GEndProbeHits);
+  All := ListBackgroundJobs;
+  for i := 0 to High(All) do
+    if Pos(GEndMark, All[i].Prompt) > 0 then
+    begin
+      Info := All[i];
+      GEndSeenState := Info.State;
+      GEndSeenFinished := Info.FinishedAt <> 0;
+    end;
+  if (GEndSendArgs <> '') and (GEndCoord <> nil) then
+  begin
+    GEndSendRes := GEndCoord.HandleSend(GEndSendArgs, Err);
+    GEndSendRes := GEndSendRes + '|' + Err;
+  end;
+  Sleep(400);
+  if GEndRaise then raise Exception.Create('the disk is full, says the test');
+end;
+
+procedure TestEndIsSavedBeforeItShows;
+(* A run is not finished for anyone until its end is on disk: the turn
+   that waits on it, spawn_wait, and the delivery to its chat all come
+   after the save. The save is held open by a hook, so this does not
+   depend on who is quicker. *)
+var
+  R: TRig;
+  Res, H, H2: string;
+  C: TSubagentConv;
+  Msgs: TMessageArray;
+  Sys_: string;
+  Info: TBgJobInfo;
+begin
+  R := MakeRig;
+  MakeChat('chat-s1');
+  GSubagentStoreProbe := EndProbe;
+  try
+    { a turn that waits on its subagent }
+    GEndMark := 'SKERRY';
+    GEndSeenState := '';
+    GEndProbeHits := 0;
+    Res := Turn(R, 'chat-s1', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"chart the SKERRY"}');
+    H := HandleIn(Res);
+    Has(Res, 'ECHO[chart the SKERRY', 'the turn got the report');
+    Check(GEndProbeHits = 1, 'the save was held open once: ' + IntToStr(GEndProbeHits));
+    Eq(GEndSeenState, 'running', 'during the save the job still reads as running');
+    Check(not GEndSeenFinished, 'and as not ended');
+    Check(FindSubagentConv(H, C), 'the record is there when the turn returns');
+    Eq(SubagentLastRun(C).State, 'done', 'and already says how the run ended');
+    Check(SubagentLastRun(C).FinishedAt > 0, 'and when');
+    Check(LoadSubagentTranscript(H, Msgs, Sys_) and (Length(Msgs) = 2),
+          'and so is its transcript: ' + IntToStr(Length(Msgs)));
+
+    { a background run, and the chat that waits for it with spawn_wait }
+    GEntered.ResetEvent;
+    GRelease.ResetEvent;
+    GEndProbeHits := 0;
+    GEndMark := 'HOLM';
+    GEndSeenState := '';
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND chart the HOLM"}');
+    H2 := HandleIn(Res);
+    Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+    GRelease.SetEvent;
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_wait:{"handle":' + J(H2) + ',"timeout_sec":10}');
+    Has(Res, 'END-DONE', 'spawn_wait returns its report');
+    Check(GEndProbeHits = 1, 'after the save, which was held open');
+    Eq(GEndSeenState, 'running', 'and during which it read as running');
+    Check(FindSubagentConv(H2, C) and (SubagentLastRun(C).State = 'done'),
+          'so the record says done by then: ' + SubagentLastRun(C).State);
+    Check(LoadSubagentTranscript(H2, Msgs, Sys_), 'and the transcript is there');
+
+    (* a message sent while the end is being saved: the job still reads as
+       running, but no step is left to read a queued message, so it is
+       refused, not queued and lost *)
+    GEntered.ResetEvent;
+    GRelease.ResetEvent;
+    GEndMark := 'SOUND';
+    Res := Turn(R, 'chat-s1', pmBuild,
+      'CALL:spawn_background:{"agent":"worker","prompt":"HOLDEND chart the SOUND"}');
+    H2 := HandleIn(Res);
+    Check(GEntered.WaitFor(5000) = wrSignaled, 'it is at work');
+    R.Coord.SetKey('chat-s1');   { the hook's thread has no turn: speak as the chat }
+    GEndCoord := R.Coord;
+    GEndSendRes := '';
+    GEndSendArgs := '{"handle":' + J(H2) + ',"message":"one more thing"}';
+    GRelease.SetEvent;
+    Info := WaitEnded(R, H2);
+    GEndSendArgs := '';
+    GEndCoord := nil;
+    R.Coord.SetKey('');
+    Has(GEndSendRes, 'Nothing was sent', 'a message during the save is refused: ' + GEndSendRes);
+    HasNot(GEndSendRes, 'queued for subagent', 'not queued for a step that will never come');
+    Eq(Info.State, 'done', 'and the run ends as it did');
+
+    { a save that fails still lets the waiter go, with the report }
+    GEndRaise := True;
+    GEndMark := 'STACK';
+    Res := Turn(R, 'chat-s1', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"chart the STACK"}');
+    GEndRaise := False;
+    H := HandleIn(Res);
+    Has(Res, 'ECHO[chart the STACK', 'a save that fails does not keep the turn waiting');
+    Info := WaitEnded(R, H);
+    Eq(Info.State, 'done', 'and the job ends as it did');
+    Check(FindSubagentConv(H, C) and (SubagentLastRun(C).State = 'running'),
+          'though its record was never brought up to date');
+    DeleteSubagentConv(H);   { not left behind for the retention test }
+  finally
+    GEndRaise := False;
+    GSubagentStoreProbe := nil;
+  end;
+  WriteLn('  ok: a run reads as finished only once its end is saved (or the save has failed)');
+end;
+
 procedure TestRestoreKeepsGate;
 var
   R: TRig;
@@ -1203,6 +1647,8 @@ begin
   TestInterrupted;
   TestOwnerOnEveryLookup;
   TestDeletedChat;
+  TestDeletedByAnotherProcess;
+  TestEndIsSavedBeforeItShows;
   TestRestoreKeepsGate;
   TestQueuedMessages;
   TestPersona;
