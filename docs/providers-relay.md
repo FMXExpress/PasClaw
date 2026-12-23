@@ -387,6 +387,14 @@ sees the relay layer.
 
 ## Worker reference implementations
 
+### PasClaw Studio (a GGUF model in-process)
+
+Studio's 64-bit Windows build is a worker itself: its **Local models** tab
+loads a GGUF file with llama.cpp inside the Studio process and serves it
+here, with one click to make it the gateway's provider and to switch back.
+Text only, one request at a time, no streaming. See
+[local-models.md](local-models.md).
+
 ### Browser + WebLLM (minimal example)
 
 The WHATWG `EventSource` constructor has **no headers option** in real browsers, so a Pascal-style "set X-Relay-Worker-Id as a header" approach can't work from JS. PasClaw's gateway therefore accepts `?token=`, `?worker_id=`, and `?caps=` as query-string fallbacks for the equivalent headers on `/v1/relay/poll`. Use them from the browser; the `Authorization` header continues to work for the response `POST` (where `fetch` honours `headers`).
@@ -509,5 +517,6 @@ match against worker capabilities when the agent loop doesn't override.
 | Structured tool calls from workers | V1 landed (PR #318 review fix) |
 | Sticky routing (KV-cache locality) | V1.1 landed |
 | Reference HTML worker | Follow-up PR |
+| Studio as a worker (`PasClaw.Client.LocalModel.Worker`) | Landed: text chat, non-streaming, no tools ([local-models.md](local-models.md)) |
 | Streaming back to caller | V2 |
 | Persistent queue | V2 if anyone runs PasClaw as a long-lived multi-tenant service |

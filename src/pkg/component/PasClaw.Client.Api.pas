@@ -413,6 +413,12 @@ type
   TLogLineProc = procedure(const Level, Text_: string;
     var Stop: Boolean) of object;
 
+  { What a relay worker's poll stream delivers, as text: frames of SSE,
+    cut wherever the network cut them. Set Stop to leave the stream. }
+  TRelayDataProc = procedure(const Text_: string; var Stop: Boolean) of object;
+  { Asked while a download waits and as it arrives: True stops it. }
+  TClientStopFunc = function: Boolean of object;
+
   (* What a turn asks the gateway for beyond its messages -- the request
      fields /v1/chat/completions reads. Empty / zero / False leaves each to
      the gateway's own default, which is the shape every existing caller
@@ -466,6 +472,11 @@ type
     FLogHttp: TObject;
     FLogLock: TCriticalSection;
     FLogCancelled: Boolean;
+    { The relay worker's poll stream: quiet until there is work, so it is
+      cut the way the log stream is. }
+    FRelayHttp: TObject;
+    FRelayLock: TCriticalSection;
+    FRelayCancelled: Boolean;
     (* Every request currently on the wire, for the same reason as above but
        for ALL of them: a client cannot be freed while a thread is inside
        one, and a caller waiting for that to happen needs a way to make it
@@ -958,6 +969,39 @@ type
     { Arm the log stream for a new watch, clearing a previous cancel. Call it
       on the thread that STARTS the watcher, before starting it. }
     procedure BeginLogs;
+    { ---- relay worker (docs/providers-relay.md) ---- }
+    (* Be a relay worker: open GET /v1/relay/poll as WorkerId, offering the
+       models in Caps (comma-separated; '' = any), and hand OnData what the
+       stream sends until it ends, OnData asks to stop, or CancelRelay cuts
+       it. BLOCKS, so run it on a thread of its own. OnData is called on
+       that thread and may take as long as the work takes: the gateway
+       keeps what it sends meanwhile. LastError says why it ended, '' for a
+       stop that was asked for. *)
+    procedure RelayPoll(const WorkerId, Caps: string; OnData: TRelayDataProc);
+    { Cut the poll stream now, from any thread. Latches until BeginRelay. }
+    procedure CancelRelay;
+    { Arm the poll stream, clearing a previous cancel: on the thread that
+      starts the poller, before it starts. }
+    procedure BeginRelay;
+    (* POST /v1/relay/respond/<id>: the answer to one request, or its
+       {"error": ...}. *)
+    function RelayRespond(const RequestId, BodyJSON: string; out Err: string): Boolean;
+    { GET /v1/relay/status: the queue and the workers connected. }
+    function RelayStatus(out JSON, Err: string): Boolean;
+    (* GET /v1/relay/worker-token: the token that opens /v1/relay/* and
+       nothing else, which is what a worker should hold instead of this
+       client's own. The gateway makes a new one each time it starts. *)
+    function RelayWorkerToken(out WorkerToken, Err: string): Boolean;
+
+    { ---- config ---- }
+    (* The saved config.json as the gateway returns it (secrets masked,
+       environment markers as written): the text a save is built on. *)
+    function SavedConfig(out JSON, Err: string): Boolean;
+    (* PUT /v1/config. Masked secrets sent back are kept as stored. Reply
+       is the gateway's answer: what it applied at once and what waits for
+       a restart. *)
+    function SaveConfig(const JSON: string; out Reply, Err: string): Boolean;
+
     (* Cut every request currently in flight.
 
        For shutdown. A caller closing while a minutes-long call is out has
@@ -1172,6 +1216,17 @@ function PlaceRect(const Cur: TDeskRect; StageW, StageH: Double;
    which a trace should render rather than hide. *)
 procedure SetClientContext(const Name: string);
 function ClientContext: string;
+
+(* One GET of any https or http URL into Dest, as it arrives: a download.
+   Not a gateway call -- no token goes with it. Headers are name, value,
+   name, value (a Range, say). Redirects are followed. Stop is asked as
+   data arrives and about twice a second while none does; when it says
+   True the download ends with Err = 'stopped'. A read that brings nothing
+   for ReadTimeoutMs fails. Status is the HTTP status (0 when there was no
+   answer); True only for a 2xx whose body arrived whole. *)
+function HttpGetTo(const URL: string; const Headers: array of string;
+  Dest: TStream; Stop: TClientStopFunc; ReadTimeoutMs: Integer;
+  out Status: Integer; out Err: string): Boolean;
 
 implementation
 
@@ -2473,6 +2528,7 @@ begin
   while (FBaseURL <> '') and (FBaseURL[Length(FBaseURL)] = '/') do
     SetLength(FBaseURL, Length(FBaseURL) - 1);
   FLogLock := TCriticalSection.Create;
+  FRelayLock := TCriticalSection.Create;
   FLiveLock := TCriticalSection.Create;
   FLive := TList.Create;
   FEventLock := TCriticalSection.Create;
@@ -2504,9 +2560,11 @@ end;
 destructor TPasClawClient.Destroy;
 begin
   CancelLogs;
+  CancelRelay;
   CancelEvents;
   CancelAll;
   FreeAndNil(FLogLock);
+  FreeAndNil(FRelayLock);
   FreeAndNil(FLive);
   FreeAndNil(FLiveLock);
   FreeAndNil(FEventLock);
@@ -2808,6 +2866,337 @@ begin
     FLogCancelled := False;
   finally
     FLogLock.Release;
+  end;
+end;
+
+{ ---- relay worker ---- }
+
+type
+  { The poll stream's sink: bytes to text, to the worker. }
+  TRelayStream = class(TStream)
+  private
+    FCarry: TBytes;
+    FOnData: TRelayDataProc;
+    FStop: Boolean;
+  public
+    constructor Create(AOnData: TRelayDataProc);
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Seek(Offset: Longint; Origin: Word): Longint; override;
+    property Stopped: Boolean read FStop;
+  end;
+
+constructor TRelayStream.Create(AOnData: TRelayDataProc);
+begin
+  inherited Create;
+  FOnData := AOnData;
+end;
+
+function TRelayStream.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+function TRelayStream.Seek(Offset: Longint; Origin: Word): Longint;
+begin
+  Result := 0;
+end;
+
+function TRelayStream.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := Count;
+  if Count <= 0 then Exit;
+  if Assigned(FOnData) then
+    FOnData(TakeUTF8(FCarry, Buffer, Count), FStop);
+  if FStop then
+    raise EAbort.Create('relay poll stopped by caller');
+end;
+
+{$IFDEF FPC}
+procedure TPasClawClient.RelayPoll(const WorkerId, Caps: string; OnData: TRelayDataProc);
+var
+  Http: TIdHTTP;
+  Sink: TRelayStream;
+begin
+  FLastError := '';
+  Sink := TRelayStream.Create(OnData);
+  Http := NewHttp(FBaseURL, FToken, 0);
+  try
+    { open and mostly idle, like the log stream: no read timeout }
+    Http.ReadTimeout := 0;
+    Http.Request.Accept := 'text/event-stream';
+    Http.Request.CustomHeaders.AddValue('X-Relay-Worker-Id', WorkerId);
+    if Caps <> '' then
+      Http.Request.CustomHeaders.AddValue('X-Relay-Capabilities', Caps);
+    FRelayLock.Acquire;
+    try
+      if FRelayCancelled then Exit;
+      FRelayHttp := Http;
+    finally
+      FRelayLock.Release;
+    end;
+    try
+      Http.Get(FBaseURL + '/v1/relay/poll', Sink);
+      { the gateway closed it: it is stopping, or gone }
+      if not FRelayCancelled then FLastError := 'the gateway closed the connection';
+    except
+      on E: EAbort do ;
+      on E: EIdHTTPProtocolException do
+        if not FRelayCancelled then
+          FLastError := JsonReadStr(E.ErrorMessage, 'error', E.Message);
+      on E: Exception do
+        if not FRelayCancelled then FLastError := E.Message;
+    end;
+  finally
+    FRelayLock.Acquire;
+    try
+      FRelayHttp := nil;
+    finally
+      FRelayLock.Release;
+    end;
+    Http.Free;
+    Sink.Free;
+  end;
+end;
+{$ELSE}
+procedure TPasClawClient.RelayPoll(const WorkerId, Caps: string; OnData: TRelayDataProc);
+var
+  Http: TNetCall;
+  Sink: TRelayStream;
+begin
+  FLastError := '';
+  Sink := TRelayStream.Create(OnData);
+  Http := TNetCall.Create(FToken, 0);
+  try
+    Http.Header('Accept', 'text/event-stream');
+    Http.Header('X-Relay-Worker-Id', WorkerId);
+    if Caps <> '' then
+      Http.Header('X-Relay-Capabilities', Caps);
+    Http.Stopped := function: Boolean begin Result := Sink.Stopped end;
+    FRelayLock.Acquire;
+    try
+      if FRelayCancelled then Exit;
+      FRelayHttp := Http;
+    finally
+      FRelayLock.Release;
+    end;
+    try
+      Http.Run('GET', FBaseURL + '/v1/relay/poll', nil, Sink, True);
+      if not FRelayCancelled then FLastError := 'the gateway closed the connection';
+    except
+      on E: EAbort do ;
+      on E: EGatewayStatus do
+        if not FRelayCancelled then
+          FLastError := JsonReadStr(E.Body, 'error', E.Message);
+      on E: Exception do
+        if not FRelayCancelled then FLastError := E.Message;
+    end;
+  finally
+    FRelayLock.Acquire;
+    try
+      FRelayHttp := nil;
+    finally
+      FRelayLock.Release;
+    end;
+    Http.Free;
+    Sink.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TPasClawClient.CancelRelay;
+begin
+  if FRelayLock = nil then Exit;
+  { latched, and cut under the lock: see CancelEvents }
+  FRelayLock.Acquire;
+  try
+    FRelayCancelled := True;
+    if FRelayHttp = nil then Exit;
+    try
+      {$IFDEF FPC}
+      TIdHTTP(FRelayHttp).Disconnect(False);
+      {$ELSE}
+      TNetCall(FRelayHttp).Cancel;
+      {$ENDIF}
+    except
+    end;
+  finally
+    FRelayLock.Release;
+  end;
+end;
+
+procedure TPasClawClient.BeginRelay;
+begin
+  if FRelayLock = nil then Exit;
+  FRelayLock.Acquire;
+  try
+    FRelayCancelled := False;
+  finally
+    FRelayLock.Release;
+  end;
+end;
+
+function TPasClawClient.RelayRespond(const RequestId, BodyJSON: string;
+  out Err: string): Boolean;
+var
+  Resp: string;
+begin
+  Result := Call(Self, 'POST', '/v1/relay/respond/' + UrlEncode_(RequestId),
+    BodyJSON, Resp, Err);
+end;
+
+function TPasClawClient.RelayStatus(out JSON, Err: string): Boolean;
+begin
+  Result := Call(Self, 'GET', '/v1/relay/status', '', JSON, Err);
+end;
+
+function TPasClawClient.RelayWorkerToken(out WorkerToken, Err: string): Boolean;
+var
+  Body: string;
+begin
+  WorkerToken := '';
+  Result := Call(Self, 'GET', '/v1/relay/worker-token', '', Body, Err);
+  if Result then WorkerToken := JsonReadStr(Body, 'token', '');
+end;
+
+function TPasClawClient.SavedConfig(out JSON, Err: string): Boolean;
+begin
+  Result := Call(Self, 'GET', '/v1/config?source=file', '', JSON, Err);
+end;
+
+function TPasClawClient.SaveConfig(const JSON: string; out Reply, Err: string): Boolean;
+begin
+  Result := Call(Self, 'PUT', '/v1/config', JSON, Reply, Err);
+end;
+
+{ ---- a download ---- }
+
+type
+  { Passes what arrives on to the caller's stream, asking Stop each time. }
+  TFetchGuard = class(TStream)
+  private
+    FDest: TStream;
+    FStop: TClientStopFunc;
+    FStopped: Boolean;
+  public
+    constructor Create(ADest: TStream; AStop: TClientStopFunc);
+    function AskStop: Boolean;
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Seek(Offset: Longint; Origin: Word): Longint; override;
+  end;
+
+constructor TFetchGuard.Create(ADest: TStream; AStop: TClientStopFunc);
+begin
+  inherited Create;
+  FDest := ADest;
+  FStop := AStop;
+end;
+
+function TFetchGuard.AskStop: Boolean;
+begin
+  if not FStopped and Assigned(FStop) and FStop() then FStopped := True;
+  Result := FStopped;
+end;
+
+function TFetchGuard.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+function TFetchGuard.Seek(Offset: Longint; Origin: Word): Longint;
+begin
+  Result := 0;
+end;
+
+function TFetchGuard.Write(const Buffer; Count: Longint): Longint;
+begin
+  Result := Count;
+  if AskStop then raise EAbort.Create('stopped');
+  if (Count > 0) and (FDest <> nil) then FDest.WriteBuffer(Buffer, Count);
+end;
+
+function HttpGetTo(const URL: string; const Headers: array of string;
+  Dest: TStream; Stop: TClientStopFunc; ReadTimeoutMs: Integer;
+  out Status: Integer; out Err: string): Boolean;
+var
+  Guard: TFetchGuard;
+  I: Integer;
+  {$IFDEF FPC}
+  Http: TIdHTTP;
+  {$ELSE}
+  Http: TNetCall;
+  {$ENDIF}
+begin
+  Result := False;
+  Status := 0;
+  Err := '';
+  if ReadTimeoutMs <= 0 then ReadTimeoutMs := 60000;
+  Guard := TFetchGuard.Create(Dest, Stop);
+  try
+    {$IFDEF FPC}
+    Http := NewHttp(URL, '', ReadTimeoutMs);
+    try
+      Http.Request.Accept := '*/*';
+      Http.Request.ContentType := '';
+      Http.Request.UserAgent := 'PasClaw';
+      I := 0;
+      while I + 1 <= High(Headers) do
+      begin
+        Http.Request.CustomHeaders.AddValue(Headers[I], Headers[I + 1]);
+        Inc(I, 2);
+      end;
+      try
+        Http.Get(URL, Guard);
+        Status := Http.ResponseCode;
+        Result := (Status >= 200) and (Status <= 299);
+        if not Result then Err := 'HTTP ' + IntToStr(Status);
+      except
+        on E: EAbort do Err := 'stopped';
+        on E: EIdHTTPProtocolException do
+        begin
+          Status := E.ErrorCode;
+          Err := 'HTTP ' + IntToStr(E.ErrorCode);
+        end;
+        on E: Exception do
+          if Guard.AskStop then Err := 'stopped' else Err := E.Message;
+      end;
+    finally
+      Http.Free;
+    end;
+    {$ELSE}
+    Http := TNetCall.Create('', ReadTimeoutMs);
+    try
+      Http.Header('Accept', '*/*');
+      Http.Header('User-Agent', 'PasClaw');
+      I := 0;
+      while I + 1 <= High(Headers) do
+      begin
+        Http.Header(Headers[I], Headers[I + 1]);
+        Inc(I, 2);
+      end;
+      Http.Stopped := function: Boolean begin Result := Guard.AskStop end;
+      Http.StopPollMs := 500;
+      try
+        Http.Run('GET', URL, nil, Guard, True);
+        Status := Http.ResponseCode;
+        Result := True;
+      except
+        on E: EAbort do Err := 'stopped';
+        on E: EGatewayStatus do
+        begin
+          Status := E.Code;
+          Err := 'HTTP ' + IntToStr(E.Code);
+        end;
+        on E: Exception do
+          if Guard.AskStop then Err := 'stopped' else Err := E.Message;
+      end;
+    finally
+      Http.Free;
+    end;
+    {$ENDIF}
+  finally
+    Guard.Free;
   end;
 end;
 

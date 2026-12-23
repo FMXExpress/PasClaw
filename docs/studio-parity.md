@@ -100,6 +100,7 @@ checked against the system's trust store. Only FPC builds of
 | `pasclaw.sounds.v1` (Reply audio: Tones, Droid) | `[voice] sounds` (off/tones/droid; an older `r2` is read as `droid`) | ✅ (written with `read_aloud`, never both on) |
 | `pasclaw.cu.control.ok` (asked once about mouse and keyboard) | `[computer] control_confirmed` | ✅ |
 | (speak on this device — web: the browser's own voice) | `[voice] local_speak/local_engine/local_voice` | studio-only, see below |
+| (local models — web: none) | `[local_models] models_dir/dll_dir/n_ctx/gpu_layers/threads/chat_format/serve/previous_config` | studio-only (Win64), see [local-models.md](local-models.md) |
 
 ## Global hotkey and tray icon (Studio-only, Windows)
 
@@ -502,6 +503,7 @@ details (Skills, Relay) show little of each.
 | Generated-file affordances | Web chat inlines produced-file cards w/ download; FMX has Files-tab discovery but not transcript-integrated cards. | P2 |
 | Workflow editor | FMX has graph editing/inspectors/run. Web extras to port: derived INPUT/OUTPUT boxes with dashed wires, drag-node-output→output-field template authoring, loop editor (`max`/`until`/feedback), reserved IO gutter so nodes can't spawn under boxes. | P2 |
 | Relay/WebLLM | Web runs a WebLLM worker in-tab with a relay-scoped token (never the main token). FMX equivalent = LocalPal-backed worker; the **scoped-token rule must carry over** (worker gets `/v1/relay/*` only). | P2 |
+| Local models | Studio-only (Win64): a GGUF model run in-process by llama.cpp and served to the gateway as a relay worker with the relay-scoped token, from the **Local models** tab. The web UI's counterpart is its in-tab WebLLM worker. Text chat only; no streaming, no tools. See [local-models.md](local-models.md). | Done |
 | MCP tab | CRUD + invoke exist; gaps are nested-schema form handling and result presentation. Web renders results as MCP `content[]` text blocks — mirror that. | P3 |
 | Files/KB/Memory | Panels exist; wire click-throughs (memory/kb hit → file preview) like web's result cards. | P3 |
 | Cron/Stats/Checkpoints/Logs | Native versions exist; polish + consistent auto-refresh cadence (web refreshes stats on tab focus + 30s). | P3 |
