@@ -1267,6 +1267,295 @@ begin
   CheckEq(IntToStr(StudioWindowSide(0, 1180, 1600)), '1180', 'unknown screen: the floor');
 end;
 
+procedure TestWindowSizes;
+const
+  TABS: array[0..4] of Integer = (60, 80, 40, 70, 90);   { 340 in all }
+  FULL: TChatBarWidths = (82, 150, 78, 76, 78, 86, 150);
+  ICON: TChatBarWidths = (34, 70, 34, 76, 34, 34, 0);
+var
+  S: TSplitPlan;
+  D: TDetailsPlan;
+  N: TSessionsPlan;
+  SS: TSessionsState;
+  B: TChatBarFit;
+  R, Saved: TWinRect;
+  One: array[0..0] of TWinRect;
+  Two: array[0..1] of TWinRect;
+  None: array of TWinRect;
+  H: TShortPlan;
+  P: TChatBarPart;
+  Total: Integer;
+
+  function Rect(L, T, W, Ht: Integer): TWinRect;
+  begin
+    Result.Left := L; Result.Top := T; Result.Width := W; Result.Height := Ht;
+  end;
+
+  function Shows(const F: TChatBarFit): string;
+  var
+    Q: TChatBarPart;
+  begin
+    Result := '';
+    for Q := Low(TChatBarPart) to High(TChatBarPart) do
+      if F.Shown[Q] then Result := Result + '1' else Result := Result + '0';
+    if F.Icons then Result := Result + ' icons';
+  end;
+
+  function RectText(const X: TWinRect): string;
+  begin
+    Result := Format('%d,%d %dx%d', [X.Left, X.Top, X.Width, X.Height]);
+  end;
+
+begin
+  { the Logs bar: one row, two rows, narrower boxes, then no count }
+  Check(LogsBarPlan(854).Rows = 1, 'logs one row');
+  Check((LogsBarPlan(900).CheckW = 104) and (LogsBarPlan(900).CountW = 170), 'logs one row sizes');
+  Check(LogsBarPlan(853).Rows = 2, 'logs two rows');
+  Check((LogsBarPlan(694).CheckW = 104) and (LogsBarPlan(694).CountW = 170), 'logs two rows full');
+  Check((LogsBarPlan(693).CheckW = 92) and (LogsBarPlan(693).CountW = 170), 'logs narrower boxes');
+  Check(LogsBarPlan(600).CountW = 600 - 384 - 84 - 8, 'logs count shrinks');
+  Check(LogsBarPlan(566).CountW = 90, 'logs count kept at 566');
+  Check((LogsBarPlan(565).CountW = 0) and (LogsBarPlan(565).CheckW = 104), 'logs count dropped');
+  Check(LogsBarPlan(456).CheckW = 89, 'logs boxes at 456');
+  Check(4 * (LogsBarPlan(456).CheckW + 4) + 84 <= 456, 'logs boxes fit at 456');
+  Check(LogsBarPlan(200).CheckW = 72, 'logs boxes floor');
+  { a fixed block in a pane }
+  Check(FlexBlockH(600, 190, 62, 45) = 190, 'flex want');
+  Check(FlexBlockH(300, 190, 62, 45) = 135, 'flex share');
+  Check(FlexBlockH(100, 190, 62, 45) = 62, 'flex min');
+  { the breakpoints themselves, by number: the docs and the web UI name them }
+  Check((WIN_MIN_W = 480) and (WIN_MIN_H = 400), 'the least window is 480 by 400');
+  Check((WindowClassOf(559) = wcNarrow) and (WindowClassOf(560) = wcCompact), 'narrow ends at 560');
+  Check((WindowClassOf(819) = wcCompact) and (WindowClassOf(820) = wcMedium), 'compact ends at 820');
+  Check((WindowClassOf(1099) = wcMedium) and (WindowClassOf(1100) = wcWide), 'medium ends at 1100');
+  Check(WindowIsShort(519) and not WindowIsShort(520), 'short ends at 520');
+  Check(SettingsNavIsCombo(759) and not SettingsNavIsCombo(760), 'the settings list is a box under 760');
+  Check(SettingsRowsStacked(559) and not SettingsRowsStacked(560), 'settings rows stack under 560');
+  Check(SplitPlan(780, 336, 340, 210, 440).ListSize = 340, 'short, the detail at its own minimum: the list at its width');
+  Check(DetailsPlan(785, 360, 300, 400, 24).Width = 360, 'Details never wider than asked');
+  Check(SessionsPlan(1280, 100).Width = 220, 'the sessions column is at least 220');
+  Check(SessionsPlan(300, 400).Width = 260, 'the drawer is at least 260');
+  Check(FlexBlockH(382, 190, 62, 50) = 190, 'flex: one over its want is its want');
+  Check(FlexBlockH(122, 190, 62, 50) = 62, 'flex: one under its least is its least');
+  CheckEq(RectText(PlaceWindow(Rect(900, 50, 200, 100), [Rect(0, 0, 1000, 800), Rect(1000, 0, 1000, 800)], 100, 100)),
+    '800,50 200x100', 'half on each screen: the first');
+  CheckEq(RectText(PlaceWindow(Rect(5000, 5000, 200, 100), [Rect(0, 0, 1000, 800), Rect(1000, 0, 1000, 800)], 100, 100)),
+    '800,700 200x100', 'on no screen: the first');
+  CheckEq(RectText(PlaceWindow(Rect(10, 0, 500, 801), [Rect(0, 0, 1000, 800)], 100, 100)),
+    '10,0 500x800', 'one too tall: the screen''s height');
+  { a form row's input }
+  Check(FormInputW(600, 122, 0, 360, 80) = 360, 'input natural');
+  Check(FormInputW(400, 122, 0, 360, 80) = 278, 'input clamped');
+  Check(FormInputW(400, 122, 48, 360, 80) = 230, 'input beside a button');
+  Check(FormInputW(150, 122, 0, 360, 80) = 80, 'input floor');
+  Check(FormInputW(150, 122, 0, 60, 80) = 60, 'input floor under want');
+  WriteLn('window sizes');
+  Check(WindowClassOf(1600) = wcWide, '1600: wide');
+  Check(WindowClassOf(WIN_MEDIUM_W) = wcWide, 'the medium edge itself is wide');
+  Check(WindowClassOf(WIN_MEDIUM_W - 1) = wcMedium, 'one under: medium');
+  Check(WindowClassOf(1024) = wcMedium, '1024: medium');
+  Check(WindowClassOf(WIN_COMPACT_W) = wcMedium, 'the compact edge itself is medium');
+  Check(WindowClassOf(800) = wcCompact, '800: compact');
+  Check(WindowClassOf(WIN_NARROW_W) = wcCompact, 'the narrow edge itself is compact');
+  Check(WindowClassOf(480) = wcNarrow, '480: narrow');
+  Check(WindowIsShort(420) and not WindowIsShort(WIN_SHORT_H), 'short is under the edge');
+  Check(SettingsNavIsCombo(640) and not SettingsNavIsCombo(WIN_SETTINGS_COMBO_W),
+    'Settings'' sections: a choice box under 760');
+  Check(SettingsRowsStacked(456) and not SettingsRowsStacked(WIN_SETTINGS_STACK_W),
+    'Settings'' rows: label above under 560');
+  Check(WIN_MIN_W <= 480, 'the 480 the web UI works at is promised');
+
+  { the header's tabs }
+  CheckEq(IntToStr(NavTabsShown(TABS, 340, 50)), '5', 'they all fit: all, and no More');
+  CheckEq(IntToStr(NavTabsShown(TABS, 339, 50)), '4', 'one px short: those that fit beside More');
+  CheckEq(IntToStr(NavTabsShown(TABS, 299, 50)), '3', 'More''s own width counts');
+  CheckEq(IntToStr(NavTabsShown(TABS, 230, 50)), '3', '60+80+40+50 = 230 fits exactly');
+  CheckEq(IntToStr(NavTabsShown(TABS, 229, 50)), '2', 'and not in 229');
+  CheckEq(IntToStr(NavTabsShown(TABS, 20, 50)), '1', 'never none');
+  CheckEq(IntToStr(NavTabsShown([], 100, 50)), '0', 'no tabs');
+
+  { list beside detail }
+  S := SplitPlan(1256, 600, 340, 210, 440);
+  Check((not S.Stacked) and (S.ListSize = 340), 'room for both: side by side at the list''s width');
+  S := SplitPlan(779, 600, 340, 210, 440);
+  Check(S.Stacked and (S.ListSize = 210), 'detail squeezed: stacked, the list at its height');
+  S := SplitPlan(779, 440, 340, 210, 440);
+  Check(S.Stacked and (S.ListSize = 184), 'not much height: 42% of it at most');
+  S := SplitPlan(579, 100, 340, 210, 440);
+  Check(S.Stacked and (S.ListSize = 96), 'never under 96');
+  { a short window has no height to stack in: side by side while the detail
+    keeps 240 }
+  Check(not SplitPlan(779, 419, 340, 210, 440).Stacked, 'short: side by side on less');
+  Check(SplitPlan(779, 420, 340, 210, 440).Stacked, 'short starts under 420');
+  Check(not SplitPlan(580, 336, 340, 210, 440).Stacked, 'short: the detail at 240');
+  Check(SplitPlan(579, 336, 340, 210, 440).Stacked, 'short: under 240 it stacks');
+  Check(SplitPlan(616, 336, 340, 210, 440).ListSize = 258, 'short: the list at 42% of the width');
+  Check(SplitPlan(779, 336, 340, 210, 440).ListSize = 327, 'short: 42% again');
+  Check(SplitPlan(1256, 336, 340, 210, 440).ListSize = 340, 'short and wide: the list at its width');
+  Check(SplitPlan(460, 336, 220, 210, 440).ListSize = 200, 'short: the list never under 200');
+  Check(SplitPlan(400, 336, 300, 210, 200).Stacked, 'short never asks for more than the page does');
+  Check(not SplitPlan(500, 336, 300, 210, 200).Stacked, 'short: a page''s own smaller minimum holds');
+  Check(not SplitPlan(780, 600, 340, 210, 440).Stacked,
+    'the edge: the detail keeps exactly its minimum');
+
+  { Details }
+  D := DetailsPlan(1200, 336, 240, 480, 24);
+  Check(D.Docked and (D.Width = 336), 'wide: docked at its own width');
+  D := DetailsPlan(800, 336, 240, 480, 24);
+  Check(D.Docked and (D.Width = 296), 'narrower: docked, what the chat leaves');
+  D := DetailsPlan(744, 336, 240, 480, 24);
+  Check(D.Docked and (D.Width = 240), 'down to its minimum');
+  D := DetailsPlan(743, 336, 240, 480, 24);
+  Check((not D.Docked) and (D.Width = 336), 'one less: it floats, at its own width');
+  D := DetailsPlan(300, 336, 240, 480, 24);
+  Check((not D.Docked) and (D.Width = 264), 'floating on a phone width: 88% of it');
+  D := DetailsPlan(0, 336, 240, 480, 24);
+  Check(D.Docked and (D.Width = 336), 'not laid out yet: as wide');
+
+  { sessions }
+  N := SessionsPlan(1600, 280);
+  Check((not N.Drawer) and (N.Width = 280), 'wide: a column at its width');
+  N := SessionsPlan(1600, 900);
+  Check(N.Width = 420, 'never over 420');
+  N := SessionsPlan(900, 400);
+  Check((not N.Drawer) and (N.Width = 306), 'or 34% of the window');
+  N := SessionsPlan(WIN_COMPACT_W - 1, 100);
+  Check(N.Drawer and (N.Width = 260), 'compact: a drawer, 260 at least');
+  N := SessionsPlan(480, 600);
+  Check(N.Drawer and (N.Width = 432), 'a drawer leaves 48 of the chat showing');
+  N := SessionsPlan(WIN_COMPACT_W, 280);
+  Check(not N.Drawer, 'the compact edge itself: still a column');
+
+  { the chat's toolbar }
+  Total := 0;
+  for P := Low(TChatBarPart) to High(TChatBarPart) do
+    Total := Total + FULL[P] + 8;
+  B := ChatBarFit(Total, 8, FULL, ICON);
+  CheckEq(Shows(B), '1111111', 'room: everything, in words');
+  B := ChatBarFit(Total - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1111110', 'one px short: the summary goes first');
+  B := ChatBarFit(Total - 158 - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1111110 icons', 'then signs for words');
+  B := ChatBarFit(34 + 70 + 34 + 76 + 34 + 34 + 6 * 8 - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1111100 icons', 'then Tools goes');
+  B := ChatBarFit(34 + 70 + 34 + 76 + 34 + 5 * 8 - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1111000 icons', 'then Jobs');
+  B := ChatBarFit(34 + 70 + 34 + 76 + 4 * 8 - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1110000 icons', 'then Undo and Redo');
+  B := ChatBarFit(34 + 70 + 34 + 3 * 8 - 1, 8, FULL, ICON);
+  CheckEq(Shows(B), '1100000 icons', 'then Files');
+  B := ChatBarFit(10, 8, FULL, ICON);
+  CheckEq(Shows(B), '1100000 icons', 'Parameters and Context stay whatever the width');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', False, True), 'Context 90k ' + #$C2#$B7 + ' 113%',
+    'Context in full');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', True, True), '113%', 'its share alone');
+  CheckEq(ContextButtonText('', False, True), 'Context', 'nothing counted yet');
+  CheckEq(ContextButtonText('', True, True), '', 'and the sign alone');
+  CheckEq(ContextButtonText('12k', True, True), '12k', 'one word: that word');
+
+  { a button with no sign to show never gives up its words: icons off in
+    the ini, or a style without the face }
+  Check(IconFaceShown(True, True), 'icons on and the style has the face: a sign');
+  Check(not IconFaceShown(False, True), '[ui] icon_buttons=false: no sign');
+  Check(not IconFaceShown(True, False), 'the style lacks the face: no sign');
+  Check(not IconFaceShown(False, False), 'neither: no sign');
+  CheckEq(ParamsButtonText(False, True), 'Params', 'Parameters in words');
+  CheckEq(ParamsButtonText(True, True), '', 'its sign alone');
+  CheckEq(ParamsButtonText(True, False), 'Params', 'no sign to show: the word stays');
+  CheckEq(ParamsButtonText(False, False), 'Params', 'in words, sign or none');
+  CheckEq(ContextButtonText('', True, False), 'Ctx', 'no sign, nothing counted: a short word, not a blank');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', True, False), 'Ctx 113%',
+    'no sign: a short word before the share');
+  CheckEq(ContextButtonText('90k ' + #$C2#$B7 + ' 113%', False, False),
+    'Context 90k ' + #$C2#$B7 + ' 113%', 'in full it is the same with no sign');
+  Check(ChatBarShortW(0, True, 40, 42, 24) = 40, 'a sign alone: the least width');
+  Check(ChatBarShortW(30, True, 40, 42, 24) = 72, 'a sign and words: the words and the sign''s room');
+  Check(ChatBarShortW(44, False, 40, 42, 24) = 68, 'words alone: the words and their padding');
+  Check(ChatBarShortW(4, False, 40, 42, 24) = 40, 'never under the least width');
+  Check(ChatBarShortW(15, False, 40, 42, 24) = 40, 'one px under it: the least width');
+  Check(ChatBarShortW(-5, True, 40, 42, 24) = 40, 'nothing measured: the least width');
+  Check(ChatBarShortW(1, True, 40, 42, 24) = 43, 'one px of words already takes the sign''s room');
+
+  { the sessions column: what is saved and what is on screen }
+  SS := SessionsStart(True);
+  Check(SS.Pref and SS.Shown, 'starts as it was chosen');
+  Check(not SessionsStart(False).Shown and not SessionsStart(False).Pref, 'or hidden, as chosen');
+  { compact: Parameters opens, the drawer closes for it; the choice stays }
+  SS := SessionsSet(SessionsStart(True), False, False, True);
+  Check(SS.Pref and not SS.Shown, 'closed for another pane: not the person''s choice');
+  SS := SessionsResized(SS, True, False);
+  Check(SS.Pref and SS.Shown, 'widened: the column is back');
+  { started compact, drawer closed by a pick, then widened }
+  SS := SessionsResized(SessionsSet(SessionsStart(True), False, False, True), True, False);
+  Check(SS.Shown, 'restart in a compact window, then widen: back too');
+  { an explicit toggle in a compact window is for now }
+  SS := SessionsSet(SessionsStart(True), False, True, True);
+  Check(SS.Pref and not SS.Shown, 'toggled shut in compact: the wide choice stays');
+  SS := SessionsSet(SessionsStart(False), True, True, True);
+  Check(SS.Shown and not SS.Pref, 'toggled open in compact: shown, the wide choice stays');
+  SS := SessionsResized(SS, True, False);
+  Check(not SS.Shown, 'and widening goes back to the choice: hidden');
+  { an explicit toggle in a wide window is the choice }
+  SS := SessionsSet(SessionsStart(True), False, True, False);
+  Check(not SS.Pref and not SS.Shown, 'hidden in a wide window: the choice, saved');
+  Check(not SessionsStart(SS.Pref).Shown, 'and it survives a restart');
+  SS := SessionsSet(SS, True, True, False);
+  Check(SS.Pref and SS.Shown, 'shown again in a wide window: the choice');
+  { shown for the moment in a wide window (the search shortcut) }
+  SS := SessionsSet(SessionsStart(False), True, False, False);
+  Check(SS.Shown and not SS.Pref, 'opened for the search: shown, not the choice');
+  { narrowing, and resizes that do not leave compact, change nothing }
+  SS := SessionsResized(SessionsStart(True), False, True);
+  Check(SS.Shown, 'narrowing keeps the column, as a drawer');
+  SS := SessionsResized(SessionsSet(SessionsStart(True), False, False, True), True, True);
+  Check(not SS.Shown, 'still compact: the drawer stays shut');
+  SS := SessionsResized(SessionsSet(SessionsStart(False), True, False, False), False, False);
+  Check(SS.Shown, 'still wide: what is shown stays');
+  { the column's saved width }
+  Check(SessionsSaveW(400, 306, 306) = 400, 'cut down by a narrow window: the chosen width is saved');
+  Check(SessionsSaveW(400, 306, 280) = 280, 'the splitter moved: that width');
+  Check(SessionsSaveW(400, 306, 0) = 400, 'the column not on screen: the chosen width');
+  Check(SessionsSaveW(280, 280, 280) = 280, 'nothing changed');
+
+  { where the window opens }
+  One[0] := Rect(0, 0, 1920, 1040);
+  Two[0] := Rect(0, 0, 1920, 1040);
+  Two[1] := Rect(1920, 0, 1280, 984);
+  CheckEq(RectText(PlaceWindow(Rect(100, 80, 1200, 800), One, 480, 400)), '100,80 1200x800',
+    'on screen: where it was left');
+  CheckEq(RectText(PlaceWindow(Rect(1500, 600, 1200, 800), One, 480, 400)), '720,240 1200x800',
+    'hanging off the right and bottom: moved back on');
+  CheckEq(RectText(PlaceWindow(Rect(-300, -50, 1200, 800), One, 480, 400)), '0,0 1200x800',
+    'off the left and top: moved back on');
+  CheckEq(RectText(PlaceWindow(Rect(10, 10, 2600, 1500), One, 480, 400)), '0,0 1920x1040',
+    'bigger than the screen: cut down to it');
+  CheckEq(RectText(PlaceWindow(Rect(2000, 50, 1000, 700), Two, 480, 400)), '2000,50 1000x700',
+    'on the second screen: left there');
+  CheckEq(RectText(PlaceWindow(Rect(2000, 50, 1000, 700), One, 480, 400)), '920,50 1000x700',
+    'that screen unplugged: onto the first');
+  CheckEq(RectText(PlaceWindow(Rect(1700, 50, 1000, 700), Two, 480, 400)), '1920,50 1000x700',
+    'across two screens: onto the one it is mostly on');
+  CheckEq(RectText(PlaceWindow(Rect(2500, 500, 1300, 990), Two, 480, 400)), '1920,0 1280x984',
+    'and cut down to that one''s size');
+  CheckEq(RectText(PlaceWindow(Rect(50, 50, 200, 100), One, 480, 400)), '50,50 480x400',
+    'never under the minimum');
+  Saved := Rect(-5000, 7000, 900, 600);
+  SetLength(None, 0);
+  CheckEq(RectText(PlaceWindow(Saved, None, 480, 400)), '-5000,7000 900x600',
+    'no screens known: left alone');
+  R := PlaceWindow(Rect(0, 0, 900, 600), [Rect(0, 0, 400, 300)], 480, 400);
+  CheckEq(RectText(R), '0,0 400x300', 'a screen smaller than the minimum: the screen''s size');
+
+  { a short window }
+  H := ShortPlan(800, 76, 34);
+  Check(H.Intro and H.Footer and (H.ComposerH = 76), 'tall enough: nothing folds');
+  H := ShortPlan(WIN_SHORT_H - 1, 76, 34);
+  Check((not H.Intro) and (not H.Footer) and (H.ComposerH = 34),
+    'short: the introductions and the footer go, the composer is one line');
+  H := ShortPlan(WIN_SHORT_H, 76, 34);
+  Check(H.Intro, 'the edge itself is not short');
+end;
+
 procedure TestAppPane;
 begin
   WriteLn('chat''s App pane');
@@ -1762,6 +2051,7 @@ begin
   TestContext;
   TestAppPane;
   TestFooterAndWindow;
+  TestWindowSizes;
   TestMarkdown;
   TestToolParts;
   TestSetup;
