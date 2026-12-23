@@ -22,6 +22,11 @@ uses
   PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
   PasClaw.Client.Computer in '..\src\pkg\component\PasClaw.Client.Computer.pas',
   PasClaw.Client.ComputerStrip in '..\src\pkg\component\PasClaw.Client.ComputerStrip.pas',
+  PasClaw.Client.LocalModel in '..\src\pkg\component\PasClaw.Client.LocalModel.pas',
+  PasClaw.Client.LocalModel.Host in '..\src\pkg\component\PasClaw.Client.LocalModel.Host.pas',
+  PasClaw.Client.LocalModel.Files in '..\src\pkg\component\PasClaw.Client.LocalModel.Files.pas',
+  PasClaw.Client.LocalModel.Worker in '..\src\pkg\component\PasClaw.Client.LocalModel.Worker.pas',
+  PasClaw.Client.LocalModel.Llama in '..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas',
   PasclawComputer in 'PasclawComputer.pas',
   PasclawMini in 'PasclawMini.pas';
 

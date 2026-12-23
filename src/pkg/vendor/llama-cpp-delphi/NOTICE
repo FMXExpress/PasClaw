@@ -1,0 +1,58 @@
+PasClaw vendors the Delphi bindings for llama.cpp in
+src/pkg/vendor/llama-cpp-delphi/ (71 units, LlamaCpp.*.pas):
+
+  llama-cpp-delphi
+      Delphi bindings for llama.cpp, by Embarcadero Technologies
+      https://github.com/Embarcadero/llama-cpp-delphi
+      the contents of its src/ directory at commit
+      9a25fe52d89ec0e4e2a68a32681ac3b6d4b760cf (2025-05-07)
+
+They are compiled into PasClaw Studio's 64-bit Windows build only, where
+they back PasClaw.Client.LocalModel.Llama (src/pkg/component/): running a
+GGUF model on the user's own machine. See docs/local-models.md. No other
+PasClaw program, and no Free Pascal build, compiles them.
+
+Licence. The upstream README says: "This project is licensed under the MIT
+License -- see the LICENSE file for details." The upstream repository has no
+LICENSE file at that commit (nor does GitHub report a licence for it), so
+there is no upstream copyright line to reproduce. The LICENSE file in this
+directory records that statement and the MIT terms it refers to; it is
+written by PasClaw, not copied from upstream.
+
+The copy came by way of localpal (github.com/FMXExpress/localpal, MIT,
+Copyright (c) 2026 FMXExpress), which vendors the same commit; PasClaw's
+engine unit is adapted from localpal's.
+
+Changes from upstream:
+
+  - Line endings are LF and the UTF-8 byte order marks are gone (upstream:
+    CRLF with a BOM). The text is otherwise upstream's.
+  - Nothing else, unless listed below. Each such edit is marked in the
+    source with a "PasClaw:" comment.
+
+  - LlamaCpp.Completion.pas, TLlamaCompletion.DoGenerate, the streaming
+    loop: after sending the first I pending tokens the loop kept the list
+    from index I - 1 instead of I. With one token pending that goes
+    unnoticed. With two or more -- which happens when a token that could be
+    the start of a stop sequence is held back and then released with the
+    next one -- the released token was sent twice and the next one was
+    never sent ("a < b" streamed as "a < <"). Changed to I, as in
+    llama-cpp-python, which this unit is a port of
+    (remaining_tokens = remaining_tokens[i:]). One line; reproduced and
+    checked with src/tests/local_model_win_tests.dpr. Not reported upstream
+    yet. Carry it over when the copy is updated, unless upstream has it.
+
+Every unit compiles under RAD Studio 13 for Win64 with no warnings.
+
+Known and left as upstream has it: TChatFormaterAdapter.Prepare takes the
+chat settings by value, so the stop words a chat format adds never reach
+the completion. An answer therefore ends on the model's end-of-turn token
+(or the token limit) only. PasClaw.Client.LocalModel.Llama can pass stop
+words of its own (TLocalEngine.StopWords); Studio sets none.
+
+Not vendored and not shipped: llama.cpp itself. Its DLLs (llama.dll,
+ggml.dll, ggml-base.dll, ggml-cpu.dll, ggml-rpc.dll) are downloaded by the
+user from https://github.com/Embarcadero/llama-cpp-delphi/releases (release
+main-b3-d4ec316, llama.cpp build b4274, commit
+7736837d62efed1dbebfe579472fca041eda12d6). llama.cpp is MIT-licensed,
+Copyright (c) 2023-2024 The ggml authors: https://github.com/ggerganov/llama.cpp

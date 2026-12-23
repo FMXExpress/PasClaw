@@ -38,7 +38,8 @@
 #
 #   Studio:   PasclawStudio.exe, sk4d.dll, PasclawDark.style,
 #             PasclawLight.style, WebView2Loader.dll,
-#             licenses\ (Skia4Delphi and Skia, for sk4d.dll)
+#             licenses\ (Skia4Delphi and Skia, for sk4d.dll; llama-cpp-delphi,
+#             the bindings in the 64-bit exe)
 #   Desktop:  PasclawDesktop.exe, FMXStyles\Retro\ (styles + skins),
 #             WebView2Loader.dll
 #   both:     LICENSE.txt, WebView2Loader-LICENSE.txt,
@@ -178,6 +179,8 @@ case " ${plan[*]} " in
     a_light=$(asset studio/PasclawLight.style)
     a_s4d=$(asset studio/licenses/Skia4Delphi-LICENSE.txt)
     a_skia=$(asset studio/licenses/Skia-LICENSE.txt)
+    a_llama=$(asset src/pkg/vendor/llama-cpp-delphi/LICENSE)
+    a_llama_notice=$(asset src/pkg/vendor/llama-cpp-delphi/NOTICE)
     ;;
 esac
 case " ${plan[*]} " in
@@ -336,6 +339,18 @@ sk4d.dll
   Skia in turn builds in other open-source libraries (FreeType, HarfBuzz,
   ICU, libpng, zlib and more). Their licences are in Skia's third_party
   directory: https://github.com/google/skia/tree/main/third_party
+
+PasclawStudio.exe (the 64-bit build)
+  The Local models tab is built with llama-cpp-delphi, Embarcadero's Delphi
+  bindings for llama.cpp, compiled into the program with the changes the
+  NOTICE lists. Its README states the
+  MIT licence; the repository has no licence file of its own, so
+  licenses\\llama-cpp-delphi-LICENSE.txt and
+  licenses\\llama-cpp-delphi-NOTICE.txt are PasClaw's record of that.
+  https://github.com/Embarcadero/llama-cpp-delphi
+
+  llama.cpp itself is not in this folder: its DLLs are downloaded by
+  whoever wants local models (the tab says where from).
 EOF
   else
     cat <<EOF
@@ -382,6 +397,8 @@ package() {
       mkdir -p "$dir/licenses"
       txt "$a_s4d" "$dir/licenses/Skia4Delphi-LICENSE.txt"
       txt "$a_skia" "$dir/licenses/Skia-LICENSE.txt"
+      txt "$a_llama" "$dir/licenses/llama-cpp-delphi-LICENSE.txt"
+      txt "$a_llama_notice" "$dir/licenses/llama-cpp-delphi-NOTICE.txt"
       readme_studio "$arch" | crlf "$dir/README.txt"
       ;;
     Desktop)
