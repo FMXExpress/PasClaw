@@ -266,6 +266,15 @@ type
     FRoot:       string;
     { Its chat can own a saved conversation: runs are recorded on disk. }
     FPersist:    Boolean;
+    (* The chat that owned it was deleted: no tool reaches it any more (a
+       later chat that takes the same id is not its owner), it is never
+       saved, and its result is delivered to nobody. The Background view
+       still shows it until the history drops it. Under FLock. *)
+    FOrphan:     Boolean;
+    { It was a saved conversation and its record has gone (removed, or past
+      its retention): held in memory only from then on, and a follow-up
+      says so. }
+    FSaveLost:   Boolean;
     (* Brought back from disk (RestoreJob): a job that never had a thread
        here. Its state is final; FAliases are the earlier handles of its
        conversation, which name it too; FRestoreNote says what did not
@@ -385,6 +394,7 @@ type
        own it -- brought back from disk as a finished job that continues
        where its saved conversation ends. nil when neither has it. Caller
        holds FLock. *)
+    function FindOwned(const Handle, Owner: string): TBgJob;
     function FindOrRestore(const Handle, Owner: string): TBgJob;
     function RestoreJob(const Handle, Owner: string): TBgJob;
     { The chat a tool call on this thread belongs to. }
@@ -478,6 +488,9 @@ type
       coordinator with these. }
     procedure AppendInfos(var Arr: TBgJobInfoArray);
     function  GetInfo(const Handle: string; out Info: TBgJobInfo): Boolean;
+    { The chat with this session id was deleted: stop and let go of its
+      subagents (see the implementation). }
+    procedure OwnerDeleted(const Owner: string);
     function  CancelJob(const Handle: string; out Msg: string): TBgCancelOutcome;
     function  ContinueJob(const Handle, Text: string;
                           out NewJobHandle, Msg: string): TBgContinueOutcome;
@@ -1011,13 +1024,24 @@ var
   Prev: string;
 begin
   if not FPersist then Exit;
+  if FOrphan then begin FPersist := False; Exit; end;
   { In the workspace its spawner works in, whichever thread this is (the
     Background view's follow-up comes from a request thread). }
   Prev := ThreadWorkspace;
   SetThreadWorkspace(FStoreWorkspace);
   try
     try
-      SaveSubagentRun(ConvHeadOf(Self), RunRecordOf(Self));
+      (* A first run makes the record. A later one adds to it, and if it
+         has gone since (its chat deleted, or past its retention) the
+         conversation is no longer a saved one: this run and those after
+         it are held in memory only. *)
+      if not SaveSubagentRun(ConvHeadOf(Self), RunRecordOf(Self),
+                             (FRun <= 1) and not FRestored) then
+      begin
+        FPersist := False;
+        FSaveLost := True;
+        LogInfo('subagent %s: its saved record is gone; this run is not saved', [FHandle]);
+      end;
     except
       on E: Exception do
         LogWarn('subagent %s: not recorded (%s)', [FHandle, E.Message]);
@@ -1034,7 +1058,7 @@ var
   Msgs, NewMsgs: TMessageArray;
   SysPrompt: string;
 begin
-  if not FPersist then Exit;
+  if (not FPersist) or FOrphan then Exit;
   FStateLock.Enter;
   try
     Head := ConvHeadOf(Self);
@@ -1049,10 +1073,14 @@ begin
   SetThreadWorkspace(FStoreWorkspace);
   try
     try
-      { The transcript first: a record that says "done" must have one. }
-      if Length(Msgs) > 0 then
-        SaveSubagentTranscript(Head.Root, Head.Topic, Head.Model, SysPrompt, Msgs, NewMsgs);
-      SaveSubagentRun(Head, Run);
+      { Into a record that is still there, or nowhere: a conversation
+        deleted while this run worked is not written back. }
+      if not SaveSubagentRunEnd(Head, Run, SysPrompt, Msgs, NewMsgs) then
+      begin
+        FPersist := False;
+        FSaveLost := True;
+        LogInfo('subagent %s: its saved record is gone; nothing was saved', [FHandle]);
+      end;
     except
       on E: Exception do
         LogWarn('subagent %s: not saved (%s)', [FHandle, E.Message]);
@@ -1846,10 +1874,63 @@ begin
   end;
 end;
 
-function TBackgroundSpawnCoordinator.FindOrRestore(const Handle, Owner: string): TBgJob;
+function TBackgroundSpawnCoordinator.FindOwned(const Handle, Owner: string): TBgJob;
+(* The one place a tool's handle becomes a job. A job belongs to the chat
+   whose turn started it (FDrainKey: that turn's session id, or this
+   coordinator's key for a turn with none), and only that chat's turns
+   find it -- to any other the handle does not exist, whether the job is
+   running, finished, or was brought back from disk by its owner. The
+   Background view is the operator's and uses FindJob. *)
 begin
   Result := FindJob(Handle);
-  if Result = nil then Result := RestoreJob(Handle, Owner);
+  if (Result <> nil) and (Result.FOrphan or (Result.FDrainKey <> Owner)) then
+    Result := nil;
+end;
+
+function TBackgroundSpawnCoordinator.FindOrRestore(const Handle, Owner: string): TBgJob;
+begin
+  Result := FindOwned(Handle, Owner);
+  { Held here but not Owner's: unknown, and nothing on disk is looked at
+    (a handle names one conversation). }
+  if (Result = nil) and (FindJob(Handle) = nil) then
+    Result := RestoreJob(Handle, Owner);
+end;
+
+procedure TBackgroundSpawnCoordinator.OwnerDeleted(const Owner: string);
+(* Chat Owner was deleted. Its subagents go with it: one still running is
+   told to stop (it ends at its next step and saves nothing), and all of
+   them are let go of -- unreachable by handle, never saved, their results
+   delivered to nobody. Shell jobs of the chat are left to finish; they
+   have no conversation to keep. *)
+var
+  i: Integer;
+  J: TBgJob;
+begin
+  if Owner = '' then Exit;
+  FLock.Enter;
+  try
+    for i := 0 to FJobs.Count - 1 do
+    begin
+      J := TBgJob(FJobs[i]);
+      if (J.FKind <> bjkSubagent) or (J.FDrainKey <> Owner) or J.FOrphan then Continue;
+      J.FStateLock.Enter;
+      try
+        J.FOrphan := True;
+        J.FPersist := False;
+        J.FCollected := True;
+        J.FNotes := nil;
+        if J.FState = bjRunning then
+        begin
+          J.FState := bjCancelled;
+          LogInfo('subagent %s: its chat %s was deleted; told to stop', [J.FHandle, Owner]);
+        end;
+      finally
+        J.FStateLock.Leave;
+      end;
+    end;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 function TBackgroundSpawnCoordinator.RestoreJob(const Handle, Owner: string): TBgJob;
@@ -2888,12 +2969,24 @@ function TBackgroundSpawnCoordinator.HandleCancel(
   const ArgsJSON: string; out ErrMsg: string): string;
 var
   Handle: string;
+  Outcome: TBgCancelOutcome;
 begin
   Result := '';
   ErrMsg := '';
   Handle := ParseArgStr(ArgsJSON, 'handle');
   if Handle = '' then begin ErrMsg := 'spawn_cancel: handle required'; Exit; end;
-  if CancelJob(Handle, Result) = bcoNotFound then
+  { Only the caller's own job; one that exists only on disk has nothing
+    running to cancel. CancelJob takes the same (re-entrant) lock. }
+  FLock.Enter;
+  try
+    if FindOwned(Handle, CallerChat) = nil then
+      Outcome := bcoNotFound
+    else
+      Outcome := CancelJob(Handle, Result);
+  finally
+    FLock.Leave;
+  end;
+  if Outcome = bcoNotFound then
   begin
     Result := '';
     ErrMsg := 'spawn_cancel: no job with handle ' + Handle;
@@ -3379,7 +3472,7 @@ begin
     Job.FModel     := Old.FModel;
     Job.FLoopDir   := Old.FLoopDir;
     Job.FRoot      := Old.FRoot;
-    Job.FPersist   := Old.FPersist;
+    Job.FPersist   := Old.FPersist and not Old.FOrphan;
     { A run back from disk wrote under a checkpoint session that is gone:
       this one writes under its sender's. }
     if Old.FRestored then Job.FCheckpointHandle := CurrentCheckpointHandle;
@@ -3432,6 +3525,15 @@ begin
     FJobs.Add(Job);
     Registered := True;
     Job.PersistStart;   { before it can finish; see StartSubagent }
+    if Old.FSaveLost or (Old.FPersist and not Job.FPersist) then
+    begin
+      Old.FPersist := False;
+      Job.FSaveLost := True;
+      How.Note := Trim(How.Note + ' The saved record of this subagent is gone ' +
+                  '(past its retention, or removed), so from here on it is ' +
+                  'not saved: it is kept in memory only, and a restart ' +
+                  'forgets it.');
+    end;
     { Old is pinned, so this cannot free the run being continued: the
       handle the caller just used stays good. }
     PruneHistory;
@@ -3571,7 +3673,7 @@ const
   DefaultLimit = 10;
   MaxLimit     = 50;
 var
-  Query, State, Owner, Rows: string;
+  Query, State, Owner, Caller, Rows: string;
   Limit, Total, i, N: Integer;
   Convs: TSubagentConvArray;
   J: TBgJob;
@@ -3597,8 +3699,10 @@ begin
     Convs := ListSubagentConvs
   else
   begin
-    (* No chat to own a saved one (an embedder's bare loop): what this
-       process holds, shaped the same way, newest first. *)
+    (* No chat to own a saved one (a turn with no session, an embedder's
+       bare loop): what this process holds for that same caller, shaped
+       the same way, newest first. *)
+    Caller := Owner;
     Owner := 'here';
     FLock.Enter;
     try
@@ -3607,6 +3711,7 @@ begin
       begin
         J := TBgJob(FJobs[i]);
         if J.FKind <> bjkSubagent then Continue;
+        if J.FOrphan or (J.FDrainKey <> Caller) then Continue;
         N := Length(Convs);
         SetLength(Convs, N + 1);
         J.FStateLock.Enter;
@@ -3718,6 +3823,28 @@ begin
       CollectCoordinators(L);
       for i := 0 to L.Count - 1 do
         if TBackgroundSpawnCoordinator(L[i]).GetInfo(Handle, Info) then Exit(True);
+    finally
+      GMapLock.Leave;
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+{ GSubagentOwnerDeletedHook: every coordinator of this process. }
+procedure SubagentOwnerDeleted(const Owner: string);
+var
+  L: TList;
+  i: Integer;
+begin
+  if GMapLock = nil then Exit;
+  L := TList.Create;
+  try
+    GMapLock.Enter;
+    try
+      CollectCoordinators(L);
+      for i := 0 to L.Count - 1 do
+        TBackgroundSpawnCoordinator(L[i]).OwnerDeleted(Owner);
     finally
       GMapLock.Leave;
     end;
@@ -4234,8 +4361,10 @@ initialization
   GDoneHookLock := TCriticalSection.Create;
   GBackgroundDrainHook := DrainByKey;
   GSpawnRunner := ForegroundSpawnRunner;
+  GSubagentOwnerDeletedHook := SubagentOwnerDeleted;
 
 finalization
+  GSubagentOwnerDeletedHook := nil;
   GSpawnRunner := nil;
   GBackgroundDrainHook := nil;
   SetBackgroundDoneHook(nil);

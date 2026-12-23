@@ -120,7 +120,25 @@ function ListSubagentConvs: TSubagentConvArray;
    only its Model, WorkDir and LoopDir are taken (a follow-up may have had
    its worktree made again). Sweeps when it creates. False when it could
    not be written. *)
-function SaveSubagentRun(const Head: TSubagentConv; const Run: TSubagentRun): Boolean;
+type
+  TSubagentOwnerProc = procedure(const Owner: string);
+
+var
+  (* Called with a chat's id when that chat is deleted, before its saved
+     subagent conversations are. For whoever holds them in memory. *)
+  GSubagentOwnerDeletedHook: TSubagentOwnerProc = nil;
+
+function SaveSubagentRun(const Head: TSubagentConv; const Run: TSubagentRun;
+  MayCreate: Boolean = True): Boolean;
+
+(* The end of a run: its transcript and its record, in one step, and only
+   into a conversation that is still there. A record that has gone since
+   the run started -- its chat was deleted, or the retention sweep took it
+   -- is not written again, and neither is a transcript: False, nothing
+   written. Under the lock the delete takes, so a delete either sees the
+   whole save or prevents it. *)
+function SaveSubagentRunEnd(const Head: TSubagentConv; const Run: TSubagentRun;
+  const SystemPrompt: string; const Msgs, NewMsgs: TMessageArray): Boolean;
 
 (* Save the conversation's transcript as its session file, and append
    NewMsgs -- what this run added -- to its transcript log. SystemPrompt is
@@ -421,7 +439,8 @@ begin
   else Result := S;
 end;
 
-function SaveSubagentRun(const Head: TSubagentConv; const Run: TSubagentRun): Boolean;
+function SaveSubagentRun(const Head: TSubagentConv; const Run: TSubagentRun;
+  MayCreate: Boolean = True): Boolean;
 var
   C: TSubagentConv;
   R: TSubagentRun;
@@ -442,6 +461,10 @@ begin
     try
       if not LoadSubagentConv(Head.Root, C) then
       begin
+        { Only a conversation's first run makes its record. A later run,
+          or the end of any run, finding none: it was deleted meanwhile,
+          and stays deleted. }
+        if not MayCreate then Exit;
         C := Head;
         SetLength(C.Runs, 0);
         C.CreatedAt := NowUnix;
@@ -515,6 +538,26 @@ begin
       on E: Exception do
         LogWarn('subagent %s: its transcript could not be saved (%s)', [Root, E.Message]);
     end;
+  finally
+    GLock.Leave;
+  end;
+end;
+
+function SaveSubagentRunEnd(const Head: TSubagentConv; const Run: TSubagentRun;
+  const SystemPrompt: string; const Msgs, NewMsgs: TMessageArray): Boolean;
+var
+  P: string;
+begin
+  Result := False;
+  P := SubagentMetaPath(Head.Root);
+  if P = '' then Exit;
+  GLock.Enter;
+  try
+    if not FileExists(P) then Exit;
+    { The transcript first: a record that says "done" must have one. }
+    if Length(Msgs) > 0 then
+      SaveSubagentTranscript(Head.Root, Head.Topic, Head.Model, SystemPrompt, Msgs, NewMsgs);
+    Result := SaveSubagentRun(Head, Run, False);
   finally
     GLock.Leave;
   end;
@@ -682,6 +725,14 @@ end;
 procedure OnSessionDeleted(const Id: string);
 begin
   if IsSubagentSessionId(Id) then Exit;
+  { First whoever holds its subagents in memory (the coordinator: it stops
+    the running ones and lets go of the rest), then the files. A run that
+    ends in between finds no record and writes nothing (SaveSubagentRunEnd). }
+  if Assigned(GSubagentOwnerDeletedHook) then
+    try
+      GSubagentOwnerDeletedHook(Id);
+    except
+    end;
   DeleteSubagentConvsOf(Id);
 end;
 

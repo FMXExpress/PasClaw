@@ -14,7 +14,9 @@ takes a session id, with the gateway token:
   - /v1/sessions and /v1/sessions/search do not show it;
   - and afterwards the subagent's files are byte for byte what they were,
     the model was never called for the refused turns, and the chat can
-    still read and continue its subagent.
+    still read and continue its subagent;
+  - DELETE of the chat removes its subagents' files, cancels one that is
+    still running, and that one's end writes nothing back.
 
 The same routes are checked against the ordinary chat first, so a refusal
 is not just a route that never worked.
@@ -42,6 +44,7 @@ CHAT = "chat-http-e2e"
 SUB_MARK = "focused sub-agent"
 LOG = None
 CALLS = []
+HOLD = threading.Event()
 LOCK = threading.Lock()
 
 
@@ -88,6 +91,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         fin = "stop"
         if SUB_MARK in system:
             users = [m for m in msgs if m.get("role") == "user"]
+            if users and text_of(users[0]).startswith("HOLD"):
+                HOLD.wait(60)
             msg = {"role": "assistant", "content": "the word is HERON" if len(users) <= 1 else "CONTINUED"}
         elif last.get("role") == "tool":
             msg = {"role": "assistant", "content": "TOOL-SAID: " + text_of(last)}
@@ -96,6 +101,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             args = None
             if verb == "RUN":
                 name, args = "spawn", {"agent": "general-purpose", "prompt": rest}
+            elif verb == "BG":
+                name, args = "spawn_background", {"agent": "general-purpose", "prompt": rest}
             elif verb == "SEND":
                 h, _, m = rest.partition(" ")
                 name, args = "spawn_send", {"handle": h, "message": m, "background": False}
@@ -239,8 +246,41 @@ def main():
         st, out = req("POST", "/v1/chat", {"message": "SEND %s again" % handle}, session=CHAT)
         check(st == 200 and "CONTINUED" in out, "its own chat still continues it: %d %s" % (st, out[:300]))
         print("  ok: the owning chat still reaches it through its tools")
+
+        # Deleting a chat takes its subagents, a running one included.
+        st, out = req("POST", "/v1/chat", {"message": "BG HOLD the line"}, session=CHAT)
+        check(st == 200, "a background subagent starts: %d %s" % (st, out[:200]))
+        running = re.search(r"bg-[0-9a-f]+", out).group(0)
+        for _ in range(100):
+            if os.path.exists(os.path.join(sdir, "_subagent_%s.sub" % running)):
+                break
+            time.sleep(0.05)
+        else:
+            fail("the running subagent was never recorded")
+        st, out = req("DELETE", "/v1/sessions/" + CHAT)
+        check(st == 200, "DELETE the chat: %d %s" % (st, out[:200]))
+        check(digest(sdir) == {}, "its subagents' files went with it: %r" % digest(sdir))
+        st, out = req("GET", "/v1/background/" + running)
+        j = json.loads(out)
+        check(st == 200 and j["state"] == "cancelled", "the running one was told to stop: %d %s" % (st, out[:300]))
+        HOLD.set()
+        for _ in range(200):
+            st, out = req("GET", "/v1/background/" + running)
+            j = json.loads(out)
+            if j.get("finished_at"):
+                break
+            time.sleep(0.05)
+        else:
+            fail("the cancelled subagent never ended: %s" % out[:300])
+        time.sleep(0.3)
+        check(digest(sdir) == {}, "and its end wrote nothing back: %r" % digest(sdir))
+        st, out = req("POST", "/v1/chat", {"message": "SEND %s hello" % handle}, session=CHAT)
+        check(st == 200 and "no subagent with handle" in out and "HERON" not in out,
+              "a new chat under the old id does not inherit them: %d %s" % (st, out[:300]))
+        print("  ok: DELETE of a chat stops its running subagent and nothing is written back")
         print("subagent_http_e2e: OK")
     finally:
+        HOLD.set()
         if proc and proc.poll() is None:
             proc.terminate()
             try:

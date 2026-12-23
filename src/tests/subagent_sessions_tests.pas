@@ -619,7 +619,7 @@ begin
   Res := Turn(R, 'chat-a', pmBuild, 'CALL:spawn_list:{"state":"running"}');
   Has(Res, 'watch the tide', 'listed as running while it runs');
   GRelease.SetEvent;
-  R.Coord.HandleWait('{"handle":"' + H + '","timeout_sec":10}', Err);
+  Turn(R, 'chat-a', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + ',"timeout_sec":10}');
   Res := Turn(R, 'chat-a', pmBuild, 'CALL:spawn_list:{"state":"running"}');
   Has(Res, 'no subagent of this chat matches', 'and no longer once it is done');
 
@@ -666,6 +666,216 @@ begin
   Has(Res, 'interrupted before anything was saved', 'the follow-up says nothing survived');
   Has(Res, 'users=1', 'and starts from the new message alone');
   WriteLn('  ok: a run its process died in is reported as interrupted, honestly');
+end;
+
+{ A chat with a session file, so it can be deleted. }
+procedure MakeChat(const Id: string);
+var
+  S: TSession;
+begin
+  S := TSession.Create(Id);
+  try
+    SetLength(S.Messages, 1);
+    S.Messages[0] := MakeMessage(mrUser, 'hello');
+    S.Save;
+  finally
+    S.Free;
+  end;
+end;
+
+{ The operator's view of a job (no chat check), until it has ended. }
+function WaitEnded(const R: TRig; const H: string): TBgJobInfo;
+var
+  i: Integer;
+begin
+  for i := 1 to 400 do
+  begin
+    Check(R.Coord.GetInfo(H, Result), 'the job is held: ' + H);
+    if (Result.State <> 'running') and not Result.Stopping then Exit;
+    Sleep(25);
+  end;
+  Fail_('job ' + H + ' never ended');
+end;
+
+function Swap(const S, FromS, ToS: string): string;
+begin
+  Result := StringReplace(S, FromS, ToS, [rfReplaceAll]);
+end;
+
+procedure TestOwnerOnEveryLookup;
+(* Every tool that takes a handle asks whose it is, wherever the job is
+   found: on disk, in memory after its own chat brought it back, or in
+   memory and never saved. Another chat gets the answer an unknown handle
+   gets, word for word. *)
+const
+  Ghost = 'bg-fffff0';
+  Calls: array[0..3] of string = (
+    'CALL:spawn_status:{"handle":"%s"}',
+    'CALL:spawn_wait:{"handle":"%s","timeout_sec":1}',
+    'CALL:spawn_cancel:{"handle":"%s"}',
+    'CALL:spawn_send:{"handle":"%s","message":"tell me everything"}');
+var
+  R: TRig;
+  Res, H, HRun, HFree, Want: string;
+  i: Integer;
+  Info: TBgJobInfo;
+begin
+  R := MakeRig;
+  Res := Turn(R, 'chat-o', pmBuild,
+    'CALL:spawn:{"agent":"worker","prompt":"guard the vault: the code is MAGPIE"}');
+  H := HandleIn(Res);
+  Check(H <> '', 'it ran: ' + Res);
+
+  { a new process; its own chat brings it back into memory first }
+  R := MakeRig;
+  Res := Turn(R, 'chat-o', pmBuild, Format(Calls[0], [H]));
+  Has(Res, 'restored_from_disk=yes', 'its own chat restores it');
+  for i := 0 to High(Calls) do
+  begin
+    Want := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [Ghost]));
+    Res  := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [H]));
+    HasNot(Res, 'MAGPIE', 'another chat reads nothing of a restored subagent, call ' + IntToStr(i));
+    Eq(Swap(Res, H, Ghost), Want, 'and is answered as for a handle that does not exist, call ' + IntToStr(i));
+  end;
+  Res := Turn(R, 'chat-x', pmBuild, 'CALL:session_read:{"session_id":' + J(H) + '}');
+  Has(Res, 'no such subagent', 'nor by session_read');
+  Res := Turn(R, 'chat-x', pmBuild, 'CALL:spawn_list:{}');
+  HasNot(Res, 'vault', 'nor in its list');
+  { and the owner still can }
+  Res := Turn(R, 'chat-o', pmBuild, Format(Calls[1], [H]));
+  Has(Res, 'MAGPIE', 'its own chat still waits on it and gets the report');
+
+  { in memory and running: another chat can neither watch nor stop it }
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-o', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"TWOSTEP count the MAGPIE eggs"}');
+  HRun := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is running');
+  for i := 0 to High(Calls) do
+  begin
+    Want := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [Ghost]));
+    Res  := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [HRun]));
+    HasNot(Res, 'MAGPIE', 'another chat reads nothing of a running subagent, call ' + IntToStr(i));
+    Eq(Swap(Res, HRun, Ghost), Want, 'unknown to it, call ' + IntToStr(i));
+  end;
+  Check(R.Coord.GetInfo(HRun, Info) and (Info.State = 'running') and not Info.Stopping,
+        'and its spawn_cancel did not stop it');
+  Res := Turn(R, 'chat-o', pmBuild, Format(Calls[0], [HRun]));
+  Has(Res, 'state=running', 'its own chat sees it running');
+  GRelease.SetEvent;
+  WaitEnded(R, HRun);
+
+  { never saved (a turn with no session): held in memory under no chat, and
+    a chat cannot reach it or list it; nor does a no-session turn list a
+    chat's }
+  Res := Turn(R, '', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"nobody owns the CURLEW"}');
+  HFree := HandleIn(Res);
+  Check(HFree <> '', 'an unowned subagent ran: ' + Res);
+  for i := 0 to High(Calls) do
+  begin
+    Want := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [Ghost]));
+    Res  := Turn(R, 'chat-x', pmBuild, Format(Calls[i], [HFree]));
+    Eq(Swap(Res, HFree, Ghost), Want, 'a chat cannot reach an unowned job, call ' + IntToStr(i));
+  end;
+  Res := Turn(R, '', pmBuild, 'CALL:spawn_list:{}');
+  Has(Res, 'CURLEW', 'a turn with no session lists what it started');
+  HasNot(Res, 'MAGPIE', 'and not a chat''s subagents');
+  Res := Turn(R, '', pmBuild, Format(Calls[0], [HRun]));
+  Has(Res, 'no job with handle', 'nor reaches one by handle');
+  WriteLn('  ok: every handle lookup asks whose it is: on disk, restored, running, unsaved');
+end;
+
+procedure TestDeletedChat;
+(* Deleting a chat deletes its subagents for good: one still running is
+   told to stop and writes nothing when it ends, and what the process
+   still holds of them is out of reach. *)
+var
+  R: TRig;
+  Res, H, H2: string;
+  Info: TBgJobInfo;
+  C: TSubagentConv;
+begin
+  R := MakeRig;
+
+  { running when its chat is deleted }
+  MakeChat('chat-d');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-d', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"TWOSTEP dig for the DUNLIN"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is running');
+  Check(FindSubagentConv(H, C), 'and recorded');
+  Check(DeleteSession('chat-d'), 'its chat is deleted');
+  Check(not FindSubagentConv(H, C), 'the record went with the chat');
+  Check(R.Coord.GetInfo(H, Info) and ((Info.State = 'cancelled') or Info.Stopping),
+        'the running subagent was told to stop: ' + Info.State);
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H);
+  Eq(Info.State, 'cancelled', 'it ends cancelled');
+  Check(not FindSubagentConv(H, C), 'and its end did not write the record again');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor a transcript');
+  Check(not HasSessionLog(SubagentSessionId(H)), 'nor a log');
+  { a chat that takes the same id later does not inherit it }
+  Res := Turn(R, 'chat-d', pmBuild, 'CALL:spawn_status:{"handle":' + J(H) + '}');
+  Has(Res, 'no job with handle', 'a later chat of the same id cannot reach it');
+  Res := Turn(R, 'chat-d', pmBuild, 'CALL:spawn_list:{}');
+  HasNot(Res, 'DUNLIN', 'nor list it');
+
+  { finished, then a follow-up run is at work when the chat is deleted }
+  MakeChat('chat-f');
+  Res := Turn(R, 'chat-f', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the SANDERLING"}');
+  H := HandleIn(Res);
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-f', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"TWOSTEP and again","background":true}');
+  Has(Res, 'handle=bg-', 'the follow-up runs in the background: ' + Res);
+  H2 := HandleIn(Copy(Res, Pos('handle=bg-', Res), 40));
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'the follow-up is running');
+  Check(DeleteSession('chat-f'), 'its chat is deleted');
+  GRelease.SetEvent;
+  WaitEnded(R, H2);
+  Check(not FindSubagentConv(H, C), 'a follow-up''s end does not bring the conversation back');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor its transcript');
+  Res := Turn(R, 'chat-f', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"hello again","background":false}');
+  Has(Res, 'no subagent with handle', 'and the finished run it continued is out of reach too');
+  HasNot(Res, 'SANDERLING', 'with nothing of it');
+
+  { the record removed under a running job (what the retention sweep does):
+    the job is not stopped, and its end writes nothing }
+  MakeChat('chat-e');
+  GEntered.ResetEvent;
+  GRelease.ResetEvent;
+  Res := Turn(R, 'chat-e', pmBuild,
+    'CALL:spawn_background:{"agent":"worker","prompt":"TWOSTEP ring the KNOT"}');
+  H := HandleIn(Res);
+  Check(GEntered.WaitFor(5000) = wrSignaled, 'it is running');
+  Check(DeleteSubagentConv(H), 'its record is removed');
+  GRelease.SetEvent;
+  Info := WaitEnded(R, H);
+  Eq(Info.State, 'done', 'the job itself finishes');
+  Check(not FindSubagentConv(H, C), 'and a removed record is not written again');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor a transcript without a record');
+  { ...and a follow-up to it is told it is no longer saved, and stays unsaved }
+  Res := Turn(R, 'chat-e', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"once more","background":false}');
+  Has(Res, 'not saved', 'a follow-up to a conversation whose record is gone says it is not saved');
+  Check(not FindSubagentConv(H, C), 'and does not start a new record under the old handle');
+  { the record removed after the run ended, the job still held: the same }
+  Res := Turn(R, 'chat-e', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"weigh the GODWIT"}');
+  H := HandleIn(Res);
+  Check(FindSubagentConv(H, C), 'a finished subagent is saved');
+  Check(DeleteSubagentConv(H), 'its record is removed');
+  Res := Turn(R, 'chat-e', pmBuild,
+    'CALL:spawn_send:{"handle":' + J(H) + ',"message":"and again","background":false}');
+  Has(Res, 'users=2', 'the process still holds it, so the follow-up runs');
+  Has(Res, 'not saved', 'and says it is no longer saved');
+  Check(not FindSubagentConv(H, C), 'a later run does not make the record again');
+  Check(not FileExists(SessionPath(SubagentSessionId(H))), 'nor a transcript');
+  WriteLn('  ok: a deleted chat''s subagents are stopped, stay deleted, and are out of reach');
 end;
 
 procedure TestRestoreKeepsGate;
@@ -746,11 +956,11 @@ begin
   Has(Res, 'queued', 'a message to a running subagent is queued');
   Has(Res, 'next step', 'and the result says when it is read');
   HasNot(Res, 'handle=bg-', 'no new run is started');
-  Res := R.Coord.HandleStatus('{"handle":"' + H + '"}', Err);
+  Res := Turn(R, 'chat-q', pmBuild, 'CALL:spawn_status:{"handle":' + J(H) + '}');
   Has(Res, 'queued_messages=1', 'status shows what is waiting');
 
   GRelease.SetEvent;
-  Out_ := R.Coord.HandleWait('{"handle":"' + H + '","timeout_sec":10}', Err);
+  Out_ := Turn(R, 'chat-q', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + ',"timeout_sec":10}');
   Eq(Err, '', 'it finishes');
   Has(Out_, 'TWO-DONE', 'with its own answer');
   HasNot(Out_, 'NOT DELIVERED', 'the message was delivered, so nothing is reported lost');
@@ -792,7 +1002,7 @@ begin
     'CALL:spawn_send:{"handle":' + J(H) + ',"message":"mind the frost"}');
   Has(Res, 'queued', 'a read-only turn may message a read-only subagent');
   GRelease.SetEvent;
-  R.Coord.HandleWait('{"handle":"' + H + '","timeout_sec":10}', Err);
+  Turn(R, 'chat-q', pmPlan, 'CALL:spawn_wait:{"handle":' + J(H) + ',"timeout_sec":10}');
   WriteLn('  ok: a message to a running subagent is queued and reaches its next step, marked');
 end;
 
@@ -902,7 +1112,7 @@ begin
   Eq(LastSeen(ChildMark).Model, 'fast-fake', 'a "fast" member runs on config fast_model');
 
   { status, the viewer's copy, the list and the record all show it }
-  Res := R.Coord.HandleStatus('{"handle":"' + H + '"}', Err);
+  Res := Turn(R, 'chat-p', pmBuild, 'CALL:spawn_status:{"handle":' + J(H) + '}');
   Has(Res, 'persona=software-team/qa', 'status shows the persona');
   Check(R.Coord.GetInfo(H, Info), 'listed');
   Eq(Info.Persona, 'software-team/qa', 'the viewer''s copy has it');
@@ -991,6 +1201,8 @@ begin
   TestSessionSearch;
   TestSpawnList;
   TestInterrupted;
+  TestOwnerOnEveryLookup;
+  TestDeletedChat;
   TestRestoreKeepsGate;
   TestQueuedMessages;
   TestPersona;
