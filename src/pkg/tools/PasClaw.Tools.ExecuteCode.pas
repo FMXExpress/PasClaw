@@ -61,6 +61,7 @@ uses
   SysUtils, Classes,
   PasClaw.Tools.Types,
   PasClaw.Tools.Registry,
+  PasClaw.Tools.ToolClient,   { TToolCallRoute, and the clients' sources }
   PasClaw.Tools.Shell;     { TShellRunOutcome: a run hook answers as shell_exec's does }
 
 type
@@ -135,6 +136,21 @@ var
      points it at build/pasclaw. *)
   ExecuteCodeToolBin: string = '';
 
+  (* How a script's `tool` reaches the tool RPC, when it should not be
+     worked out: 'binary' ($PASCLAW_BIN __tool) or 'client' (the script's
+     own client, PasClaw.Tools.ToolClient). '' is worked out
+     (ExecuteCodeToolCallRoute). The PASCLAW_TOOL_ROUTE environment
+     variable sets the same thing for a process: a test runs the clients
+     on a host with no container, and an operator can force the client in
+     an image the executable does not run in. *)
+  ExecuteCodeToolRoute: string = '';
+
+(* The route for a script about to run in the active shell backend:
+   this executable with the local backend; in a container, this executable
+   only when it is Linux's and it started there (probed once per backend
+   and image, in the session's container), else the client. *)
+function ExecuteCodeToolCallRoute: TToolCallRoute;
+
 (* Build the argv the chosen shell should be invoked with for a
    given script file. Returns the executable in the first element
    and any required flags in the rest -- e.g. PowerShell needs
@@ -157,13 +173,15 @@ var
                       in front of the first line (`tool` is a unit)
     Python            not in the script at all: PythonRunnerSource runs it
   A `#!` line stays alone on line 1. *)
-function ScriptPrologue(const Lang: string): string;
+function ScriptPrologue(const Lang: string;
+                        Route: TToolCallRoute = tcrHostBinary): string;
 (* The file a Python script is run through (python <runner> <script>): it
    defines `tool`, then compiles and runs the script as __main__ under its
    own file name, so a traceback shows the script's lines and nothing of
    the runner. PythonRunnerPath: where it is, beside ScriptPath. *)
-function PythonRunnerSource: string;
-function PythonRunnerPath(const ScriptPath: string): string;
+function PythonRunnerSource(Route: TToolCallRoute = tcrHostBinary): string;
+function PythonRunnerPath(const ScriptPath: string;
+                          Route: TToolCallRoute = tcrHostBinary): string;
 (* What a script ends with: '' but for PowerShell. A PowerShell script
    carries on past an error that does not stop it -- a cmdlet's error
    (Get-Content of a missing file), a .NET method's exception outside a
@@ -184,10 +202,12 @@ function PythonRunnerPath(const ScriptPath: string): string;
    program's redirected stderr into a stopping error -- so the script's
    own preference stays, and this only reports. Pure; exposed for tests. *)
 function ScriptEpilogue(const Lang: string): string;
-function PrepareScriptBody(const Lang, Code: string): string;
+function PrepareScriptBody(const Lang, Code: string;
+                           Route: TToolCallRoute = tcrHostBinary): string;
 
 function BuildExecuteCodeArgv(const Lang, ScriptPath: string;
-                              out Argv: TStringArray): Boolean;
+                              out Argv: TStringArray;
+                              Route: TToolCallRoute = tcrHostBinary): Boolean;
 
 (* Pick the PowerShell binary to spawn. Prefers `pwsh` (PowerShell
    7+, cross-platform via dotnet) when it's on PATH; falls back to
@@ -464,13 +484,19 @@ begin
   Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'instantfpc'));
 end;
 
-function PascalUnitDir: string;
+{ The client's unit is another file of the same name: its own directory,
+  so a process that runs scripts the other way does not read it. }
+function PascalUnitDir(Route: TToolCallRoute = tcrHostBinary): string;
 begin
-  Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'pascal'));
+  if Route = tcrRpcClient then
+    Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'pascal-rpc'))
+  else
+    Result := ExpandFileName(JoinPath(JoinPath(GetHome, 'tmp'), 'pascal'));
 end;
 
 function BuildExecuteCodeArgv(const Lang, ScriptPath: string;
-                              out Argv: TStringArray): Boolean;
+                              out Argv: TStringArray;
+                              Route: TToolCallRoute): Boolean;
 var
   Words: TStringArray;
   i: Integer;
@@ -526,7 +552,7 @@ begin
     Argv[Length(Words) + 1] := 'utf8';
     Argv[Length(Words) + 2] := '-u';
     { The runner, then the script it runs: see PythonRunnerSource. }
-    Argv[Length(Words) + 3] := PythonRunnerPath(ScriptPath);
+    Argv[Length(Words) + 3] := PythonRunnerPath(ScriptPath, Route);
     Argv[Length(Words) + 4] := ScriptPath;
     Exit(True);
   end;
@@ -552,8 +578,10 @@ begin
       `tool` is loaded into every script (-Fa) from where it is written. }
     SetLength(Argv, 5);
     Argv[0] := 'instantfpc';
-    Argv[1] := '--set-cache=' + PascalCacheDir;
-    Argv[2] := '-Fu' + PascalUnitDir;
+    { As the backend sees them: under the Docker backend on Windows these
+      were the host's C:\ paths, which a Linux container does not have. }
+    Argv[1] := '--set-cache=' + HostToContainerPathViaBackend(PascalCacheDir);
+    Argv[2] := '-Fu' + HostToContainerPathViaBackend(PascalUnitDir(Route));
     Argv[3] := '-Fapasclaw_tool';
     Argv[4] := ScriptPath;
     Exit(True);
@@ -599,7 +627,33 @@ begin
   Result := False;
 end;
 
-function ScriptPrologue(const Lang: string): string;
+{ Where the bash client is, on this host and as the script sees it. }
+function BashToolClientHostPath: string;
+begin
+  Result := JoinPath(ExpandFileName(JoinPath(GetHome, 'tmp')), BashToolClientFile);
+end;
+
+function ShSingleQuoted(const S: string): string;
+begin
+  Result := '''' + StringReplace(S, '''', '''\''''', [rfReplaceAll]) + '''';
+end;
+
+(* `tool` where this executable cannot run: the script's own client for
+   the tool RPC (PasClaw.Tools.ToolClient). The same shapes as below: one
+   line for bash, PowerShell, JavaScript and PHP; Python's is the runner's. *)
+function ClientPrologue(const Lang: string): string;
+begin
+  if Lang = 'python' then Result := PythonToolClientSource
+  else if Lang = 'node' then Result := NodeToolClientLine
+  else if Lang = 'php' then Result := PhpToolClientLine
+  else if Lang = 'pascal' then Result := ''
+  else if (Lang = 'powershell') or (Lang = 'pwsh') then Result := PowerShellToolClientLine
+  else
+    Result := 'tool() { bash ' +
+      ShSingleQuoted(HostToContainerPathViaBackend(BashToolClientHostPath)) + ' "$@"; }';
+end;
+
+function ScriptPrologue(const Lang: string; Route: TToolCallRoute): string;
 (* What every script starts with: a `tool` function over `pasclaw
    __tool`, so a model writes `tool github__list_issues '<json>' | jq ...`
    instead of spelling the binary and the subcommand. $PASCLAW_BIN is the
@@ -610,6 +664,7 @@ function ScriptPrologue(const Lang: string): string;
    an argument; `tool x '@args.json'` goes through as it is, for __tool
    to read the file. *)
 begin
+  if Route = tcrRpcClient then Exit(ClientPrologue(Lang));
   if Lang = 'python' then
     (* One line, like the others; it lives in the runner file, not the
        script (PythonRunnerSource). Pipes the JSON to --args-stdin (no quoting to get
@@ -1206,13 +1261,13 @@ begin
   Result := Result + Helper + #10;
 end;
 
-function PythonRunnerSource: string;
+function PythonRunnerSource(Route: TToolCallRoute): string;
 begin
   Result :=
     '# Written by PasClaw: execute_code runs a Python script through this file'#10 +
     '# (python pasclaw_run.py <script>). It defines tool(), then runs the script'#10 +
     '# as __main__ under its own name, so a traceback shows the script''s lines.'#10 +
-    ScriptPrologue('python') + #10 +
+    ScriptPrologue('python', Route) + #10 +
     'def _pasclaw_run():'#10 +
     '    import sys'#10 +
     '    path = sys.argv[1]'#10 +
@@ -1234,7 +1289,14 @@ begin
     '_pasclaw_run()'#10;
 end;
 
-function PythonRunnerPath(const ScriptPath: string): string;
+function PythonRunnerName(Route: TToolCallRoute): string;
+begin
+  { another file for the client's runner: see PascalUnitDir }
+  if Route = tcrRpcClient then Result := 'pasclaw_run_rpc.py'
+  else Result := 'pasclaw_run.py';
+end;
+
+function PythonRunnerPath(const ScriptPath: string; Route: TToolCallRoute): string;
 var
   i: Integer;
 begin
@@ -1242,7 +1304,7 @@ begin
     container's path for a script written at a Windows one. }
   i := Length(ScriptPath);
   while (i > 0) and not CharInSet(ScriptPath[i], ['/', '\']) do Dec(i);
-  Result := Copy(ScriptPath, 1, i) + 'pasclaw_run.py';
+  Result := Copy(ScriptPath, 1, i) + PythonRunnerName(Route);
 end;
 
 (* PHP: the code needs its opening tag: when it has none, `<?php` goes in
@@ -1250,7 +1312,7 @@ end;
    line 1). The helper goes after the last line -- PHP declares a file's
    top-level functions before it runs anything -- behind a new opening tag
    when the script ended in HTML mode. Nothing of the script moves. *)
-function PreparePhp(const Code: string): string;
+function PreparePhp(const Code: string; Route: TToolCallRoute): string;
 var
   First, P: Integer;
   Body, Rest, Masked, Helper: string;
@@ -1271,7 +1333,7 @@ begin
   { read as PHP reads it: a ?> in a string is not the end of PHP mode }
   Masked := MaskPhp(Body, EndsInHtml);
   if PhpDeclaresTool(Masked) then Exit(Body);
-  Helper := ScriptPrologue('php');
+  Helper := ScriptPrologue('php', Route);
   if EndsInHtml then Helper := '<?php ' + Helper;
   Result := AppendHelperLine(Body, Helper);
 end;
@@ -1332,15 +1394,15 @@ begin
   end;
 end;
 
-function PrepareScriptBody(const Lang, Code: string): string;
+function PrepareScriptBody(const Lang, Code: string; Route: TToolCallRoute): string;
 var
   Helper: string;
 begin
-  if Lang = 'php' then Exit(PreparePhp(Code));
+  if Lang = 'php' then Exit(PreparePhp(Code, Route));
   if Lang = 'pascal' then Exit(PreparePascal(Code));
   { Python's `tool` is in the runner the script is started through. }
   if Lang = 'python' then Exit(Code);
-  Helper := ScriptPrologue(Lang);
+  Helper := ScriptPrologue(Lang, Route);
   if Lang = 'node' then
   begin
     if JavaScriptDeclaresTool(Code) then Exit(Code);
@@ -1449,16 +1511,17 @@ begin
 end;
 
 { Write pasclaw_tool.pas where -Fu points, unless it is there already. }
-function EnsurePascalToolUnit(out ErrMsg: string): Boolean;
+function EnsurePascalToolUnit(Route: TToolCallRoute; out ErrMsg: string): Boolean;
 var
   P, Want: string;
 begin
   ErrMsg := '';
   Result := True;
-  Want := PascalToolUnitSource;
-  P := JoinPath(PascalUnitDir, 'pasclaw_tool.pas');
+  if Route = tcrRpcClient then Want := PascalToolClientUnitSource
+  else Want := PascalToolUnitSource;
+  P := JoinPath(PascalUnitDir(Route), 'pasclaw_tool.pas');
   try
-    ForceDirectories(PascalUnitDir);
+    ForceDirectories(PascalUnitDir(Route));
     ForceDirectories(PascalCacheDir);
     if FileExists(P) and (ReadFileText(P) = Want) then Exit;
     WriteFileText(P, Want);
@@ -1472,15 +1535,15 @@ begin
 end;
 
 { Write the Python runner beside the scripts, unless it is there already. }
-function EnsurePythonRunner(out ErrMsg: string): Boolean;
+function EnsurePythonRunner(Route: TToolCallRoute; out ErrMsg: string): Boolean;
 var
   Dir, P, Want: string;
 begin
   ErrMsg := '';
   Result := True;
-  Want := PythonRunnerSource;
+  Want := PythonRunnerSource(Route);
   Dir := ExpandFileName(JoinPath(GetHome, 'tmp'));
-  P := JoinPath(Dir, 'pasclaw_run.py');
+  P := JoinPath(Dir, PythonRunnerName(Route));
   try
     ForceDirectories(Dir);
     if FileExists(P) and (ReadFileText(P) = Want) then Exit;
@@ -1495,14 +1558,36 @@ begin
   end;
 end;
 
+{ Write the bash client beside the scripts, unless it is there already. }
+function EnsureBashToolClient(out ErrMsg: string): Boolean;
+var
+  P, Want: string;
+begin
+  ErrMsg := '';
+  Result := True;
+  Want := BashToolClientSource;
+  P := BashToolClientHostPath;
+  try
+    ForceDirectories(ExtractFilePath(P));
+    if FileExists(P) and (ReadFileText(P) = Want) then Exit;
+    WriteFileTextAtomic(P, Want);
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'execute_code: could not write the bash tool client: ' + E.Message;
+      Result := False;
+    end;
+  end;
+end;
+
 function OwnExecutablePath: string;
 begin
   if ExecuteCodeToolBin <> '' then Exit(ExpandFileName(ExecuteCodeToolBin));
   Result := ExpandFileName(ParamStr(0));
 end;
 
-function MakeTempScript(const Lang, Code: string; out Path: string;
-                       out ErrMsg: string): Boolean;
+function MakeTempScript(const Lang, Code: string; Route: TToolCallRoute;
+                       out Path: string; out ErrMsg: string): Boolean;
 { Materialise the model's script body to disk under
   $PASCLAW_HOME/tmp/exec-<unique>.<ext>, with the `tool` prologue in
   front. Caller is responsible for deleting it; we do that in the finally
@@ -1543,7 +1628,7 @@ begin
       2\r" -> "not a positive integer"). LF is correct for bash and
       accepted by PowerShell, so force it unconditionally. }
     Sl.LineBreak := #10;
-    Sl.Text := PrepareScriptBody(Lang, Code);
+    Sl.Text := PrepareScriptBody(Lang, Code, Route);
     try
       { Model-authored source can hold non-ASCII in strings and comments;
         interpreters read UTF-8. Sl.Text honours the LF LineBreak above. }
@@ -1720,6 +1805,78 @@ begin
     Out_ := '';
   end;
   Result := (Code = 0) and (Trim(Out_) = '1');
+end;
+
+var
+  { The backend (Name|Describe) whose container was asked whether this
+    executable starts there, and the answer. One process, one answer per
+    backend and image; an unanswered probe is asked again. }
+  GBinProbeKey: Cardinal = 0;      { a hash: two calls may ask at once }
+  GBinProbeRuns: Boolean = False;
+
+function BackendKeyHash(const S: string): Cardinal;
+var
+  i: Integer;
+begin
+  Result := 2166136261;
+  for i := 1 to Length(S) do
+    Result := Cardinal((Result xor Cardinal(Ord(S[i]) and $FF)) * 16777619);
+  if Result = 0 then Result := 1;
+end;
+
+(* Does this executable start in the active backend's container? It is run
+   there with ToolClientProbeEnv set, and answers with one line before it
+   does anything else (PasClaw.Tools.ToolClient). 126 or 127 (not there,
+   not Linux's, another architecture, a libc it cannot load) is a no.
+   Anything else -- the backend did not answer -- is no for this call only. *)
+function HostBinaryRunsInBackend: Boolean;
+var
+  B: IShellBackend;
+  Bin, Out_, Verdict: string;
+  Key: Cardinal;
+  Code: Integer;
+  Env: TStringList;
+begin
+  Result := False;
+  B := GetActiveShellBackend;
+  if (B = nil) or ShellBackendIsLocal then Exit(True);
+  Key := BackendKeyHash(B.Name + '|' + B.Describe);
+  if GBinProbeKey = Key then Exit(GBinProbeRuns);
+  Bin := HostToContainerPathViaBackend(OwnExecutablePath);
+  Env := TStringList.Create;
+  try
+    Env.Add(ToolClientProbeEnv + '=1');
+    try
+      Code := RunOneShotWithEnvViaBackend(GetCurrentSessionId,
+                '"' + StringReplace(Bin, '"', '\"', [rfReplaceAll]) + '"', '', Env, Out_);
+    except
+      Exit;
+    end;
+  finally
+    Env.Free;
+  end;
+  if (Code = 0) and (Pos(ToolClientProbeAnswer, Out_) > 0) then Result := True
+  else if (Code <> 126) and (Code <> 127) then Exit;
+  GBinProbeRuns := Result;
+  GBinProbeKey := Key;
+  if Result then Verdict := 'starts' else Verdict := 'does not start';
+  LogDebug('execute_code: this executable %s in the %s shell backend (exit %d)',
+           [Verdict, B.Name, Code]);
+end;
+
+function ExecuteCodeToolCallRoute: TToolCallRoute;
+var
+  Want: string;
+begin
+  Want := LowerCase(Trim(ExecuteCodeToolRoute));
+  if Want = '' then
+    Want := LowerCase(Trim(SysUtils.GetEnvironmentVariable('PASCLAW_TOOL_ROUTE')));
+  if Want = 'client' then Exit(tcrRpcClient);
+  if Want = 'binary' then Exit(tcrHostBinary);
+  if ShellBackendIsLocal then Exit(tcrHostBinary);
+  { Asked only where it can be yes: a Linux executable. }
+  Result := DecideToolCallRoute(ToolClientHostOS, False,
+              (ToolClientHostOS = 'linux') and HostBinaryRunsInBackend);
 end;
 
 function ShellScriptLanguage(const Code: string): string;
@@ -2052,6 +2209,7 @@ var
   Run: TExecuteCodeRun;
   Hook: TExecuteCodeRunHook;
   Outcome: TShellRunOutcome;
+  Route: TToolCallRoute;
 begin
   ErrMsg := '';
   Result := '';
@@ -2070,6 +2228,20 @@ begin
   Lang         := ParseStringArgOptional(ArgsJSON, 'lang', 'auto');
   Explicit     := NormalizeCodeLang(Lang);
   if Explicit = 'auto' then Explicit := '';
+  (* A container backend: look once at what its image has, before deciding
+     what this script runs as. Until then python3 was only assumed, and a
+     slim image answered a Python script with "python3: not found". What
+     the model is told (the description, the `lang` list) follows from the
+     next request on. A language asked for by name that was not there is
+     looked for again: it may have been installed in the container since.
+     The look is of THIS session's container and decides for this session
+     only (the thread's scope, set by ExecuteCodeScoped); what the model is
+     told is the image's, which only a first look at a new container sets. *)
+  if not ShellBackendIsLocal then
+    if (not BackendSessionProbed(BackendProbeScope)) or
+       ((Explicit <> '') and (Explicit <> 'bash') and not CodeLangAvailable(Explicit)) then
+      if ProbeBackendInterpreters(BackendProbeScope) then
+        RefreshExecuteCodeTool(Registry);
   ResolvedLang := ResolveExecuteCodeLang(Lang);
   FallbackNote := '';
   if Explicit = '' then
@@ -2081,6 +2253,13 @@ begin
   { An explicit lang whose interpreter is not here: say so, rather than a
     spawn's "command not found". (bash and powershell keep their own
     failure, as before: a Windows host may have bash only in a backend.) }
+  if (Explicit <> '') and (Explicit <> 'bash') and not ShellBackendIsLocal and
+     BackendInterpretersKnown and not CodeLangAvailable(Explicit) then
+  begin
+    { one line, before anything is started there }
+    ErrMsg := BackendLangMissingMessage(Explicit);
+    Exit;
+  end;
   if (Explicit <> '') and not IsShellCodeLang(Explicit) and not CodeLangAvailable(Explicit) then
   begin
     ErrMsg := 'execute_code: no ' + Explicit + ' interpreter here';
@@ -2157,6 +2336,10 @@ begin
       ErrMsg := ErrMsg + Foreign + ' cannot run here: ' + ScriptInterpretersNote;
     Exit;
   end;
+  { How this script's `tool` reaches the tool RPC: this executable, or,
+    where it cannot run (a Linux container under a Windows or macOS host),
+    the script's own client. }
+  Route := ExecuteCodeToolCallRoute;
   if ResolvedLang = 'powershell' then
   begin
     if not PreparePowerShellForExecution(Code, ErrMsg) then Exit;
@@ -2178,15 +2361,19 @@ begin
       Exit;
     end;
     { Pascal scripts reach `tool` through a unit beside them. }
-    if (ResolvedLang = 'pascal') and not EnsurePascalToolUnit(ErrMsg) then Exit;
+    if (ResolvedLang = 'pascal') and not EnsurePascalToolUnit(Route, ErrMsg) then Exit;
     { Python ones through the runner they are started with. }
-    if (ResolvedLang = 'python') and not EnsurePythonRunner(ErrMsg) then Exit;
+    if (ResolvedLang = 'python') and not EnsurePythonRunner(Route, ErrMsg) then Exit;
   end
   else if not ShellAllowed(Code, Reason) then
   begin
     ErrMsg := Reason;
     Exit;
   end;
+
+  { bash's client is a file beside the script. }
+  if (Route = tcrRpcClient) and (ResolvedLang = 'bash') and
+     not EnsureBashToolClient(ErrMsg) then Exit;
 
   { Per-call RPC server: bound to THIS registry only, info file
     on a path no other concurrent execute_code call can pick. If
@@ -2218,8 +2405,11 @@ begin
                    HostToContainerPathViaBackend(InfoPath));
       { The binary the `tool` prologue calls. Same namespace rule; the
         Docker backend binds the executable read-only at the same path
-        on POSIX so this resolves inside the container too. }
-      ExtraEnv.Add('PASCLAW_BIN=' + HostToContainerPathViaBackend(OwnExecutablePath));
+        on a Linux host so this resolves inside the container too. Not
+        set where the script has its own client instead: under a Windows
+        host it named C:/.../PasClaw.exe, a path no container has. }
+      if Route = tcrHostBinary then
+        ExtraEnv.Add('PASCLAW_BIN=' + HostToContainerPathViaBackend(OwnExecutablePath));
     except
       on E: Exception do
       begin
@@ -2236,7 +2426,7 @@ begin
   Run.Code    := Code;
   Run.Lang    := ResolvedLang;
   try
-    if not MakeTempScript(ResolvedLang, Code, ScriptPath, ErrMsg) then Exit;
+    if not MakeTempScript(ResolvedLang, Code, Route, ScriptPath, ErrMsg) then Exit;
     Run.FScriptPath := ScriptPath;
     begin
       { The temp file is written/deleted at the HOST path (ScriptPath),
@@ -2246,7 +2436,7 @@ begin
         script is mapped to its /pasclaw/tmp mount point -- otherwise
         `bash C:\...\script` would not exist inside the Linux container. }
       RunScriptPath := HostToContainerPathViaBackend(ScriptPath);
-      if not BuildExecuteCodeArgv(ResolvedLang, RunScriptPath, Argv) then
+      if not BuildExecuteCodeArgv(ResolvedLang, RunScriptPath, Argv, Route) then
       begin
         ErrMsg := 'execute_code: unsupported lang "' + Lang + '"';
         Exit;
@@ -2313,6 +2503,12 @@ begin
            (Pos('not found', Out_) > 0) and not BackendPythonStarts then
         begin
           NoteBackendPythonMissing;
+          { This container was looked at and had python3 then: it has been
+            removed since. Look again, so this session stops being offered
+            it. Its own answer only; the image's stays unless there is no
+            session (one container) to tell from it. }
+          if ProbeBackendInterpreters(BackendProbeScope) then
+            RefreshExecuteCodeTool(Registry);
           Result := Result + #10'(python3 is not installed in the shell backend''s ' +
             'image: pass "lang":"bash", or set execute_code.default_lang to bash.';
           if AutoPython then
@@ -2351,10 +2547,27 @@ begin
   end;
 end;
 
+(* One call, answering for its own session's container: what a look inside
+   it found decides which languages run for this call (PasClaw.Tools.
+   CodeLang). The scope is the thread's, and is put back afterwards. *)
+function ExecuteCodeScoped(Registry: TToolRegistry;
+                           const ArgsJSON: string; out ErrMsg: string): string;
+var
+  Scope: string;
+begin
+  Scope := BackendProbeScope;
+  SetBackendProbeScope(GetCurrentSessionId);
+  try
+    Result := Tool_ExecuteCodeImpl(Registry, ArgsJSON, ErrMsg);
+  finally
+    SetBackendProbeScope(Scope);
+  end;
+end;
+
 function TExecuteCodeRunner.Execute(const ArgsJSON: string;
                                     out ErrMsg: string): string;
 begin
-  Result := Tool_ExecuteCodeImpl(FRegistry, ArgsJSON, ErrMsg);
+  Result := ExecuteCodeScoped(FRegistry, ArgsJSON, ErrMsg);
 end;
 
 function Tool_ExecuteCode(const ArgsJSON: string; out ErrMsg: string): string;
@@ -2363,7 +2576,7 @@ function Tool_ExecuteCode(const ArgsJSON: string; out ErrMsg: string): string;
   execute_code without tool-RPC. Production callers go through
   TExecuteCodeRunner.Execute via the registry. }
 begin
-  Result := Tool_ExecuteCodeImpl(nil, ArgsJSON, ErrMsg);
+  Result := ExecuteCodeScoped(nil, ArgsJSON, ErrMsg);
 end;
 
 { The shells that run here, for "`lang`:..." : '"bash" or "powershell"'. }
@@ -2489,7 +2702,9 @@ begin
     example sent the model to an interpreter that is not there. }
   { With another shell backend nothing is known about its interpreters:
     the usual example, and the note says to check. }
-  if ScriptInterpreterKnown('python3') or not ShellBackendIsLocal then
+  if ScriptInterpreterKnown('python3') or
+     ((not ShellBackendIsLocal) and
+      ((not BackendInterpretersKnown) or BackendHasCommand('python3'))) then
     Example := 'e.g. `python3 foo.py`, or a heredoc `python3 - <<''EOF''` ... `EOF`'
   else if ScriptInterpreterKnown('node') then
     Example := 'e.g. `node foo.js`'
@@ -2553,10 +2768,21 @@ begin
      '"required":["code"]}';
 end;
 
+(* What the model is told is shared by every session that uses the
+   registry, so it is the image's answer, never one session's container:
+   the scope is lifted while it is built (a refresh runs inside a call). *)
 procedure FillExecuteCodeTool(var T: TTool);
+var
+  Scope: string;
 begin
-  T.Description := ExecuteCodeDescription;
-  T.Schema      := ExecuteCodeSchema;
+  Scope := BackendProbeScope;
+  SetBackendProbeScope('');
+  try
+    T.Description := ExecuteCodeDescription;
+    T.Schema      := ExecuteCodeSchema;
+  finally
+    SetBackendProbeScope(Scope);
+  end;
 end;
 
 procedure RegisterExecuteCodeTool(R: TToolRegistry);

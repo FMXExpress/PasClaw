@@ -45,13 +45,22 @@ interface
 uses
   SysUtils, Classes;
 
+const
+  (* The image the Docker shell backend runs when the config names none.
+     Debian bookworm with Python 3.12: bash, coreutils and python3, which is
+     what a model writes scripts in when it sees Linux. It has no curl,
+     wget, git, jq, sqlite3 command, node or php. (Until 2026-12-24 the
+     default was debian:bookworm-slim, which has no python3 either.)
+     PasClaw.Config and the app runner read this one constant. *)
+  DefaultDockerShellImage = 'python:3.12-slim-bookworm';
+
 type
   TShellBackendKind = (sbLocal, sbDocker);
 
   IShellBackend = interface
     ['{B7C0F5B3-2DCB-4A5F-9E40-7F2C6DBE1A11}']
     { Identifier for status output / log lines. e.g. 'local',
-      'docker (image=debian:bookworm-slim)'. Never empty. }
+      'docker (image=python:3.12-slim-bookworm)'. Never empty. }
     function Name: string;
 
     { Human-readable backend descriptor for the shell_exec tool
@@ -124,6 +133,13 @@ type
     function RpcConnectHost: string;
   end;
 
+  { Optional: the image a container backend runs, for messages that have
+    to name it ("no node in image X"). }
+  IShellBackendImage = interface
+    ['{8C4D2E19-6A57-4B0E-9F33-21D7C5A0E6B4}']
+    function ImageName: string;
+  end;
+
 { Process-wide active backend. nil until set; helpers below treat
   nil as "use the local fallback" so a caller who never called
   SetActiveShellBackend (test harnesses, scripts that didn't go
@@ -141,6 +157,26 @@ function ShellBackendIsLocal: Boolean;
    Docker backend too, so Python only in the container read as "do not call
    it" (Codex review on #722). *)
 function ScriptInterpretersNote: string;
+
+var
+  (* Set by PasClaw.Tools.CodeLang: what is known to be in a non-local
+     backend's image once a command there has looked ('' until then, and
+     ScriptInterpretersNote says to check). A hook because that unit uses
+     this one. *)
+  ShellBackendToolsNoteHook: function: string = nil;
+
+(* A session's container was made or is gone: whatever was learned by
+   looking inside it (PasClaw.Tools.CodeLang's probe) no longer holds. A
+   backend that gives each session its own container calls
+   NotifyShellSessionContainer when it starts one and when it stops one;
+   CloseShellSession calls it for every backend. *)
+var
+  ShellSessionContainerHook: procedure(const SessionId: string) = nil;
+procedure NotifyShellSessionContainer(const SessionId: string);
+
+{ The active backend's image ('' with the local backend, or one that has
+  none). }
+function ShellBackendImage: string;
 
 { True when Name is known to be there for tool commands: on the host's PATH
   with the local backend; never known with another. }
@@ -249,9 +285,24 @@ begin
   if ShellBackendIsLocal then
     Result := InterpretersNote
   else
-    Result := 'Commands run in the ' + GActive.Name + ' shell backend, not on ' +
-      'this host: check an interpreter there (command -v python3) before ' +
-      'relying on it.';
+  begin
+    Result := '';
+    if Assigned(ShellBackendToolsNoteHook) then Result := ShellBackendToolsNoteHook();
+    if Result = '' then
+      Result := 'Commands run in the ' + GActive.Name + ' shell backend, not on ' +
+        'this host: check an interpreter there (command -v python3) before ' +
+        'relying on it.';
+  end;
+end;
+
+function ShellBackendImage: string;
+var
+  Img: IShellBackendImage;
+begin
+  if (GActive <> nil) and Supports(GActive, IShellBackendImage, Img) then
+    Result := Img.ImageName
+  else
+    Result := '';
 end;
 
 function ScriptInterpreterKnown(const Name: string): Boolean;
@@ -377,6 +428,12 @@ end;
 procedure CloseShellSession(const SessionId: string);
 begin
   if GActive <> nil then GActive.CloseSession(SessionId);
+  NotifyShellSessionContainer(SessionId);
+end;
+
+procedure NotifyShellSessionContainer(const SessionId: string);
+begin
+  if Assigned(ShellSessionContainerHook) then ShellSessionContainerHook(SessionId);
 end;
 
 procedure SetCurrentSessionId(const SessionId: string);

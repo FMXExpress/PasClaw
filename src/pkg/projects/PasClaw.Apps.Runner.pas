@@ -360,7 +360,7 @@ var
 begin
   Cfg := LoadConfig;
   Result := Trim(Cfg.ShellBackendDocker.Image);
-  if Result = '' then Result := 'debian:bookworm-slim';
+  if Result = '' then Result := DefaultDockerShellImage;
 end;
 
 var

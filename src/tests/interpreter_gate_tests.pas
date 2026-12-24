@@ -100,9 +100,14 @@ procedure TFakeDocker.CloseSession(const SessionId: string); begin end;
 function TFakeDocker.Exec(const SessionId, Cmd, WorkDir: string; ExtraEnv: TStringList;
   out Output: string): Integer;
 begin
-  Inc(Ran);
   Output := 'in-docker';
   Result := 0;
+  { execute_code's two questions about a container (what its image holds,
+    whether this executable starts there) are not the script: not counted,
+    and this answer teaches it nothing. }
+  if (Pos('pc-probe-done', Cmd) > 0) or
+     ((ExtraEnv <> nil) and (ExtraEnv.IndexOfName('PASCLAW_PROBE_EXEC') >= 0)) then Exit;
+  Inc(Ran);
 end;
 
 { restrict_to_workspace on or off, the workspace GWs either way. }

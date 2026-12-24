@@ -148,7 +148,7 @@ begin
     C.Heartbeat.Channel      := '';   { named channel to post to; '' = log-only }
 
     { ===== Docker shell-backend options (used when ShellBackend = sbDocker) ===== }
-    C.ShellBackendDocker.Image      := 'debian:bookworm-slim';
+    C.ShellBackendDocker.Image      := 'python:3.12-slim-bookworm';
     C.ShellBackendDocker.Network    := 'bridge';   { bridge | host | none }
     C.ShellBackendDocker.User       := '';
     C.ShellBackendDocker.Privileged := False;

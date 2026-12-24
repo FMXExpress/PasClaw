@@ -72,7 +72,7 @@ uses
 
 type
   TDockerBackendOptions = record
-    Image:       string;   { e.g. 'debian:bookworm-slim' (default) }
+    Image:       string;   { DefaultDockerShellImage unless the config names one }
     Network:     string;   { 'bridge' (default) | 'host' | 'none' }
     ExtraMounts: TStringList;   { each entry passed verbatim to -v;
                                   caller owns the list }
@@ -84,13 +84,16 @@ function DefaultDockerBackendOptions: TDockerBackendOptions;
 
 type
   TDockerShellBackend = class(TInterfacedObject, IShellBackend, IShellPathMapper,
-                              IShellHostRPC)
+                              IShellHostRPC, IShellBackendImage)
   private
     FOpts:  TDockerBackendOptions;
     FLock:  TCriticalSection;
     FAlive: TStringList;   { session ids whose containers are running }
     FGateway: string;      { cached default-bridge gateway, '' = none/unknown }
     FGatewayProbed: Boolean;
+    FPullNote: string;     { said once, on the command that waited for a pull }
+    function ImagePresent: Boolean;
+    procedure PullImage;
     function ContainerName(const SessionId: string): string;
     function IsRunning(const SessionId: string): Boolean;
     function HostGatewayIP: string;
@@ -111,6 +114,8 @@ type
     { IShellHostRPC }
     function RpcBindIP: string;
     function RpcConnectHost: string;
+    { IShellBackendImage }
+    function ImageName: string;
 
     { The `docker run` argv SpawnContainer spawns. Public so a test can
       read the flags without a daemon on the box -- which is how the
@@ -176,7 +181,7 @@ const
 
 function DefaultDockerBackendOptions: TDockerBackendOptions;
 begin
-  Result.Image      := 'debian:bookworm-slim';
+  Result.Image      := DefaultDockerShellImage;
   Result.Network    := 'bridge';
   Result.ExtraMounts := nil;
   Result.Privileged := False;
@@ -449,12 +454,14 @@ begin
   Args.Add(ContainerName(SessionId));
   AddBindIfExists(Args, WorkspacePath);
   AddBindIfExists(Args, JoinPath(GetHome, 'tmp'));
-  {$IFNDEF MSWINDOWS}
+  {$IFDEF LINUX}
   { The running executable, read-only at the same path, so a script's
     `tool` function (and `pasclaw __tool`) exists inside the container
-    without installing anything there. POSIX only: a Windows host binary
-    cannot run in a Linux container. The image must be glibc-compatible
-    with the host build; the Debian image this backend defaults to is. }
+    without installing anything there. A Linux host only: a Windows or
+    macOS executable cannot run in a Linux container, and there (or in an
+    image whose libc or architecture this build cannot use) the script
+    gets its own client for the tool RPC instead
+    (PasClaw.Tools.ToolClient; execute_code probes which). }
   Args.Add('-v');
   Args.Add(ExpandFileName(ParamStr(0)) + ':' + ExpandFileName(ParamStr(0)) + ':ro');
   {$ENDIF}
@@ -536,6 +543,66 @@ begin
   Args.Add(KeepAliveCmd);
 end;
 
+function TDockerShellBackend.ImagePresent: Boolean;
+var
+  Args: TStringList;
+  Out_: string;
+begin
+  Args := TStringList.Create;
+  try
+    Args.Add('image');
+    Args.Add('inspect');
+    Args.Add('--format');
+    Args.Add('{{.Id}}');
+    Args.Add(FOpts.Image);
+    Result := RunArgvCapture('docker', Args, '', Out_, DockerInfoTimeoutMs) = 0;
+  finally
+    Args.Free;
+  end;
+end;
+
+procedure TDockerShellBackend.PullImage;
+var
+  Args: TStringList;
+  Out_: string;
+  T0: TDateTime;
+  Secs: Integer;
+begin
+  LogInfo('shell-backend(docker): image %s is not on this machine -- pulling it ' +
+          '(first use; this can take a few minutes)', [FOpts.Image]);
+  T0 := Now;
+  Args := TStringList.Create;
+  try
+    Args.Add('pull');
+    Args.Add('--quiet');
+    Args.Add(FOpts.Image);
+    { Unbounded, like `docker run` was: a slow link must not fail it. }
+    if RunArgvCapture('docker', Args, '', Out_) <> 0 then
+      raise Exception.CreateFmt(
+        'docker: could not pull image %s: %s -- check the name ' +
+        '(shell_backend_docker.image in config.json) and the network, or run ' +
+        '`docker pull %s` yourself',
+        [FOpts.Image, Trim(Out_), FOpts.Image]);
+  finally
+    Args.Free;
+  end;
+  Secs := Round((Now - T0) * 86400);
+  LogInfo('shell-backend(docker): pulled %s in %d s', [FOpts.Image, Secs]);
+  FLock.Enter;
+  try
+    FPullNote := Format('[docker shell backend: image %s was downloaded before ' +
+      'this command (first use, %d s); later commands start at once]',
+      [FOpts.Image, Secs]);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TDockerShellBackend.ImageName: string;
+begin
+  Result := FOpts.Image;
+end;
+
 procedure TDockerShellBackend.SpawnContainer(const SessionId: string);
 { Run what BuildRunArgv composed. Caller has already verified
   DockerCliReachable. }
@@ -546,6 +613,11 @@ var
 begin
   Args := TStringList.Create;
   try
+    { A first use downloads the image, which can take minutes: do it as
+      its own step, so the log says so while it runs, a failure names the
+      image instead of being lost in `docker run`'s output, and the first
+      command's result says why it took so long. }
+    if not ImagePresent then PullImage;
     BuildRunArgv(SessionId, Args);
     LogInfo('shell-backend(docker): spawning %s (image=%s)',
             [ContainerName(SessionId), FOpts.Image]);
@@ -567,6 +639,9 @@ begin
   finally
     FLock.Leave;
   end;
+  { a new container: what was found in this session's last one is not
+    what is in this one }
+  NotifyShellSessionContainer(SessionId);
 end;
 
 procedure TDockerShellBackend.StopContainer(const SessionId: string);
@@ -595,6 +670,7 @@ begin
   finally
     FLock.Leave;
   end;
+  NotifyShellSessionContainer(SessionId);
   LogInfo('shell-backend(docker): stopped %s', [ContainerName(SessionId)]);
 end;
 
@@ -713,6 +789,19 @@ begin
     Result := RunArgvCapture('docker', Args, '', Output, EffectiveShellTimeoutMs);
   finally
     Args.Free;
+  end;
+  { Once, after the output: why this command took as long as it did. }
+  FLock.Enter;
+  try
+    Err := FPullNote;
+    FPullNote := '';
+  finally
+    FLock.Leave;
+  end;
+  if Err <> '' then
+  begin
+    if (Output <> '') and (Output[Length(Output)] <> #10) then Output := Output + #10;
+    Output := Output + Err + #10;
   end;
 end;
 
