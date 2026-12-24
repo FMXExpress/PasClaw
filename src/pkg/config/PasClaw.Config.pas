@@ -34,7 +34,7 @@ const
   {$ELSE}
   VersionRaw = '';
   {$ENDIF}
-  VersionFallback = '0.1.7';
+  VersionFallback = '0.1.8';
 
   EnvHome   = 'PASCLAW_HOME';
   EnvConfig = 'PASCLAW_CONFIG';
