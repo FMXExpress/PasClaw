@@ -597,6 +597,9 @@ var
   TRs: TTaskRows;
   BJ: TBackgroundJobRow;
   BgHandles: TClientStrings;
+  BgState: TBgWaitState;
+  BgSync: TBgWaitSync;
+  BgReason: string;
   TE: TTaskEdit;
   ARs: TActivityRows;
   ArchivedN: Integer;
@@ -797,6 +800,13 @@ begin
   ExpectTrue(ParseDesktopEvent('{"type":"app","project":"mail","state":"exited"}', Ev) and
     (Ev.Status = 'exited'), 'an app event''s state is its status');
   ExpectTrue(not ParseDesktopEvent('not json', Ev), 'a payload that is not JSON is skipped');
+  ExpectTrue(ParseDesktopEvent('{"type":"background_wait","session":"s-1","handle":"sh-1",' +
+    '"kind":"shell","agent":"execute_code","waiting":true,"can_kill":false}', Ev) and
+    (Ev.EvType = 'background_wait') and (Ev.Id = 'sh-1') and (Ev.Session = 's-1') and
+    (Ev.Status = 'shell') and (Ev.Line = 'execute_code') and Ev.Waiting,
+    'background_wait: the chat, the job, what it is, and that the turn waits on it');
+  ExpectTrue(ParseDesktopEvent('{"type":"background_wait","session":"s-1","handle":"sh-1",' +
+    '"kind":"shell","waiting":false}', Ev) and not Ev.Waiting, 'and when it stops waiting');
   ExpectTrue(ParseDesktopEvent('{"type":"agent","name":"lead"}', Ev) and (Ev.Id = 'lead'),
     'an agent event names the agent');
   ExpectTrue(ParseDesktopEvent('{"type":"agent-activity","name":"dev","tool":"write_file",' +
@@ -1476,8 +1486,21 @@ begin
     { ------------------------------------------------ background work -- }
     ExpectTrue(not C.DetachBackground('no-such-chat', BgHandles, Val),
                'nothing to send to the background in a chat with no subagent running');
-    ExpectTrue(Pos('no subagent is running', Val) > 0, 'and it says so: ' + Val);
+    ExpectTrue(Pos('not waiting on a subagent or a command', Val) > 0, 'and it says so: ' + Val);
+    ExpectTrue(not C.DetachBackground('no-such-chat', BgHandles, BgReason, Val) and
+               (BgReason = 'nothing_waiting'), 'with the reason, as a word: ' + BgReason);
     ExpectTrue(not C.BackgroundJob('bg-000000', BJ), 'an unknown job is no job');
+    { the job list, as TBgWaitState reads it when the feed connects }
+    BgState := TBgWaitState.Create;
+    try
+      BgSync := BgState.BeginSync;
+      ExpectTrue(C.BackgroundListJSON(Val) and (Pos('"jobs"', Val) > 0) and (Pos('"event_seq"', Val) > 0),
+                 'the job list is read, with its event number: ' + Copy(Val, 1, 200));
+      ExpectTrue(BgState.ApplyListJSON(BgSync, Val) and (BgState.Count = 0),
+                 'and applies: nothing is waited on here');
+    finally
+      BgState.Free;
+    end;
 
     ExpectTrue(C.DeleteProject(Slug), 'project deleted');
     ExpectTrue(not C.Project(Slug, P), 'deleted project is gone');

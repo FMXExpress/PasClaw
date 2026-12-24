@@ -633,7 +633,8 @@ begin
   O.Free;
   O := Route('POST', '/v1/background/detach', '{"session":"chat-detach"}', St);
   AssertEq(IntToStr(St), '404', 'nothing running in the chat: 404');
-  AssertContains(O.GetStr('error'), 'no subagent is running', 'and it says so');
+  AssertContains(O.GetStr('error'), 'not waiting on a subagent or a command', 'and it says so');
+  AssertEq(O.GetStr('reason'), 'nothing_waiting', 'with a reason a client can act on');
   O.Free;
   O := Route('GET', '/v1/background/detach', '', St);
   AssertEq(IntToStr(St), '405', 'detach is POST only');

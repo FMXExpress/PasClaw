@@ -295,11 +295,21 @@ type
     { Chat keys with a turn in flight, each a TChatRun (implementation). }
     FChatRuns: TDictionary<string, TObject>;
     FChatSendBtns: TDictionary<string, TButton>;
-    (* Send to background, beside Send: shown while the chat's turn waits on
-       a subagent -- a `spawn` call with no result yet. FChatSpawns counts
-       those per chat, from the turn's tool events. *)
+    (* Send to background, beside Send: shown while the gateway says the
+       chat's turn waits on a job it can stop waiting on -- a subagent, a
+       shell command, an execute_code script. FBgWait is what the gateway
+       said: "background_wait" on the event feed, and the job list read
+       each time the feed connects (BgWaitResync), since an event sent
+       while this desktop was not connected is never seen. TBgWaitState
+       keeps the two from undoing each other and locks itself; FBgWaitDirty
+       (under FCmdLock) asks the timer to show or hide the buttons.
+       It used to be counted from the turn's tool events -- a call with no
+       result yet -- which is not the same thing: a call still asking
+       permission, or one already sent or finished, showed a button the
+       gateway then refused. *)
     FChatBgBtns: TDictionary<string, TButton>;
-    FChatSpawns: TDictionary<string, Integer>;
+    FBgWait: TBgWaitState;
+    FBgWaitDirty: Boolean;
     (* Speak, beside Send: reads the chat's last reply aloud through the
        gateway's POST /v1/tts (whatever voice engine setup chose). One
        reading at a time across the desktop: FSpeechKey is the chat being
@@ -980,6 +990,12 @@ type
     { Send to background: the subagent the chat's turn waits on goes on
       without it (POST /v1/background/detach). }
     procedure ChatBgClick(Sender: TObject);
+    { What the gateway says chat Session's turn waits on (FBgWait). }
+    function BgWaitingFor(const Session: string; out IsCommand: Boolean): Boolean;
+    procedure BgWaitForget(const Session: string);
+    (* Read what every chat's turn waits on from the job list: on each
+       connection of the event feed. Main thread; the request is not. *)
+    procedure BgWaitResync;
     { Speak / Stop: see FChatSpeakBtns. }
     procedure ChatSpeakClick(Sender: TObject);
     procedure SpeechPlay(const Key: string; Audio: TMemoryStream; const Mime: string);
@@ -1421,6 +1437,12 @@ type
   end;
 
 const
+  (* Send to background's glyph: GLYPH_BGSEND, the web UI's i-bg-send as a
+     filled outline in a 0..1 box. Generated (scripts/gen-studio-icons.py)
+     into the file Studio draws from, so the three clients show one shape. *)
+  {$I ..\studio\PasclawGlyphs.inc}
+  BgSendHint = 'Send to background ' + #$2014 + ' the chat carries on and ' +
+               'the result comes back when it is done';
   { desktop.ini: where each app's window was left, project=x,y,w,h }
   AppPlacesSection = 'app_windows';
   { the least a restored window is given: enough to see and to grab }
@@ -1920,7 +1942,7 @@ begin
   FChatBgBtns := TDictionary<string, TButton>.Create;
   FChatSpeakBtns := TDictionary<string, TButton>.Create;
   FChatMicBtns := TDictionary<string, TButton>.Create;
-  FChatSpawns := TDictionary<string, Integer>.Create;
+  FBgWait := TBgWaitState.Create;
   FChatStatus := TDictionary<string, TLayout>.Create;
   FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
   FChatTrays := TDictionary<string, THorzScrollBox>.Create;
@@ -2170,7 +2192,7 @@ begin
   FreeAndNil(FChatVoiceRows);
   FreeAndNil(FChatMicBtns);
   FreeAndNil(FChatSpeakBtns);
-  FreeAndNil(FChatSpawns);
+  FreeAndNil(FBgWait);
   FreeAndNil(FChatStatus);
   if FChatAtts <> nil then
     for Key in FChatAtts.Keys.ToArray do DropChatAttachments(Key);
@@ -2509,7 +2531,6 @@ begin
       SoundsCancel;
       FChatMicBtns.Remove(Key);
       FChatSpeakBtns.Remove(Key);
-      FChatSpawns.Remove(Key);
       FChatStatus.Remove(Key);    { the row was the window's too }
       FChatTrays.Remove(Key);     { and the chips' strip, and the composer }
       FChatBars.Remove(Key);
@@ -4672,6 +4693,7 @@ var
   Raw: string;
   Q: TThreadProcedure;
   SendAuto: TThreadMethod;
+  Resync: TThreadMethod;
 begin
   { Worker thread: touch NOTHING but the flag. FMX controls are main-thread
     only, and a repaint from here would be a race at best. }
@@ -4687,6 +4709,14 @@ begin
     finally
       FCmdLock.Release;
     end;
+    (* A new connection: whatever was said while this desktop was not on
+       the feed was missed -- a "waiting" among it would leave Send to
+       background missing for that command for good. Start over (the
+       numbers may be a restarted gateway's) and read the job list, on the
+       main thread's say-so and off it. *)
+    FBgWait.Reset;
+    Resync := BgWaitResync;
+    TThread.Queue(nil, Resync);
     { The gateway holds the screen switch per connection: say it again.
       A typed local, as in Async: Queue is overloaded and a method name
       converts to both. }
@@ -4800,6 +4830,19 @@ begin
   begin
     FNeedsDirty := True;
     FFactoryDirty := True;
+  end;
+  { A chat's turn started or stopped waiting on a job: what Send to
+    background goes by. Only recorded here; the timer shows the button. }
+  if (Ev.EvType = 'background_wait') and (Ev.Id <> '') then
+  begin
+    FBgWait.ApplyEvent(Ev.Seq, Ev.Id, Ev.Session, Ev.Status, Ev.Line, False, Ev.Waiting);
+    FCmdLock.Acquire;
+    try
+      FBgWaitDirty := True;
+    finally
+      FCmdLock.Release;
+    end;
+    Exit;
   end;
   { A background job finished: if this desktop sent it away from a chat,
     that chat may carry on. Only recorded here; the timer checks. }
@@ -6026,6 +6069,7 @@ var
   Cmds, Acts: TStringList;
   I, Sep: Integer;
   Key: string;
+  WaitDirty: Boolean;
 begin
   if FLayoutDirty then
   begin
@@ -6074,6 +6118,17 @@ begin
   finally
     Cmds.Free;
   end;
+  { What the chats' turns wait on changed: their Send to background buttons. }
+  WaitDirty := False;
+  FCmdLock.Acquire;
+  try
+    WaitDirty := FBgWaitDirty;
+    FBgWaitDirty := False;
+  finally
+    FCmdLock.Release;
+  end;
+  if WaitDirty then
+    for Key in FChatBgBtns.Keys.ToArray do UpdateChatButton(Key);
   { Background jobs that finished: the chats that sent them away check. }
   Cmds := nil;
   FCmdLock.Acquire;
@@ -6549,6 +6604,7 @@ var
   Log, Input: TMemo;
   Bar: TLayout;
   Send, Vers, BgBtn, SpeakBtn, AttachBtn, MicBtn: TButton;
+  BgGlyph: TPath;
   Tray: THorzScrollBox;
   Row: TProjectRow;
   Title: string;
@@ -6619,16 +6675,30 @@ begin
   { a project's app has versions; the shell and plain chats have none }
   Vers.Visible := not IsSyntheticChat(Project);
 
-  { Only while the turn waits on a subagent: UpdateChatButton shows it. }
+  (* Send to background. Only while the gateway says the turn waits on
+     something that can be sent: UpdateChatButton shows it. An icon -- the
+     web UI's glyph, from the same generated outline Studio's button uses
+     (GLYPH_BGSEND) -- with the hint saying what it does; no caption, so it
+     costs the bar 30 px and not 132. *)
   BgBtn := TButton.Create(W);
   BgBtn.Parent := Bar;
   BgBtn.Align := TAlignLayout.Right;
-  BgBtn.Width := 132;
+  BgBtn.Width := 30;
   BgBtn.Margins.Left := 4;
-  BgBtn.Text := 'Send to background';
-  BgBtn.Hint := 'The chat carries on without waiting for the subagent or ' +
-                'command it is running; the result comes back when it is done';
+  BgBtn.Text := '';
+  BgBtn.Hint := BgSendHint;
   BgBtn.ShowHint := True;
+  BgGlyph := TPath.Create(BgBtn);
+  BgGlyph.Parent := BgBtn;
+  BgGlyph.HitTest := False;
+  BgGlyph.Align := TAlignLayout.Center;
+  BgGlyph.SetBounds(0, 0, 15, 15);
+  BgGlyph.WrapMode := TPathWrapMode.Fit;
+  BgGlyph.Data.Data := GLYPH_BGSEND;
+  BgGlyph.Stroke.Kind := TBrushKind.None;
+  BgGlyph.Fill.Kind := TBrushKind.Solid;
+  { its colour is the theme's text colour, taken when the button is shown
+    (UpdateChatButton) }
   BgBtn.TagString := Project;
   BgBtn.OnClick := ChatBgClick;
   BgBtn.Visible := False;
@@ -7675,21 +7745,12 @@ end;
    is shown (StreamChunk while it streams, FinishChatTurn after). *)
 procedure TFormMain.StreamTool(const Key, Kind, Name, Detail: string;
   IsErr: Boolean);
-var
-  Open: Integer;
 begin
   if not FChatLogs.ContainsKey(Key) then Exit;
-  { a subagent, a shell command or an execute_code script the turn now
-    waits on, or one that came back: each can be sent to the background
-    while it runs }
-  if (Name = 'spawn') or (Name = 'shell_exec') or (Name = 'execute_code') then
-  begin
-    if not FChatSpawns.TryGetValue(Key, Open) then Open := 0;
-    if Kind = 'call' then Inc(Open)
-    else if Open > 0 then Dec(Open);
-    FChatSpawns.AddOrSetValue(Key, Open);
-    UpdateChatButton(Key);
-  end;
+  { Whether Send to background shows is the gateway's word (FBgWait), not
+    a count of these calls; a call coming or going is only a good moment
+    to look again. }
+  UpdateChatButton(Key);
 end;
 
 (* ---- a turn's status row ----
@@ -8445,12 +8506,24 @@ var
   B: TButton;
   Input: TMemo;
   Run: TObject;
-  Open: Integer;
+  Title: string;
+  IsCommand, Show: Boolean;
   Running: Boolean;
+  I: Integer;
 begin
   if FChatBgBtns.TryGetValue(Key, B) then
-    B.Visible := FChatRuns.ContainsKey(Key) and FChatSpawns.TryGetValue(Key, Open) and
-                 (Open > 0);
+  begin
+    Show := FChatRuns.ContainsKey(Key) and
+            BgWaitingFor(ChatSessionFor(Key, Title), IsCommand);
+    if Show and not B.Visible then
+      { the theme's text colour, read when it appears (StyleColor reads
+        the style off disk), as the status row's dots are }
+      for I := 0 to B.ChildrenCount - 1 do
+        if B.Children[I] is TPath then
+          TPath(B.Children[I]).Fill.Color :=
+            HexColor(StyleColor('text', '#000000'), TAlphaColors.Black);
+    B.Visible := Show;
+  end;
   if not FChatSendBtns.TryGetValue(Key, B) then Exit;
   Running := FChatRuns.TryGetValue(Key, Run);
   if Running and TChatRun(Run).Stop then
@@ -8626,7 +8699,6 @@ begin
   Run.Form := Self;
   Run.Key := Project;
   FChatRuns.AddOrSetValue(Project, Run);
-  FChatSpawns.AddOrSetValue(Project, 0);
   UpdateChatButton(Project);
   { the row shows from here, and the clock runs }
   PaintChatStatuses;
@@ -8648,7 +8720,8 @@ begin
         if FChatRuns.TryGetValue(Project, Cur) and (Cur = Run) then
         begin
           FChatRuns.Remove(Project);
-          FChatSpawns.Remove(Project);
+          { a turn that is over waits on nothing }
+          BgWaitForget(Turn.Session);
         end;
         UpdateChatButton(Project);
         { Before FinishChatTurn, which asks the gateway about the app on this
@@ -9912,25 +9985,68 @@ begin
     FComputer.StopConversation(ChatSessionFor(Key, Title));
 end;
 
+function TFormMain.BgWaitingFor(const Session: string;
+  out IsCommand: Boolean): Boolean;
+begin
+  Result := FBgWait.WaitingFor(Session, IsCommand);
+end;
+
+procedure TFormMain.BgWaitForget(const Session: string);
+begin
+  FBgWait.Forget(Session);
+end;
+
+procedure TFormMain.BgWaitResync;
+var
+  Sync: TBgWaitSync;
+  Body: string;
+  Got: Boolean;
+begin
+  if FClosing or (FBgWait = nil) then Exit;
+  { before the request: what arrives from here on is newer than the list }
+  Sync := FBgWait.BeginSync;
+  Body := '';
+  Got := False;
+  Async('background wait',
+    procedure
+    begin
+      Got := FClient.BackgroundListJSON(Body);
+    end,
+    procedure
+    begin
+      if FClosing or (FBgWait = nil) or not Got then Exit;
+      if FBgWait.ApplyListJSON(Sync, Body) then
+      begin
+        FCmdLock.Acquire;
+        try
+          FBgWaitDirty := True;
+        finally
+          FCmdLock.Release;
+        end;
+      end;
+    end);
+end;
+
 procedure TFormMain.ChatBgClick(Sender: TObject);
 var
   B: TButton;
-  Key, Session, Title, Err: string;
+  Key, Session, Title, Err, Reason: string;
   Handles: TClientStrings;
-  Ok: Boolean;
+  Ok, IsCommand: Boolean;
 begin
   B := Sender as TButton;
   Key := B.TagString;
   Session := ChatSessionFor(Key, Title);
   if Session = '' then Exit;
-  B.Enabled := False;
-  B.Text := 'Sending...';
+  BgWaitingFor(Session, IsCommand);
+  B.Enabled := False;   { busy: one press at a time }
   Ok := False;
   Err := '';
+  Reason := '';
   Async('Background',
     procedure
     begin
-      Ok := FClient.DetachBackground(Session, Handles, Err);
+      Ok := FClient.DetachBackground(Session, Handles, Reason, Err);
     end,
     procedure
     var
@@ -9939,10 +10055,21 @@ begin
       I: Integer;
       Line: string;
     begin
-      if FChatBgBtns.TryGetValue(Key, Btn) then
+      if FChatBgBtns.TryGetValue(Key, Btn) then Btn.Enabled := True;
+      (* The gateway says why nothing was sent, and none of its reasons is a
+         fault -- it had finished, it is in the background already, it is
+         still starting, the background is full: the screen was a moment
+         behind. A line in the status bar that says what is true, nothing in
+         the transcript, and (but for a full background) the button goes. *)
+      if (Reason <> '') and (Length(Handles) = 0) then
       begin
-        Btn.Enabled := True;
-        Btn.Text := 'Send to background';
+        if Reason <> 'at_cap' then
+        begin
+          BgWaitForget(Session);
+          UpdateChatButton(Key);
+        end;
+        Say(BackgroundRefusalText(Reason, Err, IsCommand));
+        Exit;
       end;
       if Ok then
       begin
@@ -9955,9 +10082,11 @@ begin
         end;
         Line := 'sent ' + Line + ' to the background -- the chat carries on, ' +
                 'and picks up its result when it is done';
+        BgWaitForget(Session);
+        UpdateChatButton(Key);
       end
       else
-        Line := 'send to background: ' + Err;
+        Line := 'It was not sent to the background: ' + Err;
       if not FChatWins.ContainsKey(Key) then Exit;
       { Into the live view while the turn streams, and into the transcript. }
       if FChatLogs.TryGetValue(Key, Log) and (Log <> nil) then

@@ -673,6 +673,8 @@ def code_glyphs():
         "CLOCK": web("cron-clock"),
         "FOLDER": GLYPHS["OrganizeToolButton"],
         "CHEVRON": web("chevron"),
+        # the FMX desktop's Send to background (desktop/uDesktopMain.pas)
+        "BGSEND": GLYPHS["BackgroundToolButton"],
     }
 
 
@@ -732,6 +734,8 @@ GLYPHS = {
     "ComputerToolButton":     web("monitor"),
     "PinToolButton":          web("pin"),
     "EffortToolButton":       _EFFORT,
+    # Send to background: the card in front, an arrow to the card behind
+    "BackgroundToolButton":   web("bg-send"),
 }
 
 # Every glyph is drawn in the web's 16 px box -- the whole box, not the

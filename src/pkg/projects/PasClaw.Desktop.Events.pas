@@ -128,8 +128,13 @@ function DesktopScreenCan(const ClientId, Cap: string): Boolean;
 function DesktopComputerClient(out Name: string; out Level: Integer): string;
 { Is the reader that offered computer Id still connected? }
 function DesktopComputerConnected(const Id: string): Boolean;
+(* Every reader of the feed, the passive ones (the web UI's chat) too. *)
+function EventReaderCount: Integer;
 { Connected desktops -- passive readers are not counted. }
 function DesktopSubscriberCount: Integer;
+(* The "seq" of the last event published. A snapshot stamped with it lets a
+   reader tell which of its events came after the snapshot was taken. *)
+function EventSeqNow: Int64;
 
 { Publish a raw JSON object (without the trailing newline). Adds seq + ts. }
 procedure PublishRaw(const JSONObj: string);
@@ -342,6 +347,30 @@ begin
     GLock.Release;
   end;
   Sub.Free;
+end;
+
+function EventReaderCount: Integer;
+begin
+  Result := 0;
+  if GSubs = nil then Exit;
+  GLock.Acquire;
+  try
+    Result := GSubs.Count;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function EventSeqNow: Int64;
+begin
+  Result := 0;
+  if GSubs = nil then Exit;
+  GLock.Acquire;
+  try
+    Result := GSeq;
+  finally
+    GLock.Release;
+  end;
 end;
 
 function DesktopSubscriberCount: Integer;

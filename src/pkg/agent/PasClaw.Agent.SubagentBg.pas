@@ -236,6 +236,22 @@ type
        result goes back as the call's own), and announces nothing when it
        finishes; sent to the background it is an ordinary job from then on. *)
     FForeground: Boolean;
+    { The operator sent it to the background while its turn waited on it:
+      what a second "send to background" is told. Under FStateLock. }
+    FDetached:   Boolean;
+    (* An execute_code script in the background and the tools it calls
+       from there. FToolsOn: its `tool` calls go on being served (False: a
+       subagent's script, refused). FToolCalls: one line of JSON per call
+       -- {"at","name","args","outcome"} -- the last BgToolCallsKept of
+       them; FToolCallCount all of them. Under FStateLock. The RPC server's
+       dispatcher calls ToolsStopped and NoteToolCall from its own
+       threads; it is stopped with the run, before the job is freed. *)
+    FToolsOn:    Boolean;
+    FToolCalls:  TStringList;
+    FToolCallCount: Integer;
+    { It was waited on at some point: its start was announced on the event
+      feed (PublishWaiting), so its end is too. Set before the thread starts. }
+    FWasForeground: Boolean;
     (* Who started it, and the workspace pin of the thread that did: the
        agent whose lanes bind its file writes (CallingAgent) and
        PasClaw.Workspaces.ThreadWorkspace. A thread starts with neither, so
@@ -305,6 +321,9 @@ type
     FRunLog:      TMessageArray;
     procedure RunShellJob;
     procedure NotifyDone;
+    procedure PublishWaiting(Waiting: Boolean);
+    function ToolsStopped: Boolean;
+    procedure NoteToolCall(const Name, ArgsJSON, Outcome: string);
     { RunToolLoop callbacks (the job's own thread) feeding FMessages. }
     procedure LiveAppend(const M: TMessage);
     procedure LiveText(const S: string);
@@ -354,6 +373,12 @@ type
     Output:     string;              { shell: the output tail }
     OutputTruncated: Boolean;
     Foreground: Boolean;             { a `spawn` its turn is waiting on }
+    Detached: Boolean;               { sent to the background by the operator }
+    { an execute_code script in the background: the tools it has called
+      from there, one JSON object per line, and how many in all }
+    ToolCalls: string;
+    ToolCallCount: Integer;
+    ToolsOn: Boolean;                { its tool calls are still served }
     Mode:       string;              { subagent: build / plan / improve / space }
     Persona:    string;              { "team/member" it started as, '' = none }
     Run:        Integer;             { 1; 2 and up for a follow-up }
@@ -391,8 +416,11 @@ type
     QueueIfRunning: Boolean;
     Note: string;
   end;
+  (* bdoPending: nothing of that chat is waited on yet, but a call that
+     will be (a `spawn` making its worktree, a command about to start) is
+     on its way: it goes to the background the moment it has started. *)
   TBgDetachOutcome = (bdoDetached, bdoNotFound, bdoNotForeground, bdoNotRunning,
-                      bdoAtCap);
+                      bdoAtCap, bdoPending);
 
   TBackgroundSpawnCoordinator = class
   private
@@ -408,6 +436,14 @@ type
     { The execute_code handler this coordinator wraps (HandleExecuteCode);
       nil when the registry had none. }
     FExecCodeInner: TToolHandlerObj;
+    (* Calls that are about to become a job their turn waits on, by chat
+       (the count is the Objects entry), and the chats whose operator asked
+       for "send to background" while one was: it is sent the moment it
+       registers. Both under FLock. *)
+    FStarting: TStringList;
+    FSendWhenStarted: TStringList;
+    procedure BeginStart(const Key: string);
+    function EndStart(const Key: string): Boolean;
     function FindSpec(const N: string; out S: TSubagentSpec): Boolean;
     function FindJob(const Handle: string): TBgJob;
     (* The job Handle names, from the list or -- for chat Owner, which must
@@ -598,6 +634,10 @@ procedure RegisterSubagentTools(Cfg: TConfig; Provider: ILLMProvider;
 function ListBackgroundJobs: TBgJobInfoArray;
 function GetBackgroundJob(const Handle: string; out Info: TBgJobInfo): Boolean;
 function CancelBackgroundJob(const Handle: string; out Msg: string): TBgCancelOutcome;
+(* Stop every execute_code script of chat Session that is still running in
+   the background: a deleted chat must not go on acting through tools.
+   Returns how many were stopped. *)
+function CancelBackgroundScriptsOf(const Session: string): Integer;
 function ContinueBackgroundJob(const Handle, Text: string;
                                out NewHandle, Msg: string): TBgContinueOutcome;
 (* Send a running `spawn` to the background: the job Handle, or with Handle
@@ -608,6 +648,16 @@ function ContinueBackgroundJob(const Handle, Text: string;
    was sent; Msg says what happened. *)
 function DetachBackgroundJobs(const Session, Handle: string;
                               out Handles: TStringArray; out Msg: string): TBgDetachOutcome;
+(* Why a detach sent nothing, for a client to act on without reading the
+   sentence: "nothing_waiting" (that chat's turn waits on nothing -- what
+   it did wait on has finished), "not_found" (no such handle),
+   "background" (already sent), "finished", "at_cap", "starting" (it goes
+   as soon as it has started). '' when something was sent. *)
+function BgDetachReason(Outcome: TBgDetachOutcome; ByHandle: Boolean): string;
+
+const
+  BgNothingWaitingText = 'Nothing to send: this chat is not waiting on a ' +
+                         'subagent or a command any more.';
 
 (* For a surface with one turn at a time in this process -- the TUI: send
    whatever subagent a turn is waiting on to the background, wherever its
@@ -634,6 +684,12 @@ function BackgroundJobsFreedWhileRunning: Integer;
   thread waits on it (up to 10 s) before it checks for a cancel and
   spawns, so a test can cancel in that gap. nil (the default) clears it. }
 procedure SetShellSpawnGateForTests(Gate: TEvent);
+(* Test-only: hold a command its call will wait on BEFORE it has a job --
+   the window a `spawn` making its worktree is in for seconds -- so a test
+   can ask for "send to background" while it is still starting. The call
+   waits on Gate (up to 10 s) between saying it is starting and
+   registering its job. nil (the default) clears it. *)
+procedure SetForegroundStartGateForTests(Gate: TEvent);
 { Test-only: move the clock NoticeRecord reads forward by Days (0 = the
   real one), to show what a job that ended long ago does. }
 procedure SetSubagentClockSkewForTests(Days: Double);
@@ -643,7 +699,7 @@ procedure SetSubagentClockSkewForTests(Days: Double);
    when the operator sends it to the background: the job handle, its output
    so far ('' reads "(nothing yet)"), and the job verbs. Pure; for tests. *)
 function ExecuteCodeJobLabel(const Lang, Code: string): string;
-function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
+function ExecuteCodeHandOffText(const Handle, SoFar: string; ToolsOn: Boolean = True): string;
 
 (* Apply the transcript bounds (the BgTranscript constants). Cut messages keep
    their role and structure; dropped ones go from the front, after the
@@ -1184,6 +1240,63 @@ begin
   end;
 end;
 
+(* "background_wait" on the event feed: the one thing that tells a client
+   whether "Send to background" will work for a chat. Waiting=True when a
+   job its turn waits on has registered (it can be sent now), False when it
+   no longer is one -- sent, finished, stopped. A client offers the control
+   for the handles it was told True about and not yet False, instead of
+   guessing from a tool call that has no result yet: that guess was wrong
+   for a call still asking permission, one that never became a job, and one
+   already sent or finished. Takes no lock of ours (the fields it reads are
+   written before the thread starts): a job's own thread calls it on its
+   way out, where the coordinator may be waiting for that thread. *)
+const
+  BgToolCallsKept = 200;
+  BgToolCallArgsChars = 300;
+
+function TBgJob.ToolsStopped: Boolean;
+begin
+  Result := FState <> bjRunning;
+end;
+
+procedure TBgJob.NoteToolCall(const Name, ArgsJSON, Outcome: string);
+var
+  A, Line: string;
+begin
+  A := StringReplace(StringReplace(ArgsJSON, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  if Length(A) > BgToolCallArgsChars then A := Copy(A, 1, BgToolCallArgsChars - 3) + '...';
+  Line := '{"at":' + JsonStr(FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss', Now)) +
+          ',"name":' + JsonStr(Name) + ',"args":' + JsonStr(A) +
+          ',"outcome":' + JsonStr(Outcome) + '}';
+  FStateLock.Enter;
+  try
+    if FToolCalls = nil then FToolCalls := TStringList.Create;
+    Inc(FToolCallCount);
+    FToolCalls.Add(Line);
+    while FToolCalls.Count > BgToolCallsKept do FToolCalls.Delete(0);
+  finally
+    FStateLock.Leave;
+  end;
+end;
+
+procedure TBgJob.PublishWaiting(Waiting: Boolean);
+var
+  Kind, S: string;
+begin
+  if (not FWasForeground) or (FDrainKey = '') then Exit;
+  if FKind = bjkShell then Kind := 'shell' else Kind := 'subagent';
+  S := '{"type":"background_wait","session":' + JsonStr(FDrainKey) +
+       ',"handle":' + JsonStr(FHandle) + ',"kind":"' + Kind +
+       '","agent":' + JsonStr(FAgentName);
+  if Waiting then S := S + ',"waiting":true' else S := S + ',"waiting":false';
+  if (FKind = bjkShell) and FLocalShell then S := S + ',"can_kill":true'
+  else S := S + ',"can_kill":false';
+  try
+    PublishRaw(S + '}');
+  except
+  end;
+end;
+
 procedure TBgJob.NotifyDone;
 var
   Summary, Kind: string;
@@ -1209,6 +1322,8 @@ begin
   finally
     FStateLock.Leave;
   end;
+  { Whatever its end was, no turn waits on it any more. }
+  PublishWaiting(False);
   if St = bjCancelled then Exit;
   { Its chat was deleted: there is nobody to tell. }
   if FOrphan then Exit;
@@ -1282,7 +1397,11 @@ begin
     try
       SetShellTimeoutOverrideMs(FTimeoutMs);
       try
-        Code := RunOneShotWithEnvViaBackend(FShellSessionId, FCommand, FWorkDir, nil, Out_);
+        { an execute_code script: its own command line and env, as below }
+        if FSpawnCmd <> '' then SpawnCmd := FSpawnCmd else SpawnCmd := FCommand;
+        if FExecRun <> nil then SpawnEnv := FExecRun.Env else SpawnEnv := nil;
+        Code := RunOneShotWithEnvViaBackend(FShellSessionId, SpawnCmd, FWorkDir,
+                                            TStringList(SpawnEnv), Out_);
       finally
         SetShellTimeoutOverrideMs(-1);
       end;
@@ -1634,6 +1753,14 @@ begin
   GShellSpawnGate := Gate;
 end;
 
+var
+  GFgStartGate: TEvent = nil;   { SetForegroundStartGateForTests }
+
+procedure SetForegroundStartGateForTests(Gate: TEvent);
+begin
+  GFgStartGate := Gate;
+end;
+
 destructor TBgJob.Destroy;
 begin
   (* Wait for Execute to end before freeing what it uses. TThread.Destroy
@@ -1653,6 +1780,7 @@ begin
   end;
   { a job never started still owns its execute_code run }
   FreeAndNil(FExecRun);
+  FToolCalls.Free;
   { AtomicIncrement is dcc64's intrinsic (its InterlockedIncrement is in
     Winapi.Windows), as in PasClaw.Workflow.Store. }
   if (not Finished) and (not Suspended) then
@@ -1674,6 +1802,8 @@ begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FJobs := TList.Create;
+  FStarting := TStringList.Create;
+  FSendWhenStarted := TStringList.Create;
   FCtx  := ACtx;
   SetLength(FSpecs, Length(ASpecs));
   for i := 0 to High(ASpecs) do FSpecs[i] := ASpecs[i];
@@ -1723,8 +1853,53 @@ begin
     FLock.Leave;
   end;
   FJobs.Free;
+  FStarting.Free;
+  FSendWhenStarted.Free;
   FLock.Free;
   inherited Destroy;
+end;
+
+procedure TBackgroundSpawnCoordinator.BeginStart(const Key: string);
+var
+  i: Integer;
+begin
+  if Key = '' then Exit;
+  FLock.Enter;
+  try
+    i := FStarting.IndexOf(Key);
+    if i < 0 then FStarting.AddObject(Key, TObject(NativeInt(1)))
+    else FStarting.Objects[i] := TObject(NativeInt(FStarting.Objects[i]) + 1);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+(* The call has its job now, or failed before it had one. True when the
+   operator asked for "send to background" while it was starting. That
+   request covers every call of the chat that was starting then, so it is
+   forgotten only when the last of them is through. *)
+function TBackgroundSpawnCoordinator.EndStart(const Key: string): Boolean;
+var
+  i, N: Integer;
+begin
+  Result := False;
+  if Key = '' then Exit;
+  FLock.Enter;
+  try
+    Result := FSendWhenStarted.IndexOf(Key) >= 0;
+    i := FStarting.IndexOf(Key);
+    if i < 0 then Exit;
+    N := NativeInt(FStarting.Objects[i]) - 1;
+    if N > 0 then FStarting.Objects[i] := TObject(NativeInt(N))
+    else
+    begin
+      FStarting.Delete(i);
+      i := FSendWhenStarted.IndexOf(Key);
+      if i >= 0 then FSendWhenStarted.Delete(i);
+    end;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 procedure TBackgroundSpawnCoordinator.SetKey(const Key: string);
@@ -2328,6 +2503,9 @@ begin
     if Foreground then Inc(Job.FPins);
     FJobs.Add(Job);
     PruneHistory;
+    { Told before the thread starts, so its end can only be told after. }
+    Job.FWasForeground := Foreground;
+    Job.PublishWaiting(True);
     if Foreground then
       LogInfo('subagent spawn: handle=%s name=%s model=%s mode=%s tools=%d workspace=%s (the turn waits on it)',
               [Job.FHandle, SubagentDisplayName(AgentName, Opt.Persona), Model,
@@ -2454,12 +2632,33 @@ function TBackgroundSpawnCoordinator.RunForeground(const Ctx: TSubagentContext;
   const Opt: TSpawnOptions; out ErrMsg: string): string;
 var
   Job: TBgJob;
+  Key, Dummy: string;
+  Started, SendNow: Boolean;
+  Hs: TStringArray;
+  Outcome: TBgDetachOutcome;
 begin
   Result := '';
   ErrMsg := '';
-  if not StartSubagent(Ctx, Spec, 'spawn', AgentName, Prompt, Model, Worktree, Opt,
-                       True, Job, ErrMsg) then
-    Exit;
+  { Starting can take a while (a worktree is a git checkout). The operator
+    may ask for "send to background" meanwhile: it is sent the moment it
+    has started, and this call returns saying so. }
+  Key := CallerChat;
+  BeginStart(Key);
+  Started := False;
+  SendNow := False;
+  try
+    Started := StartSubagent(Ctx, Spec, 'spawn', AgentName, Prompt, Model, Worktree,
+                             Opt, True, Job, ErrMsg);
+  finally
+    SendNow := EndStart(Key);
+  end;
+  if not Started then Exit;
+  if SendNow then
+  begin
+    Hs := nil;
+    Outcome := bdoNotFound;
+    DetachJobs('', Job.FHandle, Hs, Outcome, Dummy);
+  end;
   Result := WaitForeground(Job, 'spawn', ErrMsg);
 end;
 
@@ -2547,7 +2746,7 @@ procedure TBackgroundSpawnCoordinator.DetachJobs(const Session, Handle: string;
 var
   i: Integer;
   J: TBgJob;
-  Match, Fg: Boolean;
+  Match, Fg, Sent: Boolean;
   St: TBgJobState;
 
   procedure Note(O: TBgDetachOutcome; const Why: string);
@@ -2573,13 +2772,24 @@ begin
       try
         Fg := J.FForeground;
         St := J.FState;
+        Sent := J.FDetached;
       finally
         J.FStateLock.Leave;
       end;
       if not Fg then
       begin
-        if Handle <> '' then
-          Note(bdoNotForeground, 'job ' + J.FHandle + ' is already in the background');
+        { Named, or one of this chat's the operator has sent already and
+          that is still at work: a second press is told so. A job that was
+          started in the background is not what a chat's press is about. }
+        if St <> bjRunning then
+        begin
+          if Handle <> '' then
+            Note(bdoNotRunning, 'Job ' + J.FHandle + ' has already finished.');
+        end
+        else if Handle <> '' then
+          Note(bdoNotForeground, 'Job ' + J.FHandle + ' is already in the background.')
+        else if Sent then
+          Note(bdoNotForeground, 'It is already in the background (' + J.FHandle + ').');
         Continue;
       end;
       if St <> bjRunning then
@@ -2587,28 +2797,45 @@ begin
         { Named: say so. Swept up by its chat: a finished `spawn` kept
           for follow-ups is not something that was asked about. }
         if Handle <> '' then
-          Note(bdoNotRunning, 'job ' + J.FHandle + ' has already finished');
+          Note(bdoNotRunning, 'Job ' + J.FHandle + ' has already finished.');
         Continue;
       end;
       { It takes a background slot from now on. }
       if SlotsInUse >= MaxJobs then
       begin
-        Note(bdoAtCap, Format('%d background job(s) already running (cap %d); ' +
-                              'wait for one to finish, or stop one', [SlotsInUse, MaxJobs]));
+        Note(bdoAtCap, Format('The background is full: %d job(s) running, and %d is ' +
+                              'the limit. Wait for one to finish, or stop one.',
+                              [SlotsInUse, MaxJobs]));
         Continue;
       end;
       J.FStateLock.Enter;
       try
         J.FForeground := False;
-        { an execute_code script: its turn moves on, and so the `tool`
-          calls it makes from now on are refused (TExecuteCodeRun) }
-        if J.FExecRun <> nil then J.FExecRun.SentToBackground;
+        J.FDetached := True;
+        (* An execute_code script: its turn moves on. Its `tool` calls go
+           on, answering to this job from now on (TExecuteCodeRun) -- for
+           the conversation's own script. A subagent's script reaches the
+           subagent's own tool set, which is freed when the subagent ends,
+           so its calls are refused instead. *)
+        if J.FExecRun <> nil then
+          J.FToolsOn := J.FExecRun.SentToBackground(J.FHandle, J.ToolsStopped,
+            J.NoteToolCall, J.FExecRun.ToolRegistry = FCtx.ParentRegistry);
       finally
         J.FStateLock.Leave;
       end;
       SetLength(Handles, Length(Handles) + 1);
       Handles[High(Handles)] := J.FHandle;
-      LogInfo('subagent spawn: handle=%s sent to the background', [J.FHandle]);
+      J.PublishWaiting(False);
+      LogInfo('background jobs: handle=%s sent to the background by the operator', [J.FHandle]);
+    end;
+    { Nothing of that chat is waited on, but a call that will be is on its
+      way: it goes the moment it has started (EndStart). }
+    if (Handle = '') and (Session <> '') and (Length(Handles) = 0) and
+       (Outcome = bdoNotFound) and (FStarting.IndexOf(Session) >= 0) then
+    begin
+      if FSendWhenStarted.IndexOf(Session) < 0 then FSendWhenStarted.Add(Session);
+      Outcome := bdoPending;
+      Msg := 'It is still starting; it goes to the background as soon as it has started.';
     end;
   finally
     FLock.Leave;
@@ -2637,8 +2864,8 @@ end;
        a [background shell results] block when it ends;
      - the turn is stopped: the command is killed with it.
 
-   Only for the local backend, where there is a process of ours to keep
-   running and to kill; a docker backend's command runs the usual way. *)
+   On every shell backend. Off the local one there is no process of ours
+   to kill: see RunCommandForeground. *)
 function TBackgroundSpawnCoordinator.RunShellForeground(const Cmd, WorkDir: string;
   out ExitCode: Integer; out Output: string): TShellRunOutcome;
 begin
@@ -2664,8 +2891,7 @@ end;
 
 (* One execute_code script as a job its call waits on -- the same job, the
    same Background list entry and the same three endings as a shell_exec
-   command (RunCommandForeground). Declined (the call runs the script the
-   usual way) off the local backend. *)
+   command (RunCommandForeground), on every shell backend. *)
 function TBackgroundSpawnCoordinator.RunExecCodeForeground(const Cmd, WorkDir: string;
   Run: TExecuteCodeRun; out ExitCode: Integer; out Output: string): TShellRunOutcome;
 begin
@@ -2682,10 +2908,16 @@ begin
   Result := 'execute_code (' + Lang + '): ' + C;
 end;
 
-function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
+function ExecuteCodeHandOffText(const Handle, SoFar: string; ToolsOn: Boolean): string;
 var
-  Shown: string;
+  Shown, Tools: string;
 begin
+  if ToolsOn then
+    Tools := 'Its `tool` calls keep working there, under this chat''s rules as they ' +
+             'are at each call (one that needs the user''s say-so is put to them, and ' +
+             'refused if nobody answers).'
+  else
+    Tools := 'Its `tool` calls are refused from now on.';
   if SoFar = '' then Shown := '(nothing yet)' else Shown := SoFar;
   Result := Format('execute_code is still running in the background as job %s -- ' +
                    'the operator sent it there. Its output so far:' + sLineBreak +
@@ -2694,8 +2926,8 @@ begin
                    'automatically when it finishes (a [background shell results] ' +
                    'block). Carry on with the rest of the task without it -- do not ' +
                    'run it again. spawn_status("%s") checks on it, spawn_wait("%s") ' +
-                   'waits for it, spawn_cancel("%s") kills it. Its `tool` calls are ' +
-                   'refused from now on.', [Handle, Shown, Handle, Handle, Handle]);
+                   'waits for it, spawn_cancel("%s") stops it. %s',
+                   [Handle, Shown, Handle, Handle, Handle, Tools]);
 end;
 
 (* What an execute_code script sent to the background has printed so far:
@@ -2722,15 +2954,28 @@ var
   Backend: IShellBackend;
   Job: TBgJob;
   St: TBgJobState;
-  Fg: Boolean;
-  Handle, Res, Err, Dummy: string;
+  Fg, Local, ToolsOn: Boolean;
+  Handle, Res, Err, Dummy, Key: string;
   P: Integer;
+  Hs: TStringArray;
+  DetOutcome: TBgDetachOutcome;
 begin
   Result := sroDeclined;
   ExitCode := -1;
   Output := '';
+  (* Any backend. A command in a container used to be declined here and run
+     the usual way, outside the jobs: the chat still showed "Send to
+     background" on its line, and the gateway, finding no job, answered that
+     no subagent was running. It is a job now on every backend. What
+     differs off the local one (FLocalShell False) is that there is no
+     process of ours to kill: the job runs the backend's own Exec, its
+     output arrives when it ends rather than as it is printed, and stopping
+     it only stops waiting for it. *)
   Backend := GetActiveShellBackend;
-  if not ((Backend = nil) or SameText(Backend.Name, 'local')) then Exit;
+  Local := (Backend = nil) or SameText(Backend.Name, 'local');
+  Key := CallerChat;
+  BeginStart(Key);
+  if GFgStartGate <> nil then GFgStartGate.WaitFor(10000);
 
   FLock.Enter;
   try
@@ -2749,7 +2994,7 @@ begin
       Job.FExecRun   := Run;
     end;
     Job.FWorkDir   := WorkDir;
-    Job.FLocalShell := True;
+    Job.FLocalShell := Local;
     { on this thread: shell_exec's own timeout_sec is a thread-scoped override }
     Job.FTimeoutMs := ToolShellTimeoutMs;
     Job.FState     := bjRunning;
@@ -2766,9 +3011,19 @@ begin
     FJobs.Add(Job);
     PruneHistory;
     Handle := Job.FHandle;
+    { Told before the thread starts, so its end can only be told after. }
+    Job.FWasForeground := True;
+    Job.PublishWaiting(True);
     Job.Start;
   finally
     FLock.Leave;
+  end;
+  { "Send to background" asked for while this was starting: sent now. }
+  if EndStart(Key) then
+  begin
+    Hs := nil;
+    DetOutcome := bdoNotFound;
+    DetachJobs('', Handle, Hs, DetOutcome, Dummy);
   end;
 
   repeat
@@ -2790,8 +3045,13 @@ begin
         output so far is copied while the job is still pinned: once the
         pin goes, a prune (it may finish at any moment) can free it, so
         Job is not touched after the Dec. }
+      ToolsOn := False;
       if Run <> nil then
+      begin
         Res := LiveOutputSoFar(Job, ExecuteCodeSoFarChars);
+        Job.FStateLock.Enter;
+        try ToolsOn := Job.FToolsOn; finally Job.FStateLock.Leave; end;
+      end;
       FLock.Enter;
       try
         Dec(Job.FPins);
@@ -2800,7 +3060,7 @@ begin
       end;
       if Run <> nil then
       begin
-        Output := ExecuteCodeHandOffText(Handle, Res);
+        Output := ExecuteCodeHandOffText(Handle, Res, ToolsOn);
         LogInfo('execute_code: handle=%s sent to the background', [Handle]);
         Exit(sroHandedOff);
       end;
@@ -2821,7 +3081,11 @@ begin
       CancelJob(Handle, Dummy);
       ReleaseForeground(Job);
       ExitCode := 130;
-      Output := 'stopped with the turn: the command was killed';
+      if Local then
+        Output := 'stopped with the turn: the command was killed'
+      else
+        Output := 'stopped with the turn: its result is discarded (the command ' +
+                  'runs in the shell backend and is not killed from here)';
       Exit(sroRan);
     end;
     Sleep(25);
@@ -2846,7 +3110,12 @@ begin
       ExitCode := 130;
       P := Pos(#10, Res);
       if P > 0 then Output := Copy(Res, P + 1, MaxInt) else Output := '';
-      Output := Output + ' (stopped from the Background view)';
+      if Local then
+        Output := Output + ' (stopped from the Background view)'
+      else
+        Output := Output + ' (stopped from the Background view: its result is ' +
+                  'discarded; the command runs in the shell backend and is not ' +
+                  'killed from here)';
     end;
   end;
   Result := sroRan;
@@ -3122,6 +3391,12 @@ begin
       if Job.FState = bjRunning then
       begin
         Job.FState := bjCancelled;
+        { stopped: nothing to send to the background any more (a command in
+          a shell backend may run on for a long time before its thread says so) }
+        Job.PublishWaiting(False);
+        { an execute_code script: no tool call is made for it from now on,
+          whether or not its process can be killed from here }
+        if Job.FExecRun <> nil then Job.FExecRun.JobStopped;
         if (Job.FKind = bjkShell) and Job.FLocalShell then
         begin
           { A shell job on the local backend has a process to kill. The
@@ -3301,6 +3576,10 @@ begin
     { A `spawn` that finished while its turn waited is kept, and is an
       ordinary finished job to a viewer. }
     Info.Foreground    := J.FForeground and (J.FFinishedAt = 0);
+    Info.Detached      := J.FDetached;
+    Info.ToolsOn       := J.FToolsOn and (J.FState = bjRunning);
+    Info.ToolCallCount := J.FToolCallCount;
+    if J.FToolCalls <> nil then Info.ToolCalls := J.FToolCalls.Text;
     if J.FKind = bjkSubagent then
     begin
       Info.Mode := ModeName(J.FMode);
@@ -3654,6 +3933,8 @@ begin
     if How.Foreground then Inc(Job.FPins);
     FJobs.Add(Job);
     Registered := True;
+    Job.FWasForeground := How.Foreground;
+    Job.PublishWaiting(True);
     Job.PersistStart;   { before it can finish; see StartSubagent }
     if Old.FSaveLost or (Old.FPersist and not Job.FPersist) then
     begin
@@ -4012,6 +4293,22 @@ begin
   end;
 end;
 
+function CancelBackgroundScriptsOf(const Session: string): Integer;
+var
+  Jobs: TBgJobInfoArray;
+  i: Integer;
+  Msg: string;
+begin
+  Result := 0;
+  if Session = '' then Exit;
+  Jobs := ListBackgroundJobs;
+  for i := 0 to High(Jobs) do
+    if (Jobs[i].Session = Session) and (Jobs[i].State = 'running') and
+       (Jobs[i].Kind = 'shell') and (Jobs[i].AgentName = 'execute_code') then
+      if CancelBackgroundJob(Jobs[i].Handle, Msg) in [bcoKilled, bcoAdvisory] then
+        Inc(Result);
+end;
+
 function ContinueBackgroundJob(const Handle, Text: string;
                                out NewHandle, Msg: string): TBgContinueOutcome;
 var
@@ -4053,7 +4350,7 @@ begin
   if GMapLock = nil then Exit;
   if (Handle = '') and (Session = '') then
   begin
-    Msg := 'name a job, or the chat whose running subagent to send';
+    Msg := 'Name a job, or the chat whose waiting subagent or command to send.';
     Exit;
   end;
   L := TList.Create;
@@ -4077,8 +4374,21 @@ begin
   end
   else if Result = bdoNotFound then
   begin
-    if Handle <> '' then Msg := 'no job with handle ' + Handle
-    else Msg := 'no subagent is running in this chat''s turn';
+    if Handle <> '' then Msg := 'There is no job with the handle ' + Handle + '.'
+    else Msg := BgNothingWaitingText;
+  end;
+end;
+
+function BgDetachReason(Outcome: TBgDetachOutcome; ByHandle: Boolean): string;
+begin
+  case Outcome of
+    bdoDetached:      Result := '';
+    bdoNotForeground: Result := 'background';
+    bdoNotRunning:    Result := 'finished';
+    bdoAtCap:         Result := 'at_cap';
+    bdoPending:       Result := 'starting';
+  else
+    if ByHandle then Result := 'not_found' else Result := 'nothing_waiting';
   end;
 end;
 
@@ -4112,7 +4422,7 @@ begin
     Msg := Msg + ' -- the turn carries on, and its result comes back when it is done';
   end
   else if Msg = '' then
-    Msg := 'no subagent is running';
+    Msg := 'nothing is waiting on a subagent or a command';
 end;
 
 function BackgroundCarryOnLine(const Agents, Handles: array of string): string;

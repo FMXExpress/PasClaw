@@ -544,6 +544,11 @@ type
     FChatBgButton: TButton;
     FChatBgSending: Boolean;
     FChatBgNote: string;
+    { the note clears itself then (ChatSpawnTick) }
+    FChatBgNoteUntil: TDateTime;
+    { bumped when what the turn waits on is known to have changed: an
+      answer the gateway gave before that is dropped }
+    FChatSpawnGen: Integer;
     FChatBgNoteErr: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
@@ -1621,6 +1626,7 @@ type
     procedure BgAwayCarryOn(const Text: string);
     procedure ChatBgSendClick(Sender: TObject);
     procedure ChatSpawnTrack(const ToolJson: string);
+    procedure PaintBgSendButton(Button: TButton);
     procedure ChatSpawnTick(Sender: TObject);
     procedure BgCopyClick(Sender: TObject);
     procedure BgMessageKeyDown(Sender: TObject; var Key: Word;
@@ -2393,8 +2399,8 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..30] of string = (
-    'attachtoolbutton', 'checktoolbutton', 'closetoolbutton',
+  PASCLAW_ONLY_LOOKUPS: array[0..31] of string = (
+    'attachtoolbutton', 'backgroundtoolbutton', 'checktoolbutton', 'closetoolbutton',
     'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
     'efforttoolbutton',
     'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
@@ -3565,6 +3571,16 @@ begin
       V := Job.GetValue('agent');
       if V is TJSONString then
         Agent := Trim(V.Value);
+      { a command, not a subagent: named as the composer's status line
+        names one ('script' = an execute_code script) }
+      V := Job.GetValue('kind');
+      if (V is TJSONString) and (V.Value = 'shell') then
+      begin
+        if Agent = 'execute_code' then
+          Agent := 'script'
+        else
+          Agent := 'shell command';
+      end;
       Exit(True);
     end;
   finally
@@ -8684,16 +8700,16 @@ begin
   { While the turn waits on a subagent (a `spawn` call with no result
     yet), the turn can stop waiting for it: the subagent goes on as a
     background job, and its result comes back to this chat when it is
-    done. Shown only then (UpdateComposerState). 'noicon': the caption is
-    the button, and its hint says what happens. }
+    done. Shown only while the gateway lists such a job (ChatSpawnTick,
+    UpdateComposerState). An icon, like the composer's other buttons
+    (PaintBgSendButton); its hint and accessible name say what it does. }
   FChatBgButton := TButton.Create(Self);
   FChatBgButton.Parent := SendPanel;
   FChatBgButton.Align := TAlignLayout.Right;
-  FChatBgButton.Width := 150;
-  FChatBgButton.Text := 'Send to background';
+  FChatBgButton.Width := BG_SEND_TEXT_W;
+  FChatBgButton.Text := BG_SEND_CAPTION;
   FChatBgButton.TagString := 'noicon';
-  FChatBgButton.Hint := 'Let the chat carry on without waiting; the result ' +
-    'comes back when the subagent or command is done';
+  FChatBgButton.Hint := BG_SEND_HINT;
   FChatBgButton.ShowHint := True;
   FChatBgButton.Visible := False;
   FChatBgButton.OnClick := ChatBgSendClick;
@@ -24785,11 +24801,10 @@ begin
   FBgDetachButton := TButton.Create(Self);
   FBgDetachButton.Parent := ActionRow;
   FBgDetachButton.Align := TAlignLayout.Right;
-  FBgDetachButton.Width := 150;
-  FBgDetachButton.Text := 'Send to background';
+  FBgDetachButton.Width := BG_SEND_TEXT_W;
+  FBgDetachButton.Text := BG_SEND_CAPTION;
   FBgDetachButton.TagString := 'noicon';
-  FBgDetachButton.Hint := 'Its chat carries on without waiting; the result ' +
-    'goes to it when the subagent is done';
+  FBgDetachButton.Hint := BG_SEND_HINT;
   FBgDetachButton.ShowHint := True;
   FBgDetachButton.Visible := False;
   FBgDetachButton.OnClick := BgDetachClick;
@@ -25288,6 +25303,8 @@ begin
             FBgMessageEdit.Enabled := J.CanMessage;
             FBgDetachButton.Visible := CanDetach;
             FBgDetachButton.Enabled := CanDetach;
+            if CanDetach then
+              PaintBgSendButton(FBgDetachButton);
             FBgOpenRunning := J.State = 'running';
           finally
             Root.Free;
@@ -25533,15 +25550,18 @@ begin
         procedure
         var
           Handles: TArray<string>;
+          Reason: string;
           Root: TJSONValue;
         begin
           SetLength(Handles, 0);
+          Reason := '';
           Root := nil;
           if ErrorText = '' then
             Root := TJSONObject.ParseJSONValue(Text);
           try
             if Root is TJSONObject then
             begin
+              Reason := JsonAsString(TJSONObject(Root), 'reason');
               if IsHttpOk(Status) then
                 Handles := JsonStringItems(TJSONObject(Root), 'detached')
               else
@@ -25552,9 +25572,17 @@ begin
           finally
             Root.Free;
           end;
-          if ErrorText <> '' then
+          if (ErrorText <> '') and (Reason <> '') then
           begin
-            ShowTabNotice('background', 'Not sent to the background: ' + ErrorText);
+            { the gateway's own sentence: it finished, or it is in the
+              background already, or the background is full. Not a fault. }
+            ShowTabNotice('background', ErrorText, False);
+            if Handle = FBgOpenHandle then
+              FBgDetachButton.Enabled := True;
+          end
+          else if ErrorText <> '' then
+          begin
+            ShowTabNotice('background', 'It was not sent: ' + ErrorText);
             { the reload below says whether it still can go; until then
               the button is not left dead }
             if Handle = FBgOpenHandle then
@@ -25569,7 +25597,7 @@ begin
             end;
             BgAwayAdd(JobSession, Handles);
             ShowTabNotice('background', 'Sent to the background. Its chat ' +
-              'carries on; the result goes to it when the subagent is done.', False);
+              'carries on; the result goes to it when it is done.', False);
           end;
           FBgOpenRunning := True;   { look once more, as it settles }
           BgRefresh;
@@ -25577,10 +25605,31 @@ begin
     end);
 end;
 
+procedure TMasterDetailForm.PaintBgSendButton(Button: TButton);
+(* Send to background as an icon: the web UI's glyph (i-bg-send, written
+   into the style books by scripts/gen-studio-icons.py as
+   backgroundtoolbutton), the hint that says what it does, and no caption.
+   Where the style has no such glyph, or icons are switched off, it shows
+   its words instead and is as wide as they need: the width is put back
+   first because SetIconFace only ever narrows a button. Called whenever
+   the button is shown, so a change of theme or of the icons preference is
+   picked up. *)
+begin
+  if Button = nil then
+    Exit;
+  Button.Width := BG_SEND_TEXT_W;
+  SetIconButton(Button, 'backgroundtoolbutton', BG_SEND_HINT, BG_SEND_CAPTION);
+end;
+
 procedure TMasterDetailForm.ChatSpawnTrack(const ToolJson: string);
-{ The running turn's tool side-channel changed: is it waiting on a
-  subagent now? Send to background is offered while it is. What came of
-  an earlier send is dropped once the subagent waited on changes. }
+(* The running turn's tool side-channel changed. It does not decide whether
+   Send to background is offered: the gateway does (ChatSpawnTick), because
+   "a call with no result yet" is not "a job the turn waits on" -- a call
+   still asking permission, one that failed before it started, one already
+   sent or finished all read as open here, and the gateway then refused the
+   send. What it is good for: a call that just opened is a reason to ask the
+   gateway now rather than at the next tick, and no open call at all takes
+   the offer away at once. *)
 var
   Agent: string;
   Open: Boolean;
@@ -25588,26 +25637,29 @@ begin
   if not FSending then
     Exit;
   Open := OpenSpawnAgent(ToolJson, Agent);
-  if (Open = FChatSpawnOpen) and (Agent = FChatSpawnAgent) then
+  if Open then
+  begin
+    if not FChatSpawnOpen then
+      ChatSpawnTick(nil);
     Exit;
-  FChatSpawnOpen := Open;
-  FChatSpawnAgent := Agent;
-  FChatBgNote := '';
-  FChatBgNoteErr := False;
+  end;
+  if not FChatSpawnOpen then
+    Exit;
+  Inc(FChatSpawnGen);   { an answer on its way is about the call that closed }
+  FChatSpawnOpen := False;
+  FChatSpawnAgent := '';
   UpdateComposerState;
 end;
 
 procedure TMasterDetailForm.ChatSpawnTick(Sender: TObject);
-(* While a turn runs: is it waiting on a subagent? Asked of the gateway --
-   a job of this chat it can stop waiting on -- as well as read off the
-   stream's tool side-channel (ChatSpawnTrack), which says so first where
-   it arrives as it is sent. It does not everywhere: WinHTTP under Wine
-   hands over a stream's last chunk only once the next one comes, and while
-   the subagent works the next one does not come. This only ever offers
-   Send to background; the side-channel's result, Send to background itself
-   and the turn's end take the offer away. *)
+(* While a turn runs: is it waiting on a subagent or a command it can stop
+   waiting on? Asked of the gateway (GET /v1/background: a job of this chat
+   with "can_detach"), every tick, and its answer is the offer -- both ways:
+   it appears when the gateway lists such a job and goes when it no longer
+   does. Send to background itself and the turn's end take it away too. *)
 var
   Base: string;
+  Gen: Integer;
   SessionId: string;
   Token: string;
 begin
@@ -25616,44 +25668,60 @@ begin
     FChatSpawnTimer.Enabled := False;
     Exit;
   end;
-  if FChatSpawnPolling or FChatSpawnOpen or FChatAbort or
+  { a note about the last press has had its time }
+  if (FChatBgNote <> '') and (Now >= FChatBgNoteUntil) then
+  begin
+    FChatBgNote := '';
+    UpdateComposerState;
+  end;
+  if FChatSpawnPolling or FChatBgSending or FChatAbort or
     (FChatTurnSessionId = '') then
     Exit;
   SessionId := FChatTurnSessionId;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
+  Gen := FChatSpawnGen;
   FChatSpawnPolling := True;
   TTask.Run(
     procedure
     var
       Agent: string;
       Found: Boolean;
+      Known: Boolean;
       Status: Integer;
       Text: string;
     begin
       Found := False;
+      Known := False;
       Agent := '';
       try
         Text := HttpText(Base, Token, '', 'GET', '/v1/background', '', '',
           'application/json', Status);
         if IsHttpOk(Status) then
+        begin
+          Known := True;
           Found := DetachableSpawnAgent(Text, SessionId, Agent);
+        end;
       except
-        Found := False;
+        Known := False;
       end;
       TThread.Queue(nil,
         procedure
         begin
           FChatSpawnPolling := False;
-          if Found and FSending and (not FChatSpawnOpen) and
-            (not FChatAbort) and (FChatTurnSessionId = SessionId) then
-          begin
-            FChatSpawnOpen := True;
-            FChatSpawnAgent := Agent;
-            FChatBgNote := '';
-            FChatBgNoteErr := False;
-            UpdateComposerState;
-          end;
+          { no answer: what is shown stays; an answer from before a press
+            or a closed call is about something that has moved on }
+          if (not Known) or (Gen <> FChatSpawnGen) or (not FSending) or
+            FChatAbort or FChatBgSending or (FChatTurnSessionId <> SessionId) then
+            Exit;
+          if (Found = FChatSpawnOpen) and ((not Found) or (Agent = FChatSpawnAgent)) then
+            Exit;
+          FChatSpawnOpen := Found;
+          if Found then
+            FChatSpawnAgent := Agent
+          else
+            FChatSpawnAgent := '';
+          UpdateComposerState;
         end);
     end);
 end;
@@ -25691,10 +25759,11 @@ begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
   FChatBgSending := True;
+  Inc(FChatSpawnGen);
   FChatBgNote := '';
   FChatBgNoteErr := False;
   UpdateComposerState;
-  SetStatus('sending the subagent to the background...');
+  SetStatus('sending it to the background...');
   TTask.Run(
     procedure
     var
@@ -25716,18 +25785,29 @@ begin
           Handles: TArray<string>;
           I: Integer;
           Names: string;
+          Pending: Boolean;
+          Reason: string;
           Root: TJSONValue;
+          What: string;
         begin
           FChatBgSending := False;
+          Inc(FChatSpawnGen);
           SetLength(Handles, 0);
+          Pending := False;
+          Reason := '';
           Root := nil;
           if ErrorText = '' then
             Root := TJSONObject.ParseJSONValue(Text);
           try
             if Root is TJSONObject then
             begin
+              { why nothing was sent, as a word to act on (not the sentence) }
+              Reason := JsonAsString(TJSONObject(Root), 'reason');
               if IsHttpOk(Status) then
-                Handles := JsonStringItems(TJSONObject(Root), 'detached')
+              begin
+                Handles := JsonStringItems(TJSONObject(Root), 'detached');
+                Pending := TJSONObject(Root).GetValue('pending') is TJSONTrue;
+              end
               else
                 ErrorText := JsonAsString(TJSONObject(Root), 'error');
             end;
@@ -25736,11 +25816,35 @@ begin
           finally
             Root.Free;
           end;
-          if ErrorText <> '' then
+          if (FChatSpawnAgent = 'shell command') or (FChatSpawnAgent = 'script') then
+            What := 'command'
+          else
+            What := 'subagent';
+          FChatBgNoteUntil := IncSecond(Now, 6);
+          if Pending then
           begin
-            { 404: nothing waited on any more (it just finished); 409: it is
-              in the background already, or the background is full }
-            FChatBgNote := 'Not sent to the background: ' + ErrorText;
+            { not a job yet: the gateway sends it the moment it has started }
+            FChatBgNote := BgSendRefusalText('starting', '', What);
+            FChatBgNoteErr := False;
+          end
+          else if (ErrorText <> '') and (Reason <> '') then
+          begin
+            (* The gateway says why, and none of its reasons is a fault: it
+               had finished, it is in the background already, or the
+               background is full. A line that says so and goes away, and
+               -- but for a full background -- the button with it. *)
+            FChatBgNote := BgSendRefusalText(Reason, ErrorText, What);
+            FChatBgNoteErr := False;
+            if Reason <> 'at_cap' then
+            begin
+              FChatSpawnOpen := False;
+              FChatSpawnAgent := '';
+            end;
+          end
+          else if ErrorText <> '' then
+          begin
+            { no word from the gateway: the request itself failed }
+            FChatBgNote := 'It was not sent: ' + ErrorText;
             FChatBgNoteErr := True;
           end
           else
@@ -25758,6 +25862,9 @@ begin
             FChatBgNote := 'Sent ' + Names + ' to the background; the chat ' +
               'carries on';
             FChatBgNoteErr := False;
+            { it is not waited on any more: the offer goes with it }
+            FChatSpawnOpen := False;
+            FChatSpawnAgent := '';
           end;
           SetStatus(FChatBgNote);
           UpdateComposerState;
@@ -41928,8 +42035,9 @@ begin
   if FChatBgButton <> nil then
   begin
     FChatBgButton.Visible := FSending and FChatSpawnOpen and not FChatAbort;
-    FChatBgButton.Enabled := (not FChatBgSending) and
-      ((FChatBgNote = '') or FChatBgNoteErr);
+    FChatBgButton.Enabled := not FChatBgSending;
+    if FChatBgButton.Visible then
+      PaintBgSendButton(FChatBgButton);
   end;
 
   if FAttachButton <> nil then
@@ -41949,11 +42057,12 @@ begin
         StatusColor := UI_WARN;
         StatusText := 'Stopping current run';
       end
-      else if FChatSpawnOpen and FChatBgSending then
+      else if FChatBgSending then
         StatusText := 'Sending it to the background' + TEXT_ELLIPSIS
-      else if FChatSpawnOpen and (FChatBgNote <> '') then
+      else if FChatBgNote <> '' then
       begin
-        { what came of Send to background, while the turn still waits }
+        { what came of Send to background: a line that clears itself
+          (ChatSpawnTick), an error's colour only for a request that failed }
         if FChatBgNoteErr then
           StatusColor := UI_WARN;
         StatusText := FChatBgNote;

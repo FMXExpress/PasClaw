@@ -554,6 +554,18 @@
   .row.ask .bub{flex:1;display:flex;flex-direction:column;gap:.5rem;white-space:normal}
   .ask-card{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:.6rem .75rem}
   .ask-card.done{border-color:var(--border);background:var(--surface-2);opacity:.85}
+  /* A question from a script that runs in the background: no turn's reply
+     to draw it under, so it sits above the message box, in any chat. */
+  #job-asks{flex:none;display:flex;flex-direction:column;gap:.5rem;width:100%;max-width:var(--chat-w,60rem);
+    margin:0 auto;padding:.25rem 1rem .5rem;max-height:40vh;overflow:auto}
+  #job-asks[hidden]{display:none}
+  .ask-card .ask-from{font-size:12px;color:var(--text-2);margin-bottom:.25rem}
+  .bg-calls{width:100%;max-width:60rem;margin:.5rem auto 0;font-size:12.5px}
+  .bg-calls summary{cursor:pointer;color:var(--text-2)}
+  .bg-calls ol{margin:.35rem 0 0;padding-left:1.4rem}
+  .bg-calls li{margin:.15rem 0}
+  .bg-calls code{font:12px/1.5 var(--mono)}
+  .bg-calls .refused{color:var(--warn)}
   #voice-ask{margin:0 0 .45rem}
   #voice-ask[hidden]{display:none}
   /* Voice and Dictate are icons only: what they are doing shows in their
@@ -729,7 +741,13 @@
   /* Send to background, on the line of a command that is running: there
      when the line is pointed at or the button has the keyboard; always on
      a screen with no pointer to hover with */
-  .run-status .rs-bg,.run-status .rs-stop{opacity:0;border-color:transparent;padding:.1rem .45rem;font-size:12px;transition:opacity .12s}
+  .run-status .rs-bg,.run-status .rs-stop{opacity:0;border-color:transparent;padding:.2rem;font-size:12px;transition:opacity .12s}
+  .run-status .rs-bg svg.ic,.run-status .rs-stop svg.ic,.bg-send .icon-btn svg.ic{vertical-align:0}
+  .run-status .rs-bg[disabled],.run-status .rs-stop[disabled],.bg-send .icon-btn[disabled]{color:var(--text-3);cursor:default;background:transparent}
+  .run-status .rs-bg[aria-busy=true],.run-status .rs-stop[aria-busy=true],.bg-send .icon-btn[aria-busy=true]{cursor:wait}
+  .run-status .rs-bg[aria-busy=true] svg.ic,.run-status .rs-stop[aria-busy=true] svg.ic,
+  .bg-send .icon-btn[aria-busy=true] svg.ic{animation:typingPulse 1.4s ease-in-out infinite}
+  @media (prefers-reduced-motion:reduce){.run-status .icon-btn[aria-busy=true] svg.ic,.bg-send .icon-btn[aria-busy=true] svg.ic{animation:none}}
   .run-status:hover .rs-bg,.run-status .rs-bg:focus-visible,.run-status .rs-bg[disabled],
   .run-status:hover .rs-stop,.run-status .rs-stop:focus-visible,.run-status .rs-stop[disabled]{opacity:1}
   .run-status .rs-bg[hidden],.run-status .rs-stop[hidden]{display:none}
@@ -2264,8 +2282,9 @@
   .bg-send{display:flex;align-items:center;gap:.6rem;margin:.6rem 0 0;padding:.4rem .4rem .4rem .7rem;
            border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:.85rem;color:var(--text-2)}
   .bg-send .bg-send-what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .bg-send.err .bg-send-what{color:var(--danger)}
   .bg-send button{flex:none}
+  .bg-send .icon-btn{border-color:transparent;padding:.3rem}
+  .bg-send .icon-btn:hover:not([disabled]){background:var(--surface-3)}
   .bg-empty{margin:2.5rem .6rem;text-align:left;max-width:26rem;line-height:1.55;padding:0 .4rem}
   .bg-empty b{display:block;color:var(--text);font-size:13.5px;margin-bottom:.35rem}
   .bg-empty p{margin:.4rem 0}
@@ -3402,6 +3421,9 @@
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
   <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.75 3.5 5.25 8l4.5 4.5"/></symbol>
   <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.5"/></symbol>
+  <!-- Send to background: the card in front, an arrow from it to the card behind.
+       The same path data draws the FMX desktops' button (BG_SEND_ICON_PATH). -->
+  <symbol id="i-bg-send" viewBox="0 0 16 16"><rect x="2.25" y="6.25" width="7.5" height="7.5" rx="1.5"/><path d="M6.25 3.75a1.5 1.5 0 0 1 1.5-1.5h4.5a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1-1.5 1.5"/><path d="M4.5 11.5l3-3M5.25 8.5H7.5v2.25"/></symbol>
   <symbol id="i-pin" viewBox="0 0 16 16"><path d="M5.5 2.25h5M6.25 2.25v3.6L4.25 9.25h7.5l-2-3.4v-3.6M8 9.25v4.5"/></symbol>
   <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></symbol>
   <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9M6.75 6.75v4M9.25 6.75v4"/></symbol>
@@ -3537,6 +3559,7 @@
           aria-label="Show or hide the details column" title="Details: app, background work, context, parameters (Ctrl+.)"><svg class="ic" aria-hidden="true"><use href="#i-chat-panel-right"/></svg></button>
       </div>
       <div id="log"></div>
+      <div id="job-asks" hidden></div>
       <div class="chat-empty" id="chat-empty">
         <span class="chat-empty-mark"><svg class="ic" aria-hidden="true"><use href="#i-chat-bubble"/></svg></span>
         <h2 class="chat-empty-title">What are we working on?</h2>
@@ -8320,60 +8343,255 @@ function paintRun(run) {
   if (stick) log.scrollTop = log.scrollHeight;
 }
 
-/* ---- Send a running subagent to the background ----
-   While the turn waits on a `spawn` -- a call with no result yet -- a bar
-   under the reply offers to send that subagent to the background: the
-   gateway stops the turn waiting (POST /v1/background/detach), the call
-   comes back saying where the subagent went, and the turn carries on. When
-   the subagent is done its result goes to this chat: folded into a turn
-   still running, else the chat carries on by itself (bgAwayCheck). */
-function runOpenSpawn(run) {
-  const open = pairToolDetails(run.tools).filter(p => p.name === "spawn" && p.result === undefined && p.err === undefined);
-  return open.length ? open[open.length - 1] : null;
+/* ---- Send what a turn waits on to the background ----
+   While a turn waits on a subagent (a `spawn`, or a `spawn_send` that
+   waits) a bar under the reply names it and offers to send it to the
+   background; while it waits on a command (shell_exec, an execute_code
+   script) the status line does. The gateway stops the turn waiting (POST
+   /v1/background/detach), the call comes back saying where it went, and
+   the turn carries on. When it is done its result goes to this chat:
+   folded into a turn still running, else the chat carries on by itself
+   (bgAwayCheck).
+
+   WHETHER the control shows is the gateway's word, not a guess: bgWait
+   holds, per chat, the jobs the gateway says that chat's turn is waiting
+   on ("background_wait" on the event feed; GET /v1/background's
+   foreground jobs when the feed was not connected in time). It used to be
+   read off the reply -- "a spawn / shell_exec / execute_code call has no
+   result yet" -- and that is not the same thing: a call still asking
+   permission, one that failed before it started, one already sent or
+   finished whose result had not arrived yet all showed a control the
+   gateway then refused ("no subagent is running in this chat's turn"). */
+const BG_SEND_LABEL = "Send to background";
+const BG_SEND_TIP = "Send to background \u2014 the chat carries on and the result comes back when it is done";
+const bgWait = new Map();   /* session id -> Map(handle -> {handle, kind, agent, can_kill}) */
+function bgWaitOf(sid, kind) {
+  const m = sid && bgWait.get(sid);
+  return m ? [...m.values()].filter(w => w.kind === kind) : [];
 }
-/* The shell command -- a shell_exec, or an execute_code script -- the turn
-   is waiting on, if that is what it is doing. Both run as a job the turn
-   waits on, which POST /v1/background/detach sends to the background. */
-const BG_SENDABLE_TOOLS = new Set(["shell_exec", "execute_code"]);
-function runOpenShell(run) {
-  const open = pairToolDetails(run.tools).filter(p => p.result === undefined && p.err === undefined);
-  const last = open.length ? open[open.length - 1] : null;
-  return last && BG_SENDABLE_TOOLS.has(last.name) ? last : null;
+function bgWaitRepaint(sid) {
+  const run = runForSession(sid);
+  if (run && !run.done) scheduleRunPaint(run);
 }
-function spawnAgentName(p) {
-  try { return JSON.parse(p.args || "{}").agent || "subagent"; } catch { return "subagent"; }
+/* Two sources say what a turn waits on, and they race: the feed's
+   "background_wait" events, and the job list read when the feed connects.
+   Neither simply overwrites the other. bgSeen keeps the last thing said
+   about each handle; a list only replaces what it is newer than:
+     - the gateway numbers its events (seq) and stamps the list with the
+       number of the last event sent before it was taken (event_seq): an
+       event with a higher number stands;
+     - with no number (an older gateway; something this page did itself),
+       what arrived after the list was asked for stands.
+   A list taken before an event used to wipe it: a job that started while
+   the list was on its way never got its control (and with the feed up
+   nothing asks again), one that had just gone got it back. The same rules
+   as TBgWaitState in PasClaw.Client.Api, which the desktop uses. */
+const bgSeen = new Map();   /* handle -> {seq, gen, waiting, session, row} */
+let bgGen = 0, bgEpoch = 0, bgAppliedGen = 0;
+function bgWaitSet(sid, row) {
+  let m = bgWait.get(sid);
+  if (!m) bgWait.set(sid, m = new Map());
+  m.set(row.handle, row);
 }
+function bgWaitDrop(handle) {
+  for (const [sid, m] of bgWait) if (m.delete(handle) && !m.size) bgWait.delete(sid);
+}
+function bgWaitRow(x) {
+  return { handle: x.handle, kind: x.kind === "shell" ? "shell" : "subagent", agent: x.agent || "", can_kill: !!x.can_kill };
+}
+function bgWaitEvent(ev) {
+  if (!ev.handle) return;
+  const seq = Number(ev.seq) || 0, old = bgSeen.get(ev.handle);
+  if (old && seq > 0 && old.seq >= seq) return;   /* told again, or out of order */
+  const waiting = !!ev.waiting && !!ev.session;
+  const was = old ? old.session : "";
+  bgSeen.set(ev.handle, { seq, gen: bgGen, waiting, session: ev.session || was, row: bgWaitRow(ev) });
+  bgWaitDrop(ev.handle);
+  if (waiting) bgWaitSet(ev.session, bgWaitRow(ev));
+  bgWaitRepaint(ev.session || was);
+}
+/* This page knows the chat waits on nothing any more (it sent the jobs
+   away): said after every list asked for so far. */
+function bgWaitForget(sid, handles) {
+  const m = bgWait.get(sid);
+  if (!m) return;
+  for (const h of (handles || [...m.keys()])) {
+    if (!m.has(h)) continue;
+    bgSeen.set(h, { seq: 0, gen: bgGen, waiting: false, session: sid, row: m.get(h) });
+    m.delete(h);
+  }
+  if (!m.size) bgWait.delete(sid);
+}
+/* The feed connected, or connected again: its numbers may be a restarted
+   gateway's, and a list asked for before this is dropped. */
+function bgWaitReset() { bgEpoch++; bgSeen.clear(); bgAppliedGen = 0; }
+function bgWaitApplyList(sync, j) {
+  if (sync.epoch !== bgEpoch || sync.gen < bgAppliedGen) return false;
+  bgAppliedGen = sync.gen;
+  const before = new Set(bgWait.keys()), eseq = Number(j.event_seq) || 0;
+  bgWait.clear();
+  for (const x of (j.jobs || [])) {
+    if (!x.session || !x.handle || !x.foreground || x.state !== "running") continue;
+    bgWaitSet(x.session, bgWaitRow(x));
+  }
+  for (const [h, e] of [...bgSeen]) {
+    const newer = (e.seq > 0 && eseq > 0) ? e.seq > eseq : e.gen >= sync.gen;
+    if (!newer) { bgSeen.delete(h); continue; }   /* the list has it, or has it gone */
+    bgWaitDrop(h);
+    if (e.waiting) bgWaitSet(e.session, e.row);
+  }
+  for (const sid of new Set([...before, ...bgWait.keys()])) bgWaitRepaint(sid);
+  return true;
+}
+/* The whole picture from the job list: when the feed (re)connects, when it
+   is down, and after the gateway refused a send (this page was out of date).
+   One request at a time; one asked for meanwhile runs when it is back, so
+   the last list applied is never older than the last reason to ask. */
+let bgWaitSyncing = false, bgWaitSyncAgain = false, bgWaitSyncAt = 0;
+async function bgWaitSync() {
+  if (bgWaitSyncing) { bgWaitSyncAgain = true; return; }
+  bgWaitSyncing = true; bgWaitSyncAt = Date.now();
+  const sync = { epoch: bgEpoch, gen: ++bgGen };
+  try {
+    const r = await gwFetch("/v1/background", { noPrompt: true });
+    if (!r.ok) return;
+    bgWaitApplyList(sync, await r.json());
+  } catch {} finally {
+    bgWaitSyncing = false;
+    if (bgWaitSyncAgain) { bgWaitSyncAgain = false; bgWaitSync(); }
+  }
+}
+/* Does the reply show a call that could be a job its turn waits on? Only
+   used to decide whether asking the gateway is worth it while the feed is
+   down -- never to show the control. */
+const BG_WAITABLE_TOOLS = new Set(["spawn", "spawn_send", "shell_exec", "execute_code"]);
+function runOpenWaitable(run) {
+  return pairToolDetails(run.tools).some(p => p.result === undefined && p.err === undefined && BG_WAITABLE_TOOLS.has(p.name));
+}
+/* A line about what a press came to, where the status is read out
+   (.run-status .rs-w, role=status). It says what is true, asks for
+   nothing, and clears itself. */
+function bgRunNote(run, text) {
+  clearTimeout(run.bgNoteTimer);
+  run.bgNote = text || "";
+  if (run.bgNote) run.bgNoteTimer = setTimeout(() => { run.bgNote = ""; if (!run.done) scheduleRunPaint(run); }, 6000);
+  if (!run.done) scheduleRunPaint(run);
+}
+function bgWaitName(w) { return w.agent || "subagent"; }
 function paintBgSend(run) {
-  const sp = runOpenSpawn(run);
-  if (!sp || !run.bub) return;
+  if (!run.bub || run.done) return;
+  const subs = bgWaitOf(run.sid, "subagent");
+  if (!subs.length) return;
   const bar = document.createElement("div");
-  bar.className = "bg-send" + (run.bgErr ? " err" : "");
-  const what = run.bgSending ? "Sending it to the background…"
-             : run.bgErr ? run.bgErr
-             : `Subagent ${spawnAgentName(sp)} is working; the reply waits for it`;
+  bar.className = "bg-send";
+  const what = run.bgSending ? "Sending it to the background\u2026"
+             : subs.length === 1 ? `Subagent ${bgWaitName(subs[0])} is working; the reply waits for it`
+             : `${subs.length} subagents are working; the reply waits for them`;
   bar.innerHTML = `<span class="bg-send-what"></span>`
-    + `<button type="button" class="icon-btn"${run.bgSending ? " disabled" : ""}`
-    + ` title="Let the chat carry on without waiting; the result comes back when the subagent is done">Send to background</button>`;
+    + `<button type="button" class="icon-btn bg-send-btn"${run.bgSending ? ' disabled aria-busy="true"' : ""}`
+    + ` aria-label="${BG_SEND_LABEL}" title="${BG_SEND_TIP}">${icon("bg-send")}</button>`;
   bar.querySelector(".bg-send-what").textContent = what;
-  bar.querySelector("button").addEventListener("click", () => bgSendRun(run));
+  const btn = bar.querySelector("button");
+  btn.addEventListener("click", () => bgSendRun(run, "subagent"));
+  /* the bar is drawn afresh with every repaint: the keyboard stays on its button */
+  const had = run.bub.contains(document.activeElement) && document.activeElement.classList.contains("bg-send-btn");
   run.bub.appendChild(bar);
+  if (had) btn.focus({ preventScroll: true });
 }
-async function bgSendRun(run) {
+function bgRefusalText(kind, reason, said) {
+  const it = kind === "shell" ? "That command" : "That subagent";
+  if (reason === "nothing_waiting" || reason === "finished" || reason === "not_found") return it + " has already finished.";
+  if (reason === "starting") return "It is still starting; it goes to the background as soon as it has started.";
+  /* "background" (with its handle), "at_cap": the gateway's own sentence */
+  return said || "The gateway did not say why it was not sent.";
+}
+async function bgSendRun(run, kind) {
   if (run.bgSending) return;
   run.bgSending = true;
-  run.bgErr = "";
-  scheduleRunPaint(run);
+  bgRunNote(run, "");
   try {
     const r = await gwFetch("/v1/background/detach", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ session: run.sid }) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok && Array.isArray(j.detached)) bgAwayAdd(run.sid, j.detached);
-    else run.bgErr = j.error || ("http " + r.status);
-  } catch (e) { run.bgErr = String(e); }
+    if (r.ok && Array.isArray(j.detached) && j.detached.length) {
+      bgAwayAdd(run.sid, j.detached);
+      bgWaitForget(run.sid, j.detached);
+    } else if (r.ok && j.pending) bgRunNote(run, bgRefusalText(kind, "starting", j.message));
+    else if (j.reason) {
+      /* not an error: this page was a moment behind the gateway */
+      bgRunNote(run, bgRefusalText(kind, j.reason, j.error));
+      if (j.reason !== "at_cap") bgWaitForget(run.sid);
+      bgWaitSync();
+    } else bgRunNote(run, "It was not sent: " + (j.error || ("the gateway answered " + r.status)) + ".");
+  } catch (e) { bgRunNote(run, "It was not sent: the gateway could not be reached."); }
   run.bgSending = false;
   scheduleRunPaint(run);
   if (typeof bgPoke === "function") bgPoke();
+}
+
+/* A question from a script in the background. An execute_code script that
+   was sent to the background keeps calling tools; one that needs a yes has
+   no turn to ask through, so the gateway puts the question on the event
+   feed with the job's handle ("permission_request", ask.job), and it is
+   drawn here: above the message box whichever chat is open, and in the
+   job's page on the Background tab. Answered with POST /v1/permissions/<id>
+   like any other; the gateway takes it back when the job stops and refuses
+   the call when nobody answers in time. */
+const jobAsks = new Map();   /* ask id -> ask */
+function jobAskAdd(a) {
+  if (!a || !a.id || jobAsks.has(a.id)) return;
+  jobAsks.set(a.id, a);
+  renderJobAsks();
+  if (typeof soundsCue === "function") soundsCue("question", "on_ask", "");
+}
+function jobAskGone(id) {
+  if (!jobAsks.delete(id)) return;
+  renderJobAsks();
+}
+async function jobAskSync() {
+  try {
+    const r = await gwFetch("/v1/permissions");
+    if (!r.ok) return;
+    const j = await r.json();
+    const live = new Set();
+    for (const a of (j.pending || [])) if (a.job) { live.add(a.id); if (!jobAsks.has(a.id)) jobAsks.set(a.id, a); }
+    for (const id of [...jobAsks.keys()]) if (!live.has(id)) jobAsks.delete(id);
+    renderJobAsks();
+  } catch {}
+}
+function jobAskCard(a) {
+  const card = document.createElement("div");
+  card.className = "ask-card job-ask";
+  card.dataset.ask = a.id;
+  const chat = (typeof bgChatTitle === "function" && a.session) ? bgChatTitle(a.session) : "";
+  card.innerHTML = `<div class="ask-from">A script running in the background (job <code>${escapeHtml(a.job)}</code>`
+    + (chat ? `, from ${escapeHtml(chat)}` : "") + `) wants to use a tool. No answer means no.</div>` + askCardHTML(a);
+  card.querySelectorAll("button[data-ans]").forEach(b => b.addEventListener("click", async () => {
+    card.querySelectorAll("button").forEach(x => { x.disabled = true; });
+    try {
+      await gwFetch("/v1/permissions/" + encodeURIComponent(a.id), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answer: b.dataset.ans }) });
+    } catch {}
+    /* answered here, or already answered or taken back elsewhere: it goes */
+    jobAskGone(a.id);
+    if (typeof bgPoke === "function") bgPoke();
+  }));
+  return card;
+}
+function renderJobAsks() {
+  const box = document.getElementById("job-asks");
+  if (box) {
+    box.innerHTML = "";
+    for (const a of jobAsks.values()) box.appendChild(jobAskCard(a));
+    box.hidden = !jobAsks.size;
+  }
+  const inJob = document.getElementById("bg-asks");
+  if (inJob) {
+    inJob.innerHTML = "";
+    for (const a of jobAsks.values()) if (a.job === inJob.dataset.job) inJob.appendChild(jobAskCard(a));
+  }
 }
 
 /* Stop the command (shell_exec or execute_code) the turn waits on: its job
@@ -8389,7 +8607,7 @@ async function bgStopRunCommand(run) {
     const r = await gwFetch("/v1/background", { noPrompt: true });
     const j = await r.json().catch(() => ({}));
     const mine = (j.jobs || []).filter(x => x.session === run.sid && x.foreground && x.state === "running" && x.kind === "shell");
-    if (!mine.length) run.bgStopErr = "it has already finished";
+    if (!mine.length) { bgRunNote(run, "That command has already finished."); bgWaitSync(); }
     for (const x of mine) {
       const c = await gwFetch("/v1/background/" + encodeURIComponent(x.handle) + "/cancel", { method: "POST" });
       if (!c.ok) { const e = await c.json().catch(() => ({})); run.bgStopErr = e.error || ("http " + c.status); }
@@ -8492,24 +8710,35 @@ function paintRunStatus(run) {
     el.className = "run-status";
     el.innerHTML = TYPING_HTML + '<span class="rs-w" role="status"></span>' +
       '<span class="rs-t" aria-hidden="true"></span>' +
-      '<button type="button" class="icon-btn rs-bg" hidden title="Let the chat carry on without waiting for this command; its output comes back when it finishes">Send to background</button>' +
-      '<button type="button" class="icon-btn rs-stop" hidden title="Kill this command (and what it started); the turn carries on with what it printed">Stop</button>';
-    el.querySelector(".rs-bg").addEventListener("click", () => bgSendRun(run));
+      '<button type="button" class="icon-btn rs-bg" hidden aria-label="' + BG_SEND_LABEL + '" title="' + BG_SEND_TIP + '">' + icon("bg-send") + '</button>' +
+      '<button type="button" class="icon-btn rs-stop" hidden aria-label="Stop this command" title="Stop this command \u2014 it is killed, with what it started; the turn carries on with what it printed">' + icon("stop") + '</button>';
+    el.querySelector(".rs-bg").addEventListener("click", () => bgSendRun(run, "shell"));
     el.querySelector(".rs-stop").addEventListener("click", () => bgStopRunCommand(run));
     run.bub.appendChild(el);
   }
-  /* a shell command the turn is waiting on can be sent to the background
-     (POST /v1/background/detach, as a waiting subagent can) */
-  const sh = runOpenShell(run), bg = el.querySelector(".rs-bg"), stop = el.querySelector(".rs-stop");
+  /* A command the turn is waiting on -- the gateway says so (bgWait) --
+     can be sent to the background (POST /v1/background/detach, as a waiting
+     subagent can). Stop only where stopping kills it: a command in a
+     container is not ours to kill, and Stop in the composer ends the turn. */
+  const cmds = bgWaitOf(run.sid, "shell"), sh = cmds.length > 0;
+  const bg = el.querySelector(".rs-bg"), stop = el.querySelector(".rs-stop");
+  const busy = (b, on) => { if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy"); };
+  /* a control that goes away must not take the keyboard with it */
+  if (!sh && (document.activeElement === bg || document.activeElement === stop)) document.activeElement.blur();
   bg.hidden = !sh;
   bg.disabled = !!run.bgSending || !!run.bgStopping;
-  bg.textContent = run.bgSending ? "Sending…" : "Send to background";
-  stop.hidden = !sh;
+  busy(bg, !!run.bgSending);
+  stop.hidden = !sh || !cmds.some(c => c.can_kill);
   stop.disabled = !!run.bgSending || !!run.bgStopping;
-  stop.textContent = run.bgStopping ? "Stopping…" : "Stop";
-  el.classList.toggle("rs-long", !!sh && (Date.now() - (run.t0 || Date.now())) >= 5000);
-  const what = sh && run.bgErr ? "Could not send it to the background: " + run.bgErr
-             : sh && run.bgStopErr ? "Could not stop it: " + run.bgStopErr : runStatusWhat(run);
+  busy(stop, !!run.bgStopping);
+  el.classList.toggle("rs-long", sh && (Date.now() - (run.t0 || Date.now())) >= 5000);
+  /* The feed is the gateway's word on what is waited on. Without it (not
+     connected, or dropped), ask, while the reply shows a call that may be. */
+  if (!rcEv.live && Date.now() - bgWaitSyncAt >= 2000 && (runOpenWaitable(run) || bgWait.has(run.sid))) bgWaitSync();
+  const what = run.bgNote ? run.bgNote
+             : run.bgSending ? "Sending it to the background\u2026"
+             : run.bgStopping ? "Stopping it\u2026"
+             : run.bgStopErr ? "It was not stopped: " + run.bgStopErr : runStatusWhat(run);
   const w = el.querySelector(".rs-w");
   if (w.textContent !== what) w.textContent = what;
   el.querySelector(".rs-t").textContent = runElapsed(run);
@@ -8782,6 +9011,8 @@ async function streamAssistant() {
     if (err && err.name !== "AbortError") run.error = String(err);
   } finally {
     run.done = true;
+    /* a turn that is over waits on nothing */
+    bgWaitForget(sid); clearTimeout(run.bgNoteTimer);
     /* What the gateway holds now -- set before Send comes back, since a
        Regenerate right after reads it: after a finished turn, the questions
        kept plus this one; after a failed or stopped one it is not known (the
@@ -14702,7 +14933,8 @@ function renderBgDetail(j) {
   const pane = $("#bg-detail");
   const msgs = j.messages || [];
   const sig = [j.handle, j.state, j.stopping, msgs.length, strHash(JSON.stringify(msgs)),
-               strHash(j.output || ""), j.continued_by || "", bgChatTitle(j.session)].join("|");
+               strHash(j.output || ""), j.continued_by || "", bgChatTitle(j.session),
+               j.tool_call_count || 0, j.tools_on ? 1 : 0].join("|");
   if (sig === bg.detailSig) {
     const el = $("#bg-elapsed");
     if (el) el.textContent = (j.finished_at ? "took " : "running for ") + fmtDur(j.elapsed_sec);
@@ -14731,7 +14963,7 @@ function renderBgDetail(j) {
     + `<button class="icon-btn bg-back" type="button" aria-label="Back to the jobs">${icon("back")}Jobs</button>`
     + bgChip(j) + `<b>${escapeHtml(bgName(j))}</b><span class="bg-h">${escapeHtml(j.handle)}</span>`
     + `<span class="spacer"></span>`
-    + (j.can_detach ? `<button class="icon-btn" id="bg-detach" type="button" title="Its chat carries on without waiting; the result goes to it when this is done">Send to background</button>` : "")
+    + (j.can_detach ? `<button class="icon-btn" id="bg-detach" type="button" title="Send to background — its chat carries on and the result goes to it when this is done">${icon("bg-send")}Send to background</button>` : "")
     + (j.can_cancel ? `<button class="icon-btn" id="bg-stop" type="button" title="Cancel this job">${icon("stop")}Stop</button>` : "")
     + `</div><div class="bg-dmeta">${meta.join("")}</div>`
     + `<div class="bg-note${bg.noteErr ? " err" : ""}" role="status">${escapeHtml(bg.note)}</div></div>`
@@ -14751,6 +14983,22 @@ function renderBgDetail(j) {
       (j.finished_at ? "(no output)" : "(waiting for output…)"))}</pre>`);
     if (j.exit_code !== undefined)
       body.insertAdjacentHTML("beforeend", `<div class="bg-info">Exit code ${j.exit_code}.</div>`);
+    /* a script in the background: the tools it has called from there */
+    if (j.tool_call_count !== undefined) {
+      const calls = j.tool_calls || [];
+      body.insertAdjacentHTML("beforeend", `<div class="bg-info" id="bg-tools-line">`
+        + (j.tools_on ? "This script can call tools from the background, under its chat's rules as they are at each call. "
+                      : (j.finished_at ? "" : "This script's tool calls are refused in the background. "))
+        + (j.tool_call_count ? `Tool calls made from the background: ${Number(j.tool_call_count)}.` : "It has made no tool call from the background.")
+        + `</div>`);
+      if (calls.length)
+        body.insertAdjacentHTML("beforeend", `<details class="bg-calls" open><summary>Tool calls from the background`
+          + (j.tool_call_count > calls.length ? ` (the last ${calls.length})` : "") + `</summary><ol>`
+          + calls.map(c => `<li><code>${escapeHtml(c.name || "")}</code> <code>${escapeHtml(c.args || "")}</code> `
+              + `<span class="${/^ok/.test(c.outcome || "") ? "" : "refused"}">${escapeHtml(c.outcome || "")}</span></li>`).join("")
+          + `</ol></details>`);
+    }
+    body.insertAdjacentHTML("beforeend", `<div id="bg-asks" data-job="${escapeHtml(j.handle)}"></div>`);
   } else {
     if (j.transcript_trimmed)
       body.insertAdjacentHTML("beforeend", `<div class="bg-info">Long messages were cut and the oldest dropped to keep this transcript bounded.</div>`);
@@ -14762,6 +15010,7 @@ function renderBgDetail(j) {
     body.insertAdjacentHTML("beforeend", `<div class="bg-info">${j.stopping
       ? "Cancelled: it stops at its next step; a model call in flight finishes first."
       : "Cancelled. Its result was discarded."}</div>`);
+  renderJobAsks();
   body.scrollTop = atBottom ? body.scrollHeight : keepTop;
 
   pane.querySelector(".bg-back").addEventListener("click", bgClose);
@@ -14799,8 +15048,8 @@ async function bgDetachJob(j, btn) {
     const res = await r.json().catch(() => ({}));
     if (r.ok) {
       bgAwayAdd(j.session, res.detached || [j.handle]);
-      bgSetNote("Sent to the background. Its chat carries on; the result goes to it when the subagent is done.", false);
-    } else bgSetNote(res.error || ("http " + r.status), true);
+      bgSetNote("Sent to the background. Its chat carries on; the result goes to it when it is done.", false);
+    } else bgSetNote(res.error || ("The gateway answered " + r.status + "."), !res.reason);
   } catch (e) { bgSetNote(String(e), true); }
   bg.detailSig = "";
   bgPoke();
@@ -20464,7 +20713,7 @@ function rcEvents() {
   let src;
   try { src = new EventSource(gwSseUrl("/v1/desktop/events?passive=1")); } catch { return; }
   rcEv.src = src;
-  src.addEventListener("open", () => { rcEv.live = true; });
+  src.addEventListener("open", () => { rcEv.live = true; bgWaitReset(); bgWaitSync(); jobAskSync(); });
   src.addEventListener("error", () => { rcEv.live = false; });
   src.addEventListener("message", e => {
     let ev;
@@ -20478,6 +20727,9 @@ function rcEvents() {
     }
     else if (ev.type === "app" && ev.project === rc.project && rc.view === "proc") rcProcRefresh();
     else if (ev.type === "gap") refreshSessions();
+    else if (ev.type === "background_wait") bgWaitEvent(ev);
+    else if (ev.type === "permission_request" && ev.ask && ev.ask.job) jobAskAdd(ev.ask);
+    else if (ev.type === "permission_resolved") jobAskGone(ev.id);
     else if (ev.type === "background_done" && ev.session) {
       /* one this page sent away: say so, whichever chat is open */
       { const away = bgAway.get(ev.session);

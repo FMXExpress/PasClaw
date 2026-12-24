@@ -748,7 +748,15 @@ type
       as unanswered if that stream closes (Alive). Public for the
       per-request asker in the implementation section. }
     function  AskVia(const ToolName, ArgsJSON, Resource, Reason: string;
-                     Notify: TAskNotify; Alive: TAskAlive): TAskAnswer;
+                     Notify: TAskNotify; Alive: TAskAlive;
+                     const Job: string = ''; JobStopped: TToolStoppedFn = nil): TAskAnswer;
+    (* GBackgroundAsk: the question of a tool call made by an execute_code
+       script in the background (job Job). No turn waits on it, so it goes
+       to the event feed only, marked with the job, for whichever client is
+       there -- the web UI's chat included; taken back when the job stops,
+       refused when the time runs out. *)
+    function  AskForBackgroundJob(const ToolName, ArgsJSON, Resource, Reason,
+                     JobHandle: string; Stopped: TToolStoppedFn): TAskAnswer;
     procedure HandlePermissionsList(AResp: TIdHTTPResponseInfo);
     procedure HandlePermissionAnswer(const Doc: string; ARequest: TIdHTTPRequestInfo; AResp: TIdHTTPResponseInfo);
     { Resolve a registered MCP tool by its bare suffix (after "server__"),
@@ -1797,6 +1805,7 @@ begin
   FMCPApplyLock := TCriticalSection.Create;
   FMCPPending := False;
   FAskLock := TCriticalSection.Create;
+  GBackgroundAsk := AskForBackgroundJob;
   FRefusalLogLock := TCriticalSection.Create;
   SetLength(FAsks, 0);
   FAskSeq := 0;
@@ -1837,6 +1846,7 @@ begin
   FApplyLock.Free;
   FBackupLock.Free;
   FMCPApplyLock.Free;
+  GBackgroundAsk := nil;
   FAskLock.Free;   { any pending ask has a loop thread that already stopped with the server }
   FRefusalLogLock.Free;
   inherited Destroy;
@@ -6793,6 +6803,7 @@ type
   TPendingAsk = class
   public
     Id, Session, Tool, Resource, ArgsJSON, Reason: string;
+    Job: string;   { the background job whose script asks; '' for a turn's ask }
     Event:  TEvent;
     Answer: TAskAnswer;
     constructor Create;
@@ -6822,6 +6833,7 @@ begin
   Result := '{"id":' + JsonStr(Id) + ',"session":' + JsonStr(Session) +
             ',"tool":' + JsonStr(Tool) + ',"resource":' + JsonStr(Resource) +
             ',"args":' + JsonStr(A) + ',"reason":' + JsonStr(Reason) +
+            ',"job":' + JsonStr(Job) +
             { The exact action, readable, from the whole arguments -- not
               from the preview above. }
             ',"action":' + JsonStr(PermissionActionText(Tool, ArgsJSON)) + '}';
@@ -6832,8 +6844,15 @@ begin
   Result := AskVia(ToolName, ArgsJSON, Resource, Reason, nil, nil);
 end;
 
+function TGatewayServer.AskForBackgroundJob(const ToolName, ArgsJSON, Resource, Reason,
+  JobHandle: string; Stopped: TToolStoppedFn): TAskAnswer;
+begin
+  Result := AskVia(ToolName, ArgsJSON, Resource, Reason, nil, nil, JobHandle, Stopped);
+end;
+
 function TGatewayServer.AskVia(const ToolName, ArgsJSON, Resource, Reason: string;
-  Notify: TAskNotify; Alive: TAskAlive): TAskAnswer;
+  Notify: TAskNotify; Alive: TAskAlive; const Job: string;
+  JobStopped: TToolStoppedFn): TAskAnswer;
 const
   AskSliceMs = 250;
   AskSettleMs = 300;
@@ -6847,7 +6866,11 @@ begin
     that draws asks. Nobody answered -- a gate refuses, and workflow_save
     stages for later instead of taking it as a no. }
   Result := aaNobody;
-  if (DesktopSubscriberCount = 0) and not Assigned(Notify) then
+  { A background job's question is drawn by the web UI's chat too, from
+    the feed, so any reader will do for it. }
+  if (Job <> '') and (EventReaderCount > 0) then
+    { someone to show it to }
+  else if (DesktopSubscriberCount = 0) and not Assigned(Notify) then
   begin
     LogWarn('permissions: "%s" needs an answer and no web UI is connected -- not asked', [ToolName]);
     Exit;
@@ -6896,6 +6919,8 @@ begin
       may still answer; FAskSeq makes them unique within the process. }
     P.Id := 'ask-' + IntToHex(MilliSecondOfTheDay(Now) and $FFFFFF, 6) + '-' + IntToStr(FAskSeq);
     P.Session := CurrentDispatchDrainKey;
+    if P.Session = '' then P.Session := CurrentDispatchSessionKey;
+    P.Job := Job;
     P.Tool := ToolName;
     P.Resource := Resource;
     P.ArgsJSON := ArgsJSON;
@@ -6924,6 +6949,7 @@ begin
       if P.Event.WaitFor(AskSliceMs) = wrSignaled then begin Answered := True; Break; end;
       Inc(Waited, AskSliceMs);
       if Assigned(Alive) and not Alive() then begin Gone := True; Break; end;
+      if Assigned(JobStopped) and JobStopped() then begin Gone := True; Break; end;
     end;
     if Answered then Result := P.Answer
     else if Gone then
@@ -7972,7 +7998,7 @@ var
   S: TSession;
   Root, MsgObj: TJsonObject;
   Arr: TJsonArray;
-  i: Integer;
+  i, Stopped: Integer;
   LogTotal, Offset, Limit: Integer;
   LogMsgs: TMessageArray;
 begin
@@ -8038,6 +8064,11 @@ begin
 
   if ARequest.Command = 'DELETE' then
   begin
+    { A deleted chat's scripts do not go on acting through tools -- whether
+      or not the chat was ever saved. }
+    Stopped := StopBackgroundScriptsOfSession(Id);
+    if Stopped > 0 then
+      LogInfo('sessions: %s deleted -- %d background script(s) of it stopped', [Id, Stopped]);
     if DeleteSession(Id) then
       WriteJSON(AResp, 200, '{"deleted":true}')
     else
@@ -12392,6 +12423,8 @@ type
     constructor Create(AContext: TIdContext; AStreamer: TSSEStreamer);
     { Has the client that asked for this turn gone? }
     function ClientGone: Boolean;
+    { it holds this turn's connection: not for a background script's calls }
+    function TurnBound: Boolean; override;
     procedure BeforeTurn(var ContinueTurn: Boolean;
                          var Messages: TMessageArray); override;
     procedure BeforeToolCall(const ToolCall: TToolCall;
@@ -12656,6 +12689,11 @@ begin
     ContinueTurn := False;
     LogDebug('chat/completions: SSE client gone -- aborting tool loop at iteration top');
   end;
+end;
+
+function TDisconnectAbortHook.TurnBound: Boolean;
+begin
+  Result := True;
 end;
 
 function TDisconnectAbortHook.ClientGone: Boolean;

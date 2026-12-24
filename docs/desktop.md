@@ -1244,7 +1244,13 @@ get this too: live narration while the agent works, and full cards of
 everything it did once the turn is filed.
 
 **A subagent can go to the background.** While a turn waits on a
-subagent (a `spawn` call), **Send to background** shows beside **Stop**.
+subagent (a `spawn` call), a command or a script, **Send to background**
+(an icon button; its hint says what it does) shows beside **Stop**. It
+shows for as long as the gateway says the turn waits on such a job, and a
+press that comes too late gets a plain line ("That subagent has already
+finished.") rather than an error. The desktop hears that on the event
+feed and reads the job list each time the feed connects or reconnects, so
+a job that started while it was not connected still gets its button.
 The turn stops waiting and carries on; the subagent runs on as a
 background job, and when it is done the chat carries on by itself with
 its result (`POST /v1/background/detach`; see

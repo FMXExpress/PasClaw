@@ -80,10 +80,21 @@ type
   public
     Code, Lang: string;         { the model's script and the shell it runs in }
     destructor Destroy; override;
-    (* The script was sent to the background: from now on its `tool` calls
-       are refused with ExecuteCodeBackgroundToolRefusal (the turn whose
-       gates they went through has moved on without it). Thread-safe. *)
-    procedure SentToBackground;
+    (* The script was sent to the background as job JobHandle. Its `tool`
+       calls go on working: the RPC server keeps its listener and token
+       and changes to a dispatcher that answers to the job instead of the
+       turn (TToolRPCServer.ServeBackground) -- the session's rules as of
+       each call, Stopped as its cancel, every call told to Note. False
+       when that cannot be done (AllowTools False: a subagent's script,
+       whose tool set goes when the subagent does; or no gated dispatcher
+       behind the server): the calls are refused from now on, with
+       ExecuteCodeBackgroundToolRefusal. Thread-safe. *)
+    function SentToBackground(const JobHandle: string; Stopped: TToolStoppedFn;
+                              Note: TToolCallNoteFn; AllowTools: Boolean): Boolean;
+    (* The job was stopped: every `tool` call from now on is refused. *)
+    procedure JobStopped;
+    (* The registry the script's `tool` calls reach; nil without code mode. *)
+    function ToolRegistry: TToolRegistry;
     property Env: TStringList read FEnv;
     property ScriptPath: string read FScriptPath;
   end;
@@ -98,9 +109,11 @@ type
 
 const
   ExecuteCodeBackgroundToolRefusal =
-    'tool calls are not available to an execute_code script that was sent to ' +
-    'the background: the turn that ran it has moved on. Make the call yourself, ' +
-    'or run the script again in the foreground.';
+    'tool calls are not available to this execute_code script now that it is ' +
+    'in the background: it is a subagent''s script, or nothing here can check ' +
+    'its calls. Make the call yourself, or run the script again in the foreground.';
+  ExecuteCodeStoppedToolRefusal =
+    'the background job this script runs in was stopped; no more tool calls are made for it.';
 
 (* Run this thread's next execute_code scripts through Hook instead of the
    shell backend (nil: as usual). Thread-scoped, like SetShellRunHook.
@@ -361,10 +374,27 @@ begin
   inherited;
 end;
 
-procedure TExecuteCodeRun.SentToBackground;
+function TExecuteCodeRun.SentToBackground(const JobHandle: string;
+  Stopped: TToolStoppedFn; Note: TToolCallNoteFn; AllowTools: Boolean): Boolean;
+begin
+  Result := False;
+  if FServer = nil then Exit;
+  Result := AllowTools and
+            TToolRPCServer(FServer).ServeBackground(JobHandle, Stopped, Note);
+  if not Result then
+    TToolRPCServer(FServer).Refuse(ExecuteCodeBackgroundToolRefusal);
+end;
+
+procedure TExecuteCodeRun.JobStopped;
 begin
   if FServer <> nil then
-    TToolRPCServer(FServer).Refuse(ExecuteCodeBackgroundToolRefusal);
+    TToolRPCServer(FServer).Refuse(ExecuteCodeStoppedToolRefusal);
+end;
+
+function TExecuteCodeRun.ToolRegistry: TToolRegistry;
+begin
+  if FServer = nil then Result := nil
+  else Result := TToolRPCServer(FServer).Registry;
 end;
 
 constructor TExecuteCodeRunner.Create(Registry: TToolRegistry);

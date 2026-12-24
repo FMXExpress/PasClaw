@@ -143,14 +143,25 @@ type
     property AdvertiseHost: string read FAdvertiseHost write FAdvertiseHost;
 
     (* From now on answer every tool call (and catalog request) with
-       Why as the error instead of running it. execute_code calls this when
-       its script is sent to the background: the dispatcher it was given
-       applies the gates of the turn that started the script (plan mode,
-       hooks, its cancel), and that turn moves on without it -- a call
-       made through it later would run against a turn that is over. A
-       call already running finishes. Thread-safe. *)
+       Why as the error instead of running it: the script's job was
+       stopped, or the script went to the background and nothing can gate
+       its calls there (ServeBackground said no). A call already running
+       finishes. Thread-safe. *)
     procedure Refuse(const Why: string);
     function Refusal: string;
+    (* The script was sent to the background: its turn moves on, and the
+       dispatcher this server was given holds that turn's asker, its Stop
+       and its hooks -- a call made through it later would run against a
+       turn that is over. So the server changes dispatcher: to the one the
+       first gives for a job (IBackgroundableDispatcher.ForBackground),
+       which applies the same rules as of each call and answers to the
+       job. Same listener, same token, same registry. False, and nothing
+       changes, when there is no dispatcher or it cannot serve a job: the
+       caller refuses the calls then. Thread-safe; a call already running
+       finishes under the dispatcher it started with. *)
+    function ServeBackground(const JobHandle: string; Stopped: TToolStoppedFn;
+                             Note: TToolCallNoteFn): Boolean;
+    property Registry: TToolRegistry read FRegistry;
   end;
 
 (* Compose a per-call info-file path under $PASCLAW_HOME/run/
@@ -417,6 +428,31 @@ begin
   end;
 end;
 
+function TToolRPCServer.ServeBackground(const JobHandle: string;
+  Stopped: TToolStoppedFn; Note: TToolCallNoteFn): Boolean;
+var
+  Bg: IBackgroundableDispatcher;
+  D: IToolDispatcher;
+begin
+  Result := False;
+  FLock.Enter;
+  try
+    D := FDispatcher;
+  finally
+    FLock.Leave;
+  end;
+  if (D = nil) or not Supports(D, IBackgroundableDispatcher, Bg) then Exit;
+  D := Bg.ForBackground(JobHandle, Stopped, Note);
+  if D = nil then Exit;
+  FLock.Enter;
+  try
+    FDispatcher := D;
+  finally
+    FLock.Leave;
+  end;
+  Result := True;
+end;
+
 function TToolRPCServer.Refusal: string;
 begin
   FLock.Enter;
@@ -476,6 +512,7 @@ var
   Line, Name, ArgsJSON, ArgsText, ResultText, ErrMsg, ReqToken, CatalogServer: string;
   ReqObj, ArgsObj: TJsonObject;
   Reg: TToolRegistry;
+  Disp: IToolDispatcher;
   CatalogReq, Raw, HasArgsText: Boolean;
   ArgsLen: Int64;
 
@@ -661,8 +698,14 @@ begin
     Exit;
   end;
 
-  if FDispatcher <> nil then
-    ResultText := FDispatcher.DispatchTool(Name, ArgsJSON, ErrMsg)
+  FLock.Enter;
+  try
+    Disp := FDispatcher;   { ServeBackground may change it; this call keeps its own }
+  finally
+    FLock.Leave;
+  end;
+  if Disp <> nil then
+    ResultText := Disp.DispatchTool(Name, ArgsJSON, ErrMsg)
   else
     ResultText := Reg.RunTool(Name, ArgsJSON, ErrMsg);
   Reply(ResultText, ErrMsg);

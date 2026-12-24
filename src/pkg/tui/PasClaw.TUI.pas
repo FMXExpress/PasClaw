@@ -2461,7 +2461,7 @@ begin
     if (FLoopThread <> nil) and SpawnWaiting then
       Flash(SendSubagentAway(FLoopSessionId))
     else
-      Flash('no subagent is running');
+      Flash('nothing to send to the background right now');
     Exit;
   end;
   case FFocus of
@@ -3315,7 +3315,7 @@ begin
     typed at the prompt there is nothing waiting. }
   if Cmd = '/bg' then
   begin
-    PrintLn(Ansi.Dim + '[no subagent is running -- /bg works while a turn waits on one]' + Ansi.Reset);
+    PrintLn(Ansi.Dim + '[nothing to send -- /bg works while a turn waits on a subagent]' + Ansi.Reset);
     Exit;
   end;
   if Cmd = '/help'  then begin ShowHelp;  Exit; end;
@@ -3620,7 +3620,7 @@ begin
         if SpawnWaiting then
           PrintLn(Ansi.Dim + '         [' + SendSubagentAway('fpc-tui-session') + ']' + Ansi.Reset)
         else
-          PrintLn(Ansi.Dim + '         [no subagent is running]' + Ansi.Reset);
+          PrintLn(Ansi.Dim + '         [nothing to send to the background right now]' + Ansi.Reset);
       end
       else if Typed <> '' then
         PrintLn(Ansi.Dim + '         [still working -- /bg sends a subagent it waits on ' +
