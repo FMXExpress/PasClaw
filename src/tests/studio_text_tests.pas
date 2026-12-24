@@ -1956,6 +1956,50 @@ begin
   Check(Pos('next starts', SetupDoneText(Txts(['x']), False, True)) > 0, 'the restart note');
 end;
 
+procedure TestThinkMode;
+{ The thinking toggle: three states round and round, the web's words, the
+  ini's word read back, and a thought's markdown read as text. }
+var
+  M: TThinkMode;
+  Seen: string;
+begin
+  CheckEq(ThinkModeName(ThinkModeNext(tmHidden)), 'shown', 'hidden, then shown');
+  CheckEq(ThinkModeName(ThinkModeNext(tmShown)), 'expanded', 'shown, then expanded');
+  CheckEq(ThinkModeName(ThinkModeNext(tmExpanded)), 'hidden', 'expanded, then hidden');
+  M := THINK_MODE_DEFAULT;
+  Seen := '';
+  repeat
+    Seen := Seen + ThinkModeName(M) + ' ';
+    M := ThinkModeNext(M);
+  until M = THINK_MODE_DEFAULT;
+  CheckEq(Seen, 'expanded hidden shown ', 'three clicks come back to where they started');
+  CheckEq(ThinkModeName(THINK_MODE_DEFAULT), 'expanded', 'a Studio that never chose: expanded, as the web');
+  for M := Low(TThinkMode) to High(TThinkMode) do
+    Check(ThinkModeFromName(ThinkModeName(M)) = M, 'the ini word reads back: ' + ThinkModeName(M));
+  Check(ThinkModeFromName(' Hidden ') = tmHidden, 'the ini word in any case');
+  Check(ThinkModeFromName('') = THINK_MODE_DEFAULT, 'no word: the default');
+  Check(ThinkModeFromName('1') = THINK_MODE_DEFAULT, 'a word it does not know: the default');
+  CheckEq(ThinkModeHint(tmExpanded), 'Thinking: expanded ' + BG_SEND_DASH + ' click to hide',
+    'the hint says the state, then what a click does');
+  CheckEq(ThinkModeHint(tmHidden), 'Thinking: hidden ' + BG_SEND_DASH + ' click to show collapsed',
+    'hidden: a click shows the cards closed');
+  CheckEq(ThinkModeHint(tmShown), 'Thinking: collapsed ' + BG_SEND_DASH + ' click to expand',
+    'shown: a click opens them');
+  Check((ThinkModeLookup(tmHidden) <> ThinkModeLookup(tmShown)) and
+    (ThinkModeLookup(tmShown) <> ThinkModeLookup(tmExpanded)) and
+    (ThinkModeLookup(tmHidden) <> ThinkModeLookup(tmExpanded)), 'a sign for each state');
+  Check((ThinkModeCaption(tmHidden) <> ThinkModeCaption(tmShown)) and
+    (ThinkModeCaption(tmShown) <> ThinkModeCaption(tmExpanded)), 'words for each state');
+  { the thought as the expanded card shows it: the reader the Memory tab's
+    notes use, no markers left }
+  Seen := MarkdownReadingText('### Plan'#10'- read **config** and `a.txt`'#10 +
+    '- see [the docs](https://example.com/d)');
+  Check(Pos('###', Seen) = 0, 'a thought''s heading loses its marks');
+  Check(Pos('**', Seen) = 0, 'and its bold');
+  Check(Pos('`', Seen) = 0, 'and its code marks');
+  Check(Pos('the docs (https://example.com/d)', Seen) > 0, 'a link reads as its text and address');
+end;
+
 procedure TestMiniBar;
 const
   CALL = #$E2#$8F#$BA;
@@ -2213,6 +2257,7 @@ begin
   TestThinkQuick;
   TestThinkStale;
   TestMiniBar;
+  TestThinkMode;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

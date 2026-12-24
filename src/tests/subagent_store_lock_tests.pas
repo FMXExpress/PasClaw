@@ -142,7 +142,9 @@ begin
 end;
 
 (* delete-chat <chat>            what `pasclaw session delete` does
-   sweep                         what `pasclaw maintain` does, a month on
+   sweep <chat>                  what `pasclaw maintain` does once <chat>'s
+                                 file is gone without its subagents (removed
+                                 by hand): the sweep takes them
    slow-delete <chat> <flag> <ms>   a chat's delete that stops for <ms>
                                  between the transcript and the record,
                                  with <flag> written when it is there *)
@@ -156,7 +158,10 @@ begin
     if not DeleteSession(ParamStr(2)) then Halt(3);
   end
   else if Mode = 'sweep' then
-    SweepSubagentConvs(DateTimeToUnix(Now, False) + 31 * 86400)
+  begin
+    SysUtils.DeleteFile(SessionPath(ParamStr(2)));
+    SweepSubagentConvs;
+  end
   else if Mode = 'slow-delete' then
   begin
     GFlag := ParamStr(3);
@@ -267,14 +272,14 @@ begin
   Check(SubagentRecordFate(SubagentMetaPath('bg-a1')) = sfDeletedWithChat,
         'but the marker that says why');
 
-  { `pasclaw maintain`: the retention sweep }
+  { `pasclaw maintain`: the sweep, for a chat whose file went without its
+    subagents }
   MakeRunning('bg-a2', 'chat-l2');
-  EndWhileOtherDeletes('bg-a2', 'chat-l2', ['sweep'], Saved);
+  EndWhileOtherDeletes('bg-a2', 'chat-l2', ['sweep', 'chat-l2'], Saved);
   Check(Saved and GOtherStillRunning, 'the sweep waited for the save');
   Check(not HasRecord('bg-a2') and not HasTranscript('bg-a2'), 'and then took all of it');
-  Check(SubagentRecordFate(SubagentMetaPath('bg-a2')) = sfRemoved,
-        'with no marker: its chat is still there');
-  Check(FileExists(SessionPath('chat-l2')), 'as it is');
+  Check(SubagentRecordFate(SubagentMetaPath('bg-a2')) = sfDeletedWithChat,
+        'with the marker a chat''s delete leaves: its chat is gone');
 
   { the control: the same, with the lock across processes left out }
   GSubagentStoreCrossLock := False;

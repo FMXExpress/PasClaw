@@ -1250,6 +1250,12 @@ type
        a model name on the default provider. *)
     BackgroundModel:       string;
     Maintenance:           TMaintenanceConfig;
+    (* "sessions": { "cleanup_days": N } -- remove chats untouched for N
+       days, with their subagents, in the maintenance pass. 0 (the
+       default) never removes a chat. Never a pinned chat, a project's, or
+       one with work under way; see PasClaw.Session.Subagents
+       CleanupIdleChats. *)
+    SessionsCleanupDays:   Integer;
     Backup:                TBackupConfig;
     Verification:          TVerificationConfig;
     DecisionModels:        TDecisionModelsConfig;
@@ -1891,6 +1897,7 @@ begin
   MemoryFactsBudget      := 2000;  { ~30 facts injected wholesale when distill on. }
   MemoryCoreBudgetBytes  := 16384; { per always-injected memory file; 0 = uncapped. }
   BackgroundModel        := '';    { empty = fast_model, then the main model. }
+  SessionsCleanupDays            := 0;
   Maintenance.Auto               := True;
   Maintenance.At                 := DefaultMaintenanceAt;
   Maintenance.KeepSupersededDays := 30;
@@ -2479,6 +2486,16 @@ begin
         Tmp.PutBool('review',               Maintenance.Review);
         Tmp.PutBool('backup',               Maintenance.Backup);
         Root.PutObject('maintenance', Tmp);
+      except
+        Tmp.Free; raise;
+      end;
+    end;
+    if SessionsCleanupDays > 0 then
+    begin
+      Tmp := TJsonObject.Create;
+      try
+        Tmp.PutInt('cleanup_days', SessionsCleanupDays);
+        Root.PutObject('sessions', Tmp);
       except
         Tmp.Free; raise;
       end;
@@ -3426,6 +3443,14 @@ begin
       for i := 0 to Arr.Count - 1 do Instructions[i] := Trim(Arr.ItemStr(i, ''));
     finally
       Arr.Free;
+    end;
+    Obj := Root.ChildObject('sessions');
+    if Obj <> nil then
+    try
+      SessionsCleanupDays := Integer(Obj.GetInt('cleanup_days', SessionsCleanupDays));
+      if SessionsCleanupDays < 0 then SessionsCleanupDays := 0;
+    finally
+      Obj.Free;
     end;
     Obj := Root.ChildObject('maintenance');
     if Obj <> nil then

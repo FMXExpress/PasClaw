@@ -736,6 +736,10 @@ GLYPHS = {
     "EffortToolButton":       _EFFORT,
     # Send to background: the card in front, an arrow to the card behind
     "BackgroundToolButton":   web("bg-send"),
+    # the thinking toggle's three states, the web's three signs
+    "ThinkToolButton":        web("think"),
+    "ThinkOffToolButton":     web("think-off"),
+    "ThinkOpenToolButton":    web("think-open"),
 }
 
 # Every glyph is drawn in the web's 16 px box -- the whole box, not the

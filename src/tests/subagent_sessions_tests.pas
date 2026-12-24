@@ -14,7 +14,7 @@ program subagent_sessions_tests;
     - a message to a RUNNING subagent is queued and reaches its next step
       as a marked note; a read-only turn cannot queue one for a subagent
       that may act;
-    - retention: count, age, and the owner's deletion;
+    - retention: no count, no age; the owner's deletion takes them;
     - the owner's deletion by ANOTHER process (the files and the marker
       go as `pasclaw session delete` leaves them, and this process is not
       told): a running subagent stops at its next step, what is held is out
@@ -1115,7 +1115,7 @@ begin
   Res := Turn(R, 'chat-x5', pmBuild, 'CALL:spawn_wait:{"handle":' + J(H) + '}');
   Has(Res, 'no job with handle', 'the run it continued is out of reach too');
 
-  { the marker outlives the delete by the retention period and no longer;
+  { the marker outlives the delete by SubagentGoneKeepDays and no longer;
     a job that ended longer ago than that is let go of without one }
   MakeChat('chat-x6');
   Res := Turn(R, 'chat-x6', pmBuild, 'CALL:spawn:{"agent":"worker","prompt":"find the GREENSHANK"}');
@@ -1451,31 +1451,22 @@ begin
 end;
 
 procedure TestRetention;
+(* A subagent lives as long as its chat: no count, no age. The sweep
+   removes only what has no chat to come back to. The finer cases (each
+   kind of owner, the cleanup setting) are subagent_lifetime_tests'. *)
 var
   Head: TSubagentConv;
   Run: TSubagentRun;
-  i, Before, Gone: Integer;
+  i, Before, Gone, Mine: Integer;
+  All: TSubagentConvArray;
   C: TSubagentConv;
-  S: TSession;
   NowU: Int64;
+const
+  Many = 260;   { past the 200 that used to be the cap }
 begin
   NowU := DateTimeToUnix(Now, False);
-  Before := Length(ListSubagentConvs);
-
-  { age: nothing is that old yet; 31 days on, everything is }
-  Check(SweepSubagentConvs(NowU) = 0, 'nothing is past its age today');
-  Check(SweepSubagentConvs(NowU + 31 * 86400, True) = Before,
-        'a dry run counts what a later day would remove');
-  Check(Length(ListSubagentConvs) = Before, 'and removes nothing');
-
-  { count: past SubagentKeepCount the oldest go, when a new one is saved }
-  S := TSession.Create('chat-r');
-  try
-    S.Save;
-  finally
-    S.Free;
-  end;
-  for i := 1 to SubagentKeepCount + 5 do
+  MakeChat('chat-r');
+  for i := 1 to Many do
   begin
     Head := Default(TSubagentConv);
     Head.Root := 'bg-' + LowerCase(IntToHex(1048576 + i, 6));
@@ -1489,27 +1480,40 @@ begin
     Run.Brief := 'filler ' + IntToStr(i);
     Check(SaveSubagentRun(Head, Run), 'saved');
   end;
-  Check(Length(ListSubagentConvs) = SubagentKeepCount,
-        'saving sweeps down to the count: ' + IntToStr(Length(ListSubagentConvs)));
-  Check(FindSubagentConv('bg-' + LowerCase(IntToHex(1048576 + SubagentKeepCount + 5, 6)), C),
-        'the newest is kept');
+  All := ListSubagentConvs;
+  Mine := 0;
+  for i := 0 to High(All) do
+    if All[i].Owner = 'chat-r' then Inc(Mine);
+  Check(Mine = Many, 'no count: all ' + IntToStr(Many) + ' are kept: ' + IntToStr(Mine));
+  Check(FindSubagentConv('bg-' + LowerCase(IntToHex(1048576 + 1, 6)), C), 'the oldest too');
+  Check(C.OwnerSaved, 'and its record knows its chat was saved');
+  for i := 1 to High(All) do
+    Check(All[i - 1].UpdatedAt >= All[i].UpdatedAt, 'the list is newest first');
+
+  { no age: a year on, a live chat's subagents are all there }
+  SweepSubagentConvs(NowU + 400 * 86400);
+  All := ListSubagentConvs;
+  Mine := 0;
+  for i := 0 to High(All) do
+  begin
+    { or a chat never saved whose work this process still holds }
+    Check(SubagentOwnerExists(All[i].Owner) or GSubagentOwnerBusyFn(All[i].Owner),
+          'what a sweep leaves has its chat, or is held here: ' + All[i].Root + ' of ' + All[i].Owner);
+    if All[i].Owner = 'chat-r' then Inc(Mine);
+  end;
+  Check(Mine = Many, 'no age: a year on, all of chat-r''s are there: ' + IntToStr(Mine));
 
   { deleting the chat deletes what it owned -- and nothing else }
   Before := Length(ListSubagentConvs);
   Check(DeleteSession('chat-r'), 'the chat is deleted');
   Gone := Before - Length(ListSubagentConvs);
-  Check(Gone > 0, 'its subagents went with it: ' + IntToStr(Gone));
+  Check(Gone = Many, 'its subagents went with it: ' + IntToStr(Gone));
   for i := 0 to High(ListSubagentConvs) do
     Check(ListSubagentConvs[i].Owner <> 'chat-r', 'none of chat-r''s is left');
   Check(not FileExists(SessionPath(SubagentSessionId('bg-' +
-        LowerCase(IntToHex(1048576 + SubagentKeepCount + 5, 6))))), 'nor a session file');
-
-  { age, for real }
-  Before := Length(ListSubagentConvs);
-  Check(SweepSubagentConvs(NowU + 31 * 86400) = Before, 'past the age, all go');
-  Check(Length(ListSubagentConvs) = 0, 'none left');
-  Check(Length(ListSubagentSessions) = 0, 'and no session file of theirs');
-  WriteLn('  ok: retention by count and age; a deleted chat takes its subagents');
+        LowerCase(IntToHex(1048576 + Many, 6))))), 'nor a session file');
+  Check(SweepSubagentConvs(NowU + 400 * 86400) = 0, 'and a sweep then has nothing to do');
+  WriteLn('  ok: retention: no count, no age; a deleted chat takes its subagents');
 end;
 
 procedure TestPersona;

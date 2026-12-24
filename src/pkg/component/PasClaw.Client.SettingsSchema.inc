@@ -4,8 +4,8 @@
 
 const
   SS_SECTION_COUNT = 13;
-  SS_GROUP_COUNT = 49;
-  SS_FIELD_COUNT = 200;
+  SS_GROUP_COUNT = 50;
+  SS_FIELD_COUNT = 201;
   SS_OPT_COUNT = 84;
 
   SS_SECTIONS: array[0..SS_SECTION_COUNT - 1] of TSsSectionDef = (
@@ -119,6 +119,8 @@ const
      Desc: ''),
     (Section: 8; Title: 'Maintenance pass';
      Desc: 'The gateway runs it once a night on its own. pasclaw maintain runs it now; a cron job whose skill is @maintain takes the schedule over.'),
+    (Section: 8; Title: 'Old chats';
+     Desc: 'A saved subagent lives as long as the chat that started it; the pass also removes subagents whose chat is gone.'),
     (Section: 9; Title: 'Check this install';
      Desc: ''),
     (Section: 9; Title: 'Usage';
@@ -1357,84 +1359,91 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 39; Path: '$doctor'; Kind: sfAction;
+    (Group: 39; Path: 'sessions.cleanup_days'; Kind: sfNum;
+     Caption: 'Remove chats untouched for';
+     Desc: 'Each pass removes chats nobody has used in this many days, with their subagents. Never a pinned chat, a project''s chat, or one with work under way. 0 keeps every chat.';
+     Def: '0'; MinV: '0'; MaxV: ''; Units: 'days'; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 40; Path: '$doctor'; Kind: sfAction;
      Caption: 'Check this install';
      Desc: 'What pasclaw doctor checks: config.json, the workspace, memory, the profile, the compiler, saved sessions and the TLS library, each passed, warned or failed with the reason.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Check this install';
      Target: ''; Button: ''; Card: 'ws-doctor';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 40; Path: 'stats_collection_enabled'; Kind: sfBool;
+    (Group: 41; Path: 'stats_collection_enabled'; Kind: sfBool;
      Caption: 'Usage counters';
      Desc: 'Save per-session token and tool counts for the Stats tab.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.enabled'; Kind: sfBool;
+    (Group: 42; Path: 'diagnostics.otel.enabled'; Kind: sfBool;
      Caption: 'Tracing';
      Desc: 'Send spans for turns, model requests, tool calls and HTTP requests.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.endpoint'; Kind: sfUrl;
+    (Group: 42; Path: 'diagnostics.otel.endpoint'; Kind: sfUrl;
      Caption: 'Collector endpoint';
      Desc: 'OTLP over HTTP; /v1/traces is added.';
      Def: '"http://localhost:4318"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.protocol'; Kind: sfSelect;
+    (Group: 42; Path: 'diagnostics.otel.protocol'; Kind: sfSelect;
      Caption: 'Protocol';
      Desc: 'Only OTLP over HTTP with JSON is supported.';
      Def: '"http/json"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.serviceName'; Kind: sfText;
+    (Group: 42; Path: 'diagnostics.otel.serviceName'; Kind: sfText;
      Caption: 'Service name';
      Desc: '';
      Def: '"pasclaw"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 41; Path: 'diagnostics.otel.sampleRate'; Kind: sfNum;
+    (Group: 42; Path: 'diagnostics.otel.sampleRate'; Kind: sfNum;
      Caption: 'Sample rate';
      Desc: 'Share of turns traced: 1 traces all, 0.1 about one in ten.';
      Def: '1'; MinV: '0'; MaxV: '1'; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffFloat]),
-    (Group: 41; Path: 'diagnostics.otel.traces'; Kind: sfBool;
+    (Group: 42; Path: 'diagnostics.otel.traces'; Kind: sfBool;
      Caption: 'Traces';
      Desc: '';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.metrics'; Kind: sfBool;
+    (Group: 42; Path: 'diagnostics.otel.metrics'; Kind: sfBool;
      Caption: 'Metrics';
      Desc: 'Not exported yet: PasClaw sends traces only.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.logs'; Kind: sfBool;
+    (Group: 42; Path: 'diagnostics.otel.logs'; Kind: sfBool;
      Caption: 'Logs';
      Desc: 'Not exported yet: PasClaw sends traces only.';
      Def: 'false'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 41; Path: 'diagnostics.otel.headers'; Kind: sfHeaders;
+    (Group: 42; Path: 'diagnostics.otel.headers'; Kind: sfHeaders;
      Caption: 'Headers';
      Desc: 'Sent on every export, usually the collector''s key, so values are write-only.';
      Def: '{}'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 42; Path: '$workspaces'; Kind: sfAction;
+    (Group: 43; Path: '$workspaces'; Kind: sfAction;
      Caption: 'Workspaces';
      Desc: 'Switching starts a new chat and shows that workspace''s chats and files. It waits for a running conversation to finish; teams and scheduled jobs keep working in their own ' +
       'workspace. pasclaw workspace does the same from a terminal.';
@@ -1442,112 +1451,112 @@ const
      Where: swSpecial; Note: 'Workspace > Workspaces';
      Target: ''; Button: ''; Card: 'ws-workspaces';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 43; Path: '$backups'; Kind: sfAction;
+    (Group: 44; Path: '$backups'; Kind: sfAction;
      Caption: 'Archives';
      Desc: 'What pasclaw backup makes: the workspace, config.json (or a copy with the keys masked) and a RESTORE.md. Older archives are thinned by the keep settings below after each backup.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Backups';
      Target: ''; Button: ''; Card: 'ws-backups';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 44; Path: '$export'; Kind: sfAction;
+    (Group: 45; Path: '$export'; Kind: sfAction;
      Caption: 'Export workspace';
      Desc: 'Download workspace/ (memory, skills, KB, sessions) as a zip that pasclaw build --workspace-in accepts. config.json and its keys are not in it.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Workspace transfer (Save ZIP)';
      Target: ''; Button: ''; Card: 'ws-transfer';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 44; Path: '$import'; Kind: sfAction;
+    (Group: 45; Path: '$import'; Kind: sfAction;
      Caption: 'Import workspace';
      Desc: 'Unpack a workspace.zip over workspace/: files in the zip replace yours, the rest are kept. Restart to pick up new skills.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swSpecial; Note: 'Workspace > Workspace transfer (Import ZIP)';
      Target: ''; Button: ''; Card: 'ws-transfer';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'backup.dir'; Kind: sfPath;
+    (Group: 46; Path: 'backup.dir'; Kind: sfPath;
      Caption: 'Backup directory';
      Desc: 'Where pasclaw backup writes. Blank: backups/ in the PasClaw home.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'backup.keep_daily'; Kind: sfNum;
+    (Group: 46; Path: 'backup.keep_daily'; Kind: sfNum;
      Caption: 'Daily archives kept';
      Desc: 'The newest archive of each of the last N days.';
      Def: '7'; MinV: '0'; MaxV: ''; Units: 'days'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'backup.keep_weekly'; Kind: sfNum;
+    (Group: 46; Path: 'backup.keep_weekly'; Kind: sfNum;
      Caption: 'Weekly archives kept';
      Desc: 'The newest archive of each of the last N weeks.';
      Def: '4'; MinV: '0'; MaxV: ''; Units: 'weeks'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'backup.keep_monthly'; Kind: sfNum;
+    (Group: 46; Path: 'backup.keep_monthly'; Kind: sfNum;
      Caption: 'Monthly archives kept';
      Desc: 'The newest archive of each of the last N months.';
      Def: '6'; MinV: '0'; MaxV: ''; Units: 'months'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 45; Path: 'backup.include_secrets'; Kind: sfBool;
+    (Group: 46; Path: 'backup.include_secrets'; Kind: sfBool;
      Caption: 'Include keys';
      Desc: 'Put the real config.json in the archive, so a restore brings your keys back. The archive is then a credential.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 46; Path: 'profile'; Kind: sfText;
+    (Group: 47; Path: 'profile'; Kind: sfText;
      Caption: 'Profile';
      Desc: 'The profile this config selects; see pasclaw profile. Blank selects none.';
      Def: '""'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),
-    (Group: 47; Path: 'stream_reliability.empty_retry_attempts'; Kind: sfNum;
+    (Group: 48; Path: 'stream_reliability.empty_retry_attempts'; Kind: sfNum;
      Caption: 'Empty-reply retries';
      Desc: 'Retries when a provider answers with nothing at all.';
      Def: '2'; MinV: '0'; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 47; Path: 'stream_reliability.empty_retry_backoff_ms'; Kind: sfNum;
+    (Group: 48; Path: 'stream_reliability.empty_retry_backoff_ms'; Kind: sfNum;
      Caption: 'Retry backoff';
      Desc: 'First wait, doubled per attempt.';
      Def: '750'; MinV: '0'; MaxV: ''; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 47; Path: 'stream_reliability.stream_idle_timeout_ms'; Kind: sfNum;
+    (Group: 48; Path: 'stream_reliability.stream_idle_timeout_ms'; Kind: sfNum;
      Caption: 'Stream idle timeout';
      Desc: 'A stream silent this long is given up on.';
      Def: '150000'; MinV: '0'; MaxV: ''; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 47; Path: 'stream_reliability.tool_call_repair_enabled'; Kind: sfBool;
+    (Group: 48; Path: 'stream_reliability.tool_call_repair_enabled'; Kind: sfBool;
      Caption: 'Repair tool calls';
      Desc: 'Add stub results for tool calls left unanswered, so strict APIs accept the history.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 48; Path: 'auto_router.weights'; Kind: sfJson;
+    (Group: 49; Path: 'auto_router.weights'; Kind: sfJson;
      Caption: 'Router weights';
      Desc: 'The auto-router''s scoring weights and threshold. Absent: the built-in defaults.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 1;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 48; Path: 'decision_models'; Kind: sfJson;
+    (Group: 49; Path: 'decision_models'; Kind: sfJson;
      Caption: 'Decision models';
      Desc: 'Backends and the decision points that use them.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
-    (Group: 48; Path: 'database'; Kind: sfJson;
+    (Group: 49; Path: 'database'; Kind: sfJson;
      Caption: 'Databases';
      Desc: 'Connections for the db_* tools.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
@@ -1640,5 +1649,5 @@ const
     (Field: 158; Value: 'off'; Caption: 'Off: run their own loop'),
     (Field: 158; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
     (Field: 158; Value: 'on'; Caption: 'On: always'),
-    (Field: 176; Value: 'http/json'; Caption: 'http/json')
+    (Field: 177; Value: 'http/json'; Caption: 'http/json')
   );

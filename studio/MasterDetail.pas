@@ -552,6 +552,9 @@ type
     FChatBgNoteErr: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
+    { how the model's thinking shows in the chat: no card, a closed card,
+      an open one ([chat] thinking) }
+    FChatThinkMode: TThinkMode;
     FIconButtons: Boolean;
     { StyleLookupExists answers per (active book, lookup) and the answer cannot
       change while the app runs, but it IS asked once per chat-turn Copy
@@ -961,6 +964,9 @@ type
     FTokenEdit: TEdit;
     FTokenShowButton: TButton;
     FToolsToggleButton: TButton;
+    { the thinking toggle beside Tools: Hidden, Shown, Expanded
+      (PasclawText's TThinkMode), FChatThinkMode }
+    FThinkToggleButton: TButton;
     FTopBar: TLayout;
     FVaultCurrentSlug: string;
     FVaultDetailMemo: TMemo;
@@ -1329,6 +1335,7 @@ type
     procedure ChatFilesClick(Sender: TObject);
     procedure ChatParamsChanged(Sender: TObject);
     procedure ChatToolsToggleClick(Sender: TObject);
+    procedure ChatThinkToggleClick(Sender: TObject);
     procedure ChatTranscriptChange(Sender: TObject);
     procedure ChatTurnActionClick(Sender: TObject);
     procedure ToolPartActionClick(Sender: TObject);
@@ -1707,6 +1714,7 @@ type
       FillRole, StrokeRole: Integer); static;
     procedure RenderConnectButton;
     procedure RenderToolsButton;
+    procedure RenderThinkButton;
     procedure UpdateFooterVisibility;
     procedure SetIconButton(Button: TButton; const Lookup, HintText,
       FallbackCaption: string);
@@ -2399,7 +2407,7 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..31] of string = (
+  PASCLAW_ONLY_LOOKUPS: array[0..34] of string = (
     'attachtoolbutton', 'backgroundtoolbutton', 'checktoolbutton', 'closetoolbutton',
     'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
     'efforttoolbutton',
@@ -2409,7 +2417,9 @@ const
     'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
     'pintoolbutton', 'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
     'speakerdroidtoolbutton', 'speakerofftoolbutton', 'speakertonestoolbutton',
-    'speakertoolbutton', 'suntoolbutton', 'undotoolbutton',
+    'speakertoolbutton', 'suntoolbutton',
+    'thinkofftoolbutton', 'thinkopentoolbutton', 'thinktoolbutton',
+    'undotoolbutton',
     'unlinkedtoolbutton', 'voicetoolbutton');
   (* Icon + label styles (glyph before the caption) are all Pasclaw's own:
      gen-studio-icons.py names each <glyph>iconbutton, and StyleLookupExists
@@ -3746,6 +3756,7 @@ begin
   FSessionDrawerWant := 280;
   FChatParamsVisible := False;
   FChatToolsExpanded := False;
+  FChatThinkMode := THINK_MODE_DEFAULT;
   FIconButtons := True;
   FDarkStyleEnabled := True;
   FFileHexPageSize := 16384;
@@ -6074,7 +6085,10 @@ begin
   Icon[cbUndoRedo] := Full[cbUndoRedo];
   Full[cbJobs] := WOf(FChatJobsButton);
   Icon[cbJobs] := Full[cbJobs];
+  { Tools and Thinking go together, as Undo and Redo do }
   Full[cbTools] := WOf(FToolsToggleButton);
+  if WOf(FThinkToggleButton) > 0 then
+    Full[cbTools] := Full[cbTools] + GAP_S + WOf(FThinkToggleButton);
   Icon[cbTools] := Full[cbTools];
   Full[cbSummary] := WOf(FParamsSummaryLabel);
   Fit := ChatBarFit(Floor(Avail), GAP_S, Full, Icon);
@@ -6100,6 +6114,7 @@ begin
   Show(FRedoButton, Fit.Shown[cbUndoRedo]);
   Show(FChatJobsButton, Fit.Shown[cbJobs]);
   Show(FToolsToggleButton, Fit.Shown[cbTools]);
+  Show(FThinkToggleButton, Fit.Shown[cbTools]);
   Show(FParamsSummaryLabel, Fit.Shown[cbSummary]);
   (* back in the web's order when one of them came or went: one shown again
      keeps the place it had when it went (Jobs came back left of Undo). Not
@@ -6110,7 +6125,8 @@ begin
     PlaceRightInOrder([FUndoButton, FRedoButton, FChatFilesButton,
       FAppToggleButton, FChatJobsButton, FContextToggleButton,
       FParamsToggleButton]);
-    PlaceLeftInOrder([FToolsToggleButton, FParamsSummaryLabel]);
+    PlaceLeftInOrder([FToolsToggleButton, FThinkToggleButton,
+      FParamsSummaryLabel]);
   end;
 end;
 
@@ -6949,6 +6965,8 @@ begin
     IfThen(Compact or (ChatW < 820), 210, 260));
   if FToolsToggleButton <> nil then
     SetButtonWidth(FToolsToggleButton, IfThen(Narrow, 72, 86));
+  if FThinkToggleButton <> nil then
+    SetButtonWidth(FThinkToggleButton, IfThen(Narrow, 72, 86));
   if FParamsSummaryLabel <> nil then
     FParamsSummaryLabel.Width := IfThen(ChatW < 980, 110, 150);
   { which of the toolbar's parts fit (PasclawText's ChatBarFit) }
@@ -8278,6 +8296,15 @@ begin
   FToolsToggleButton.OnClick := ChatToolsToggleClick;
   RenderToolsButton;
   SetControlMargins(FToolsToggleButton, 0, 0, GAP_S, 0);
+
+  { the web's thinking toggle, after Tools: its sign is the state it is in }
+  FThinkToggleButton := TButton.Create(Self);
+  FThinkToggleButton.Parent := TopLine;
+  FThinkToggleButton.Align := TAlignLayout.Left;
+  FThinkToggleButton.Width := 86;
+  FThinkToggleButton.OnClick := ChatThinkToggleClick;
+  RenderThinkButton;
+  SetControlMargins(FThinkToggleButton, 0, 0, GAP_S, 0);
 
   FParamsSummaryLabel := TLabel.Create(Self);
   FParamsSummaryLabel.Parent := TopLine;
@@ -23989,6 +24016,14 @@ begin
       'Expand the tool activity cards', 'Tools ' + #$25BE);
 end;
 
+procedure TMasterDetailForm.RenderThinkButton;
+{ The thinking toggle's face: the sign of the state it is in, and a hint
+  that says the state and what a click does, the web's words. }
+begin
+  SetIconButton(FThinkToggleButton, ThinkModeLookup(FChatThinkMode),
+    ThinkModeHint(FChatThinkMode), ThinkModeCaption(FChatThinkMode));
+end;
+
 procedure TMasterDetailForm.RenderParamsButton;
 { The ONLY place the params button's caption is decided -- it was set from
   three (build, toggle, settings load), which is how a disclosure control
@@ -27731,6 +27766,17 @@ begin
   RenderChat;
 end;
 
+procedure TMasterDetailForm.ChatThinkToggleClick(Sender: TObject);
+{ Hidden, Shown, Expanded, round and round; remembered, as Tools is }
+begin
+  FChatThinkMode := ThinkModeNext(FChatThinkMode);
+  RenderThinkButton;
+  SaveLocalSettings;
+  RenderChat;
+  if FThinkingRow <> nil then
+    UpdateThinkingRow;
+end;
+
 procedure TMasterDetailForm.UpdateToolsToggleCaption;
 { Single place that derives the button's FACE from FChatToolsExpanded, so it
   can't drift from the state -- the toggle handler and the settings-restore
@@ -27937,6 +27983,9 @@ begin
     { BuildInterface has already created the button captioned "Tools +";
       restoring an expanded preference must move the label with it. }
     UpdateToolsToggleCaption;
+    FChatThinkMode := ThinkModeFromName(Ini.ReadString('chat', 'thinking',
+      ThinkModeName(FChatThinkMode)));
+    RenderThinkButton;
     FOnboardingDismissed := Ini.ReadBool('onboarding', 'dismissed', False);
     FSummonChord := Ini.ReadString('summon', 'hotkey', DefaultSummonChord);
     FKeepInTray := Ini.ReadBool('summon', 'keep_in_tray', False);
@@ -28018,6 +28067,7 @@ begin
       choice is a per-operator preference, not per-session -- it was toggled
       at runtime but reset to collapsed on every restart. }
     Ini.WriteBool('chat', 'tool_details_expanded', FChatToolsExpanded);
+    Ini.WriteString('chat', 'thinking', ThinkModeName(FChatThinkMode));
     Ini.WriteBool('ui', 'icon_buttons', FIconButtons);
     Ini.WriteBool('onboarding', 'dismissed', FOnboardingDismissed);
     { only once read: a save before LoadLocalSettings must not turn it off }
@@ -43343,12 +43393,15 @@ var
       theirs: a "thinking" event off the stream, a stored detail's
       "thinking", or -- for what it thought before the answer -- the last
       record, marked "final" (the web UI saves it so). It is headed
-      Thinking, and shows what was thought when tool details are open. }
+      Thinking and follows the thinking toggle, not Tools: no card when
+      Hidden, closed when Shown, open when Expanded, its markdown read as
+      text (MarkdownReadingText, the Memory tab's reader). }
     var
       ArgsList: TArray<string>;
       Dot: TCircle;
       DetailObj: TJSONObject;
       ErrList: TArray<string>;
+      Expand: Boolean;      { this card open: Tools' toggle, or Thinking's }
       Header: TLayout;
       HeaderLabel: TLabel;
       I: Integer;
@@ -43461,6 +43514,13 @@ var
 
       for I := 0 to High(Names) do
       begin
+        { thinking hidden (the toggle beside Tools): no card for it }
+        if (Names[I] = THINK_EVENT) and (FChatThinkMode = tmHidden) then
+          Continue;
+        if Names[I] = THINK_EVENT then
+          Expand := FChatThinkMode = tmExpanded
+        else
+          Expand := FChatToolsExpanded;
         Panel := TRectangle.Create(BodyHost);
         Panel.Parent := BodyHost;
         Panel.Align := TAlignLayout.Top;
@@ -43509,14 +43569,15 @@ var
         HeaderLabel.Align := TAlignLayout.Client;
         HeaderLabel.HitTest := False;
         if Names[I] = THINK_EVENT then
-          HeaderLabel.Text := 'Thinking  ' + ThinkingTail(ResultList[I])
+          HeaderLabel.Text := 'Thinking  ' +
+            ThinkingTail(MarkdownReadingText(ResultList[I]))
         else
           HeaderLabel.Text := ToolCallSummary(Names[I], ArgsList[I]);
         HeaderLabel.TextSettings.WordWrap := False;
         HeaderLabel.TextSettings.Trimming := TTextTrimming.Character;
         StyleLabel(HeaderLabel, UI_CHROME_TEXT, TXT_BODY, False);
 
-        if FChatToolsExpanded then
+        if Expand then
         begin
           { Sum what the sections REALLY occupy and size the panel to it.
             The old code guessed the height with a capped estimate that did
@@ -43530,8 +43591,9 @@ var
           SectionsHeight := 0;
           if Names[I] = THINK_EVENT then
             SectionsHeight := SectionsHeight +
-              AddToolDetailSection(SectionHost, 'THINKING', ResultList[I],
-                tpResult, PartKey(I, 'THINKING'))
+              AddToolDetailSection(SectionHost, 'THINKING',
+                MarkdownReadingText(ResultList[I]), tpResult,
+                PartKey(I, 'THINKING'))
           else
           begin
           SectionsHeight := SectionsHeight +
@@ -44457,8 +44519,9 @@ begin
     Int64(TThread.GetTickCount64 - FTurnStartTick));
   { what it is thinking right now, while no tool runs: the round's
     thinking as it streams (QueueLiveThinking) }
-  if (Tool = '') and (FLiveThinking <> '') then
-    FThinkingLabel.Text := FThinkingLabel.Text + '  ' + ThinkingTail(FLiveThinking);
+  if (Tool = '') and (FLiveThinking <> '') and (FChatThinkMode <> tmHidden) then
+    FThinkingLabel.Text := FThinkingLabel.Text + '  ' +
+      ThinkingTail(MarkdownReadingText(FLiveThinking));
 end;
 
 procedure TMasterDetailForm.RenderThinkingTasks(const Items: TChecklistItems);

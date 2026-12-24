@@ -91,6 +91,9 @@ type
     SinceDays:  Integer;       { session window for stats + review; 1 = today }
     KeepSupersededDays: Integer;
     UnusedSkillDays:    Integer;
+    { sessions.cleanup_days: chats untouched this long go, with their
+      subagents. 0 = off. }
+    CleanupDays:        Integer;
     CoreBudget: Integer;
     Review:     Boolean;
     Provider:   ILLMProvider;  { required when Review }
@@ -113,10 +116,11 @@ type
     FactsTotalBefore, FactsRemoved, FactsActive: Integer;
     Core: array of TCoreFileStat;
     SessionsScanned, Turns, ToolCalls, ToolFailures, ToolMisuses: Integer;
-    { Saved subagent conversations past their retention (the newest
-      SubagentKeepCount, SubagentKeepDays days) that went; in a dry run,
-      that would go. }
+    { Saved subagent conversations whose chat no longer exists that went;
+      in a dry run, that would go. }
     SubagentsRemoved: Integer;
+    { Chats sessions.cleanup_days removed (or would), by id. }
+    ChatsRemoved: TArray<string>;
     InputTokens, OutputTokens: Int64;
     FailureSamples: TArray<string>;
     { One line per recurring pattern, most frequent first, at most
@@ -343,14 +347,19 @@ begin
       Line := Line + ', ' + Plural(R.ToolMisuses, 'misuse', 'misuses');
     L.Add(Line);
     L.Add(Format('- tokens: %d in, %d out', [R.InputTokens, R.OutputTokens]));
-    if R.SubagentsRemoved > 0 then
+    if O.DryRun then Line := 'would be removed' else Line := 'removed';
+    if Length(R.ChatsRemoved) > 0 then
     begin
-      if O.DryRun then Line := 'would be removed' else Line := 'removed';
-      L.Add(Format('- subagent conversations past their retention (the newest %d, ' +
-                   '%d days): %d %s',
-                   [SubagentKeepCount, SubagentKeepDays, R.SubagentsRemoved,
-                    Line]));
+      L.Add(Format('- chats untouched for %d days (sessions.cleanup_days), with their subagents: %d %s',
+                   [O.CleanupDays, Length(R.ChatsRemoved), Line]));
+      for i := 0 to High(R.ChatsRemoved) do
+        if i < 20 then L.Add('  - `' + R.ChatsRemoved[i] + '`');
+      if Length(R.ChatsRemoved) > 20 then
+        L.Add(Format('  - and %d more', [Length(R.ChatsRemoved) - 20]));
     end;
+    if R.SubagentsRemoved > 0 then
+      L.Add(Format('- subagent conversations whose chat no longer exists: %d %s',
+                   [R.SubagentsRemoved, Line]));
     if Length(R.FailureSamples) > 0 then
     begin
       L.Add('- failure samples:');
@@ -445,6 +454,7 @@ begin
   begin
     Result.KeepSupersededDays := Cfg.Maintenance.KeepSupersededDays;
     Result.UnusedSkillDays    := Cfg.Maintenance.UnusedSkillDays;
+    Result.CleanupDays        := Cfg.SessionsCleanupDays;
     Result.CoreBudget         := Cfg.MemoryCoreBudgetBytes;
     Result.Review             := Cfg.Maintenance.Review;
     Result.DoBackup           := Cfg.Maintenance.Backup;
@@ -593,8 +603,19 @@ begin
       R.Core[i].Bytes := SafeReadSize(JoinPath(MemDir, CoreNames[i]));
   end;
 
-  { 2b. Saved subagent conversations past their retention. Chats are never
-    removed by this pass; these are working records with a stated limit. }
+  { 2b. Chats untouched for sessions.cleanup_days, with their subagents
+    (off unless set: by default this pass removes no chat). Then the saved
+    subagent conversations whose chat no longer exists -- a subagent lives
+    as long as its chat, and this finds the ones whose chat went without
+    them. In this order, so a dry run's subagent count does not include
+    what the chat cleanup would take with its chats. }
+  if O.CleanupDays > 0 then
+    try
+      CleanupIdleChats(O.CleanupDays, O.NowUnix, O.DryRun, R.ChatsRemoved);
+    except
+      on E: Exception do
+        AddStr(R.Warnings, 'chat cleanup: ' + E.Message);
+    end;
   try
     R.SubagentsRemoved := SweepSubagentConvs(O.NowUnix, O.DryRun);
   except

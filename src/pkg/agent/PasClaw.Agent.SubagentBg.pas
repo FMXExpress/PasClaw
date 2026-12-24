@@ -547,6 +547,9 @@ type
     { The chat with this session id was deleted: stop and let go of its
       subagents (see the implementation). }
     procedure OwnerDeleted(const Owner: string);
+    { This coordinator holds work of chat Owner that is not over: a job
+      running, or finished with its result not yet delivered. }
+    function OwnerBusy(const Owner: string): Boolean;
     function  CancelJob(const Handle: string; out Msg: string): TBgCancelOutcome;
     function  ContinueJob(const Handle, Text: string;
                           out NewJobHandle, Msg: string): TBgContinueOutcome;
@@ -1060,7 +1063,7 @@ begin
     FStateLock.Enter;
     try
       Stale := (FFinishedAt <> 0) and
-               (Now + GClockSkewDays - FFinishedAt > SubagentKeepDays);
+               (Now + GClockSkewDays - FFinishedAt > SubagentGoneKeepDays);
     finally
       FStateLock.Leave;
     end;
@@ -2215,6 +2218,26 @@ begin
       J := TBgJob(FJobs[i]);
       if (J.FKind <> bjkSubagent) or (J.FDrainKey <> Owner) or J.FOrphan then Continue;
       J.LetGo('its chat ' + Owner + ' was deleted');
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TBackgroundSpawnCoordinator.OwnerBusy(const Owner: string): Boolean;
+var
+  i: Integer;
+  J: TBgJob;
+begin
+  Result := False;
+  if Owner = '' then Exit;
+  FLock.Enter;
+  try
+    for i := 0 to FJobs.Count - 1 do
+    begin
+      J := TBgJob(FJobs[i]);
+      if (J.FDrainKey <> Owner) or J.FOrphan then Continue;
+      if (J.FState = bjRunning) or not J.FCollected then Exit(True);
     end;
   finally
     FLock.Leave;
@@ -3992,9 +4015,8 @@ begin
   if Trim(Text) = '' then begin ErrMsg := 'spawn_send: message required'; Exit; end;
 
   Gone := 'spawn_send: no subagent with handle ' + Handle + ' in this chat. ' +
-          'Subagent conversations are saved (the newest ' +
-          IntToStr(SubagentKeepCount) + ', for ' + IntToStr(SubagentKeepDays) +
-          ' days), so this one was never this chat''s, or is past that. ' +
+          'Subagent conversations are saved for as long as the chat that ' +
+          'started them, so this one was never this chat''s. ' +
           'spawn_list shows what there is; or start a new one with spawn, and ' +
           'put what it needs to know in the brief.';
   (* Only the chat that started a subagent may continue it. A gateway's
@@ -4258,6 +4280,29 @@ begin
       CollectCoordinators(L);
       for i := 0 to L.Count - 1 do
         TBackgroundSpawnCoordinator(L[i]).OwnerDeleted(Owner);
+    finally
+      GMapLock.Leave;
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+{ GSubagentOwnerBusyFn: any coordinator of this process. }
+function SubagentOwnerBusy(const Owner: string): Boolean;
+var
+  L: TList;
+  i: Integer;
+begin
+  Result := False;
+  if GMapLock = nil then Exit;
+  L := TList.Create;
+  try
+    GMapLock.Enter;
+    try
+      CollectCoordinators(L);
+      for i := 0 to L.Count - 1 do
+        if TBackgroundSpawnCoordinator(L[i]).OwnerBusy(Owner) then Exit(True);
     finally
       GMapLock.Leave;
     end;
@@ -4804,9 +4849,11 @@ initialization
   GBackgroundDrainHook := DrainByKey;
   GSpawnRunner := ForegroundSpawnRunner;
   GSubagentOwnerDeletedHook := SubagentOwnerDeleted;
+  GSubagentOwnerBusyFn := SubagentOwnerBusy;
 
 finalization
   GSubagentOwnerDeletedHook := nil;
+  GSubagentOwnerBusyFn := nil;
   GSpawnRunner := nil;
   GBackgroundDrainHook := nil;
   SetBackgroundDoneHook(nil);

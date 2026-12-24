@@ -72,9 +72,9 @@ Gaps against the web UI's Thinking blocks:
 
 | Web UI | Studio |
 |---|---|
-| Each block collapses on its own, collapsed by default | A Thinking card opens and closes with **Tool details**, like every card; collapsed it shows the end of the thinking on its header line |
+| Each block opens and closes on its own; the toolbar state (expanded by default) sets them all; the text is rendered markdown | A Thinking card follows the thinking button (not **Tool details**), all cards at once, no per-card toggle; closed it shows the end of the thinking on its header line; its markdown is drawn as formatted text (`MarkdownReadingText`), not rich text |
 | The live block streams the whole text inside the reply | The thinking row's line shows the newest of it; the card appears with the round's first piece and is filled in when the round's tool call or the answer arrives |
-| Toolbar **Thinking** button hides the blocks (`pasclaw.thinking.v1`) | none: the cards are always drawn |
+| Toolbar **Thinking** button cycles Hidden / Shown / Expanded (`pasclaw.thinking.v2`) | the same button after Tools (`[chat] thinking`) |
 | Parameters → **Thinking**: a chat's own level (`"thinking"` in the request) | ✅ Details › Parameters → **Thinking**, and the thinking level button beside the model box (below) |
 
 **tool_details persistence.** `PUT /v1/sessions/<id>` accepts a top-level
@@ -118,7 +118,7 @@ checked against the system's trust store. Only FPC builds of
 | `pasclaw.params.v1`       | `[chat] temperature/max_tokens/system` + per-session `SaveChatParams` | ✅ |
 | `pasclaw.theme.v1`        | `[ui] dark_style`             | ✅ |
 | `pasclaw.tooldetails.v1` (cards on/off) | —               | ❌ add `[chat] tool_details_visible` |
-| `pasclaw.thinking.v1` (Thinking blocks shown) | —          | ❌ no toggle; the cards are always drawn |
+| `pasclaw.thinking.v2` (Thinking hidden / shown / expanded) | `[chat] thinking` | ✅ same three states |
 | `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (window size and position — web: the browser's) | `[window] width/height/left/top` | studio-only, see [Window sizes](#window-sizes) |
@@ -713,12 +713,12 @@ fields. Now it has all 195.
 | MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 1 |
 | Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 |
 | Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 |
-| Scheduling | 11 | 0 | 11 | Scheduling | 10 | 0 | 1 |
+| Scheduling | 12 | 0 | 12 | Scheduling | 11 | 0 | 1 |
 | Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 |
 | Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 |
 | Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 |
 | Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 |
-| **All** | **195** | **45** | **195** | | **156** | **32** | **7** |
+| **All** | **201** | **45** | **201** | | **162** | **32** | **7** |
 
 | Section | Group | Key | How Studio shows it |
 |---|---|---|---|
@@ -894,6 +894,7 @@ fields. Now it has all 195.
 | Scheduling | Maintenance pass | `maintenance.unused_skill_days` | schema (num) |
 | Scheduling | Maintenance pass | `maintenance.review` | schema (bool) |
 | Scheduling | Maintenance pass | `maintenance.backup` | schema (bool) |
+| Scheduling | Old chats | `sessions.cleanup_days` | schema (num) |
 | Diagnostics | Check this install | `$doctor` | card: Workspace > Check this install |
 | Diagnostics | Usage | `stats_collection_enabled` | schema (bool) |
 | Diagnostics | OpenTelemetry | `diagnostics.otel.enabled` | schema (bool) |
