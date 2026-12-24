@@ -1008,6 +1008,32 @@ function ChatBarShortW(TextW: Integer; HasIcon: Boolean;
    44 px) grows it and its neighbours give way; a button with no words
    (its sign alone, TextW 0) keeps WantW. *)
 function ButtonFitW(WantW, TextW, Pad: Integer): Integer;
+
+const
+  (* Send to background: the words a button shows when it has no icon, the
+     width they need, and what it says when pointed at (and to a screen
+     reader). The web UI's button says the same. *)
+  BG_SEND_CAPTION = 'Send to background';
+  BG_SEND_TEXT_W = 150;
+  {$IFDEF FPC}
+  BG_SEND_DASH = #$E2#$80#$94;   { an em dash, as TEXT_ELLIPSIS is spelt }
+  {$ELSE}
+  BG_SEND_DASH = #$2014;
+  {$ENDIF}
+  BG_SEND_HINT = 'Send to background ' + BG_SEND_DASH + ' the chat carries on ' +
+    'and the result comes back when it is done';
+
+(* What to say when the gateway sent nothing to the background. Reason is
+   its word for why (POST /v1/background/detach's "reason"), Said its own
+   sentence, What 'subagent' or 'command'. None of these is a fault -- the
+   screen was a moment behind the gateway -- so each is a plain sentence
+   that says what is true and asks for nothing:
+     nothing_waiting, finished, not_found   it has already finished
+     starting                               it goes as soon as it has started
+     background, at_cap                     the gateway's sentence (it names
+                                            the job, or the limit)
+   An unknown reason falls back to Said, then to a sentence of its own. *)
+function BgSendRefusalText(const Reason, Said, What: string): string;
 (* The floating Details column stops above the composer: of the HostH its
    host (the Chat tab) has, it leaves BelowH -- the composer, and anything
    under it -- so Send and Stop are never under it. Docked, the column is
@@ -4547,6 +4573,24 @@ begin
     Result := TextW + IconRoom;
   if Result < MinW then
     Result := MinW;
+end;
+
+function BgSendRefusalText(const Reason, Said, What: string): string;
+var
+  It: string;
+begin
+  if What = 'command' then
+    It := 'That command'
+  else
+    It := 'That subagent';
+  if (Reason = 'nothing_waiting') or (Reason = 'finished') or (Reason = 'not_found') then
+    Result := It + ' has already finished.'
+  else if Reason = 'starting' then
+    Result := 'It is still starting; it goes to the background as soon as it has started.'
+  else if Trim(Said) <> '' then
+    Result := Trim(Said)
+  else
+    Result := 'It was not sent to the background.';
 end;
 
 function ButtonFitW(WantW, TextW, Pad: Integer): Integer;

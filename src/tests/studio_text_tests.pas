@@ -120,6 +120,22 @@ begin
   for i := 1 to N do Result := Result + G;
 end;
 
+(* What Studio says when "Send to background" comes to nothing: a plain
+   sentence for each reason the gateway gives, never its jargon. *)
+procedure TestBgSendRefusal;
+begin
+  Check(BgSendRefusalText('nothing_waiting', 'x', 'command') =
+        'That command has already finished.', 'a command that is gone');
+  Check(BgSendRefusalText('finished', 'x', 'subagent') =
+        'That subagent has already finished.', 'a subagent that finished');
+  Check(Pos('as soon as it has started', BgSendRefusalText('starting', '', 'subagent')) > 0, 'still starting');
+  Check(BgSendRefusalText('background', ' It is already in the background (bg-1). ', 'subagent') =
+        'It is already in the background (bg-1).', 'already there: the gateway''s sentence');
+  Check(BgSendRefusalText('other', '', 'command') <> '', 'nothing said: still a sentence');
+  Check(BG_SEND_HINT = BG_SEND_CAPTION + ' ' + BG_SEND_DASH +
+        ' the chat carries on and the result comes back when it is done', 'the tooltip');
+end;
+
 procedure TestNotes;
 var
   N: TMemoryNotes;
@@ -2193,6 +2209,7 @@ begin
   TestToolParts;
   TestSetup;
   TestModelGuess;
+  TestBgSendRefusal;
   TestThinkQuick;
   TestThinkStale;
   TestMiniBar;

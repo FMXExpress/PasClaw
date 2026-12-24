@@ -377,6 +377,7 @@ type
                          permission_request | permission_resolved |
                          desktop-command | agent | agent-activity |
                          app-updated | app-dirty | background_done |
+                         background_wait |
                          screen_request (Id; the rest via
                          PasClaw.Client.Screen.ParseScreenRequest of Raw) }
     Project: string;
@@ -386,6 +387,11 @@ type
                          app-dirty: 'dirty' or 'clean' }
     Line:    string;   { job log line, page title, progress detail }
     Session: string;   { background_done: the chat the job reports to }
+    (* background_wait: a chat's turn started (True) or stopped (False)
+       waiting on job Id of chat Session; Status is its kind ('subagent' or
+       'shell'), Line the agent. "Send to background" works for a chat
+       exactly while it has such a job -- see TPasClawClient.DetachBackground. *)
+    Waiting: Boolean;
     Raw:     string;
   end;
 
@@ -596,7 +602,17 @@ type
        without it; Handles are the jobs sent. Err says why not -- nothing
        running, already in the background, or the background is full. *)
     function DetachBackground(const Session: string; out Handles: TClientStrings;
-      out Err: string): Boolean;
+      out Err: string): Boolean; overload;
+    (* The same, with the gateway's word for why nothing was sent. True with
+       Handles when something was; True with no Handles and Reason
+       'starting' when what the turn will wait on has not started yet (it
+       is sent the moment it has). False otherwise: Reason is
+       'nothing_waiting' (it has finished), 'background' (sent already),
+       'at_cap' (the background is full) -- none of them a fault -- or ''
+       when the request itself failed. Err is the gateway's sentence.
+       BackgroundRefusalText turns Reason into what to show. *)
+    function DetachBackground(const Session: string; out Handles: TClientStrings;
+      out Reason, Err: string): Boolean; overload;
     { GET /v1/background/<handle>. False when there is no such job. }
     function BackgroundJob(const Handle: string; out Job: TBackgroundJobRow): Boolean;
     function Project(const Name: string; out Row: TProjectRow): Boolean;
@@ -1146,6 +1162,11 @@ function TellTeamLabel(const Title, Name: string): string;
 
 { The body of GET /v1/background/<handle>, decoded. False when it is not a job. }
 function ParseBackgroundJob(const JSON: string; out Job: TBackgroundJobRow): Boolean;
+(* What to show when the gateway sent nothing to the background: Reason is
+   DetachBackground's, Said the gateway's own sentence. A plain sentence
+   that says what is true and asks for nothing -- "That command has already
+   finished." -- for the screen to show as a note, not as an error. *)
+function BackgroundRefusalText(const Reason, Said: string; IsCommand: Boolean): string;
 (* The message a chat carries on with when subagents it sent to the
    background are done: the same words the web UI sends, so the model reads
    one thing whichever client it is. Agents and Handles pair up. *)
@@ -1787,6 +1808,14 @@ begin
       Ev.Session := Obj.GetStr('session', '');
       Ev.Status  := Obj.GetStr('kind', '');
       Ev.Line    := Obj.GetStr('summary', '');
+    end
+    else if Ev.EvType = 'background_wait' then
+    begin
+      Ev.Id      := Obj.GetStr('handle', '');
+      Ev.Session := Obj.GetStr('session', '');
+      Ev.Status  := Obj.GetStr('kind', '');
+      Ev.Line    := Obj.GetStr('agent', '');
+      Ev.Waiting := Obj.GetBool('waiting', False);
     end
     else if Ev.EvType = 'agent-activity' then
     begin
@@ -4056,15 +4085,40 @@ end;
 function TPasClawClient.DetachBackground(const Session: string;
   out Handles: TClientStrings; out Err: string): Boolean;
 var
+  Reason: string;
+begin
+  Result := DetachBackground(Session, Handles, Reason, Err);
+end;
+
+function TPasClawClient.DetachBackground(const Session: string;
+  out Handles: TClientStrings; out Reason, Err: string): Boolean;
+var
   Req, Root: TJsonObject;
   Arr: TJsonArray;
   Resp: string;
 begin
   SetLength(Handles, 0);
+  Reason := '';
+  Err := '';
+  Resp := '';
+  Result := False;
   Req := TJsonObject.Create;
   try
     Req.PutStr('session', Session);
-    Result := Call(Self, 'POST', '/v1/background/detach', Req.ToJSON, Resp, Err);
+    try
+      Resp := Request('POST', '/v1/background/detach', Req.ToJSON);
+      Result := True;
+    except
+      on E: EPasClawClient do
+      begin
+        { the body says why, as a word: the sentence alone would have to
+          be read to tell "it finished" from a request that failed }
+        Err := E.Message;
+        Reason := JsonReadStr(E.Body, 'reason', '');
+      end;
+      on E: Exception do
+        Err := E.Message;
+    end;
   finally
     Req.Free;
   end;
@@ -4072,6 +4126,8 @@ begin
   Root := ParseObjOrNil(Resp);
   if Root = nil then Exit;
   try
+    Reason := Root.GetStr('reason', '');
+    if Root.GetBool('pending', False) then Err := Root.GetStr('message', '');
     Arr := Root.ChildArray('detached');
     try
       Handles := StringsOf(Arr);
@@ -4081,6 +4137,21 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+function BackgroundRefusalText(const Reason, Said: string; IsCommand: Boolean): string;
+var
+  It: string;
+begin
+  if IsCommand then It := 'That command' else It := 'That subagent';
+  if (Reason = 'nothing_waiting') or (Reason = 'finished') or (Reason = 'not_found') then
+    Result := It + ' has already finished.'
+  else if Reason = 'starting' then
+    Result := 'It is still starting; it goes to the background as soon as it has started.'
+  else if Trim(Said) <> '' then
+    Result := Trim(Said)
+  else
+    Result := 'It was not sent to the background.';
 end;
 
 function TPasClawClient.BackgroundJob(const Handle: string;

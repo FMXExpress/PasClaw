@@ -12,11 +12,16 @@
     POST /v1/background/<handle>/detach  send a running `spawn` to the
                                          background: its turn carries on
     POST /v1/background/detach           {"session"}: the same for whatever
-                                         subagent that chat's turn waits on
+                                         subagent, command or script that
+                                         chat's turn waits on
 
-  A `spawn` -- a subagent its turn waits for -- is listed too while it
-  runs, with "foreground": true and "can_detach". Sent to the background,
-  it is an ordinary job from then on.
+  A `spawn`, a shell_exec command or an execute_code script its turn waits
+  for is listed too while it runs, with "foreground": true, "can_detach"
+  and "can_kill" (false for a command in a container). Sent to the
+  background, it is an ordinary job from then on. A detach that sends
+  nothing says why in "reason" (nothing_waiting, not_found, background,
+  finished, at_cap; 202 "starting" when the call has no job yet and will
+  go when it has), with a plain sentence beside it for a client to show.
 
   Scheduled work is not here: GET /v1/cron already lists it.
 
@@ -239,6 +244,10 @@ begin
   { A `spawn` its turn is waiting on; detach sends it to the background. }
   Result.PutBool('foreground', I.Foreground);
   Result.PutBool('can_detach', I.Foreground and (I.State = 'running'));
+  { Stopping it kills its process tree. False for a subagent (it stops at
+    its next step) and for a command in a shell backend (a container):
+    stopping that only stops waiting for it. }
+  Result.PutBool('can_kill', I.Killable);
   Result.PutBool('can_message', (I.Kind = 'subagent') and Finished);
   if not Detail then Exit;
   if I.Kind = 'subagent' then
@@ -431,10 +440,23 @@ begin
           O.PutArray('detached', Arr);
           O.PutStr('message', Msg);
         end;
+      bdoPending:
+        begin
+          { Not yet a job, but about to be one: it is sent the moment it
+            has started. Nothing more to do for the client. }
+          Status := 202;
+          O.PutBool('ok', True);
+          O.PutBool('pending', True);
+          Arr := TJsonArray.Create;
+          O.PutArray('detached', Arr);
+          O.PutStr('reason', BgDetachReason(Outcome, Handle <> ''));
+          O.PutStr('message', Msg);
+        end;
       bdoNotFound:
         begin
           Status := 404;
           O.PutStr('error', Msg);
+          O.PutStr('reason', BgDetachReason(Outcome, Handle <> ''));
         end;
     else
       begin
@@ -442,11 +464,7 @@ begin
           or the background is full. }
         Status := 409;
         O.PutStr('error', Msg);
-        case Outcome of
-          bdoNotForeground: O.PutStr('reason', 'background');
-          bdoNotRunning:    O.PutStr('reason', 'finished');
-          bdoAtCap:         O.PutStr('reason', 'at_cap');
-        end;
+        O.PutStr('reason', BgDetachReason(Outcome, Handle <> ''));
       end;
     end;
     Result := O.ToJSON;

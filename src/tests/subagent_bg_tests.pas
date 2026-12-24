@@ -1395,7 +1395,7 @@ begin
              'an unknown handle: ' + Msg);
   AssertTrue(DetachBackgroundJobs('no-such-chat', '', Handles, Msg) = bdoNotFound,
              'a chat with no subagent running: ' + Msg);
-  AssertContains(Msg, 'no subagent is running', 'and says so');
+  AssertContains(Msg, 'not waiting on a subagent or a command', 'and says so');
 
   { At the cap: every background slot taken, the running spawn stays. }
   GCallEntered := TEvent.Create(nil, True, False, '');
@@ -1424,7 +1424,7 @@ begin
     end;
     AssertTrue(DetachBackgroundJobs('', H, Handles, Msg) = bdoAtCap,
                'detach is refused at the cap: ' + Msg);
-    AssertContains(Msg, 'already running', 'and says why');
+    AssertContains(Msg, 'The background is full', 'and says why');
     GCallRelease.SetEvent;
     AssertTrue(WaitFinished(Caller, 5000), 'the spawn finishes');
     AssertContains(Caller.Res, 'ECHO[capped spawn]', 'still in its turn: the call gets its result');
