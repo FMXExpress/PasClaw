@@ -1469,6 +1469,33 @@ function MiniMemoLines(TextH, LineH: Single; Empty: Boolean; MaxLines: Integer;
 function MiniMenuTop(BtnTop, BtnH, MenuH, Gap, WorkTop, WorkBottom: Single;
   Below: Boolean): Single;
 
+type
+  (* The thinking toggle's three states, the web UI's: Hidden shows no
+     thinking, Shown a closed card per round (its first words), Expanded
+     the cards open. A click goes to the next, round and round. *)
+  TThinkMode = (tmHidden, tmShown, tmExpanded);
+
+const
+  (* What a Studio that never chose shows: the cards open, as the web UI
+     starts. *)
+  THINK_MODE_DEFAULT = tmExpanded;
+
+(* The next state a click goes to: Hidden, Shown, Expanded, Hidden. *)
+function ThinkModeNext(M: TThinkMode): TThinkMode;
+(* The state's word in the ini ([chat] thinking): hidden, shown,
+   expanded. *)
+function ThinkModeName(M: TThinkMode): string;
+(* The ini's word back; anything else, or nothing, is the default. *)
+function ThinkModeFromName(const S: string): TThinkMode;
+(* What the button says when pointed at, the web's words: the state, then
+   what a click does -- "Thinking: expanded, click to hide" with a dash. *)
+function ThinkModeHint(M: TThinkMode): string;
+(* The button's words where its sign cannot show: Think off, Think, Think
+   open. *)
+function ThinkModeCaption(M: TThinkMode): string;
+(* The style lookup of the state's sign: the web's three. *)
+function ThinkModeLookup(M: TThinkMode): string;
+
 implementation
 
 uses
@@ -7214,6 +7241,71 @@ begin
     if Length(Result) > MaxChars then
       Result := TrimRight(TvCutAt(Result, MaxChars));
     Result := Result + TEXT_ELLIPSIS;
+  end;
+end;
+
+function ThinkModeNext(M: TThinkMode): TThinkMode;
+begin
+  case M of
+    tmHidden: Result := tmShown;
+    tmShown: Result := tmExpanded;
+  else
+    Result := tmHidden;
+  end;
+end;
+
+function ThinkModeName(M: TThinkMode): string;
+begin
+  case M of
+    tmHidden: Result := 'hidden';
+    tmShown: Result := 'shown';
+  else
+    Result := 'expanded';
+  end;
+end;
+
+function ThinkModeFromName(const S: string): TThinkMode;
+var
+  W: string;
+begin
+  W := LowerCase(Trim(S));
+  if W = 'hidden' then
+    Result := tmHidden
+  else if W = 'shown' then
+    Result := tmShown
+  else if W = 'expanded' then
+    Result := tmExpanded
+  else
+    Result := THINK_MODE_DEFAULT;
+end;
+
+function ThinkModeHint(M: TThinkMode): string;
+begin
+  case M of
+    tmHidden: Result := 'Thinking: hidden ' + BG_SEND_DASH + ' click to show collapsed';
+    tmShown: Result := 'Thinking: collapsed ' + BG_SEND_DASH + ' click to expand';
+  else
+    Result := 'Thinking: expanded ' + BG_SEND_DASH + ' click to hide';
+  end;
+end;
+
+function ThinkModeCaption(M: TThinkMode): string;
+begin
+  case M of
+    tmHidden: Result := 'Think off';
+    tmShown: Result := 'Think';
+  else
+    Result := 'Think open';
+  end;
+end;
+
+function ThinkModeLookup(M: TThinkMode): string;
+begin
+  case M of
+    tmHidden: Result := 'thinkofftoolbutton';
+    tmShown: Result := 'thinktoolbutton';
+  else
+    Result := 'thinkopentoolbutton';
   end;
 end;
 

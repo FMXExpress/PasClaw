@@ -627,9 +627,10 @@
   .toolcall{color:var(--text);font-weight:600}
   .toolresult{color:var(--text-3);padding-left:1.2rem}
   /* What the model thought before a tool call or before its answer: a
-     quiet collapsed block ahead of the cards it led to (thinkCard() in the
-     script). Never part of the reply. Hidden by the Thinking toolbar
-     button (body.hide-thinking). */
+     quiet block ahead of the cards it led to (thinkCard() in the script),
+     its body markdown drawn by the reply's renderer, smaller and muted.
+     Never part of the reply. The Thinking toolbar button cycles hidden
+     (body.hide-thinking) / collapsed / expanded. */
   .think-card{margin:.5rem 0;border:1px dashed var(--border-strong);border-radius:8px;
     background:transparent;overflow:hidden;white-space:normal}
   .think-card>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:.45rem;
@@ -647,8 +648,21 @@
   .think-card[open] .th-peek{display:none}
   .think-card.live .th-title::after{content:"\2026"}
   .think-card .th-body{padding:.45rem .75rem .55rem;border-top:1px dashed var(--border-strong);
-    font:400 12.5px/1.55 var(--sans);color:var(--text-2,var(--text-3));white-space:pre-wrap;
+    font:400 12.5px/1.55 var(--sans);color:var(--text-2,var(--text-3));white-space:normal;
     overflow-wrap:anywhere;max-height:26rem;overflow:auto}
+  /* Markdown inside: the reply's elements, one step quieter. */
+  #log .think-card .th-body h1,#log .think-card .th-body h2,#log .think-card .th-body h3,
+  #log .think-card .th-body h4{font-size:1em;font-weight:650;margin:.6rem 0 .25rem;color:var(--text-2,var(--text))}
+  .think-card .th-body h1:first-child,.think-card .th-body h2:first-child,
+  .think-card .th-body h3:first-child,.think-card .th-body h4:first-child{margin-top:0}
+  .think-card .th-body p{margin:.35rem 0}
+  .think-card .th-body ul,.think-card .th-body ol{margin:.3rem 0;padding-left:1.25rem}
+  .think-card .th-body blockquote{margin:.35rem 0}
+  .think-card .th-body .code-wrap{margin:.4rem 0;background:transparent;border-style:dashed}
+  .think-card .th-body .code-wrap .code-head{padding-top:.1rem;padding-bottom:.1rem}
+  .think-card .th-body .code-wrap pre{font-size:11.5px;padding:.45rem .6rem;color:var(--text-2,var(--text-3))}
+  .think-card .th-body code.ic{font-size:.92em}
+  .think-card .th-body .md-table{font-size:.95em}
   body.hide-thinking .think-card{display:none}
   /* Collapsible tool-call card: the call is the summary line, the full
      arguments and result the body. Built by toolCard() in the script. */
@@ -3403,6 +3417,8 @@
   <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.5 5h4.75M10.75 5h2.75M2.5 11h2.25M8.25 11h5.25"/><circle cx="9" cy="5" r="1.75"/><circle cx="6.5" cy="11" r="1.75"/></symbol>
   <symbol id="i-context" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25V8h5.75"/></symbol>
   <symbol id="i-think" viewBox="0 0 16 16"><path d="M3 7.25a4.25 4.25 0 0 1 4.25-4.25h1.5a4.25 4.25 0 0 1 1.1 8.36L7.5 13.25v-1.75h-.25A4.25 4.25 0 0 1 3 7.25z"/><path d="M6.25 7.25h.01M8 7.25h.01M9.75 7.25h.01"/></symbol>
+  <symbol id="i-think-off" viewBox="0 0 16 16"><path d="M3 7.25a4.25 4.25 0 0 1 4.25-4.25h1.5a4.25 4.25 0 0 1 1.1 8.36L7.5 13.25v-1.75h-.25A4.25 4.25 0 0 1 3 7.25z" opacity=".55"/><path d="M2.25 2.25 13.75 13.75"/></symbol>
+  <symbol id="i-think-open" viewBox="0 0 16 16"><path d="M3 7.25a4.25 4.25 0 0 1 4.25-4.25h1.5a4.25 4.25 0 0 1 1.1 8.36L7.5 13.25v-1.75h-.25A4.25 4.25 0 0 1 3 7.25z"/><path d="M5.6 6.1h4.8M5.6 8.4h3.4"/></symbol>
   <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.75 4.5h7.75M5.75 8h7.75M5.75 11.5h7.75M2.6 4.5h.01M2.6 8h.01M2.6 11.5h.01"/></symbol>
   <symbol id="i-undo" viewBox="0 0 16 16"><path d="M6 3.5 3 6.5l3 3"/><path d="M3 6.5h6.25a3.25 3.25 0 0 1 0 6.5H7"/></symbol>
   <symbol id="i-redo" viewBox="0 0 16 16"><path d="m10 3.5 3 3-3 3"/><path d="M13 6.5H6.75a3.25 3.25 0 0 0 0 6.5H9"/></symbol>
@@ -3548,7 +3564,7 @@
         <button class="icon-btn" id="ctx-toggle" type="button"
           title="Context: what the next turn puts in front of the model (estimated)"><svg class="ic" aria-hidden="true"><use href="#i-context"/></svg><span class="ctx-btn-n">Context</span></button>
         <button class="icon-btn" id="tools-toggle" title="Expand or collapse tool-call details (full args + results) in the transcript"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Tool details</span></button>
-        <button class="icon-btn" id="think-toggle" aria-label="Show thinking" title="Show thinking: what the model thought before each tool call and before its answer, as collapsed blocks in the transcript"><svg class="ic" aria-hidden="true"><use href="#i-think"/></svg></button>
+        <button class="icon-btn" id="think-toggle" type="button" data-state="expanded" aria-label="Thinking: expanded — click to hide" title="Thinking: expanded — click to hide"><svg class="ic" aria-hidden="true"><use href="#i-think-open"/></svg></button>
         <span id="params-summary" class="params-summary"></span>
         <span id="sandbox-chip" class="sandbox-chip" style="margin-left:auto" hidden></span>
         <button class="icon-btn" id="chat-undo" aria-label="Undo file edits" title="Undo the last turn's file edits (checkpoints)"><svg class="ic" aria-hidden="true"><use href="#i-undo"/></svg></button>
@@ -6535,12 +6551,17 @@ function renderActive() {
   /* Raw and folds the reader set in the cards, put back on the same
      parts once drawn again (a finished turn redraws the transcript) */
   const tvKept = [...log.querySelectorAll(".bub")].map(b => tvSaveState(b));
+  /* and which cards were open -- only for the same conversation drawn again */
+  const same = log._shownTurns === activeTurns;
+  const cardsKept = same ? [...log.querySelectorAll(".bub")].map(b => cardsSaveState(b)) : [];
   clearLog();
+  log._shownTurns = activeTurns;
   delete log.dataset.loading;
   activeTurns.forEach((t, i) => renderTurn(t.role, t.text, i));
   const run = runForTurns(activeTurns);
   if (run) attachLiveBubble(run);
   log.querySelectorAll(".bub").forEach((b, i) => tvRestoreState(b, tvKept[i]));
+  log.querySelectorAll(".bub").forEach((b, i) => cardsRestoreState(b, cardsKept[i]));
   /* Another conversation (or a cleared one): its context differs. */
   if (typeof ctxRefreshSoon === "function") ctxRefreshSoon();
   rcSyncChat();
@@ -6956,6 +6977,7 @@ function runForSession(id) {
    back the one for the chat it draws. */
 function clearLog() {
   log.innerHTML = "";
+  log._shownTurns = null;
   for (const r of runs) r.bub = null;
 }
 
@@ -8312,6 +8334,32 @@ function chatRequestBody(turns) {
    DOM, and the open/closed state of each card is preserved so expanding one
    mid-stream doesn't snap shut on the next delta. Nothing is drawn while
    the run's chat is not on screen (no bubble). */
+/* Which tool and thinking cards of a bubble are open, and where a thinking
+   body is scrolled: kept across a redraw by position, so a card the reader
+   opened or closed by hand stays so (a new card follows the toolbar), and
+   the live block that was following its newest line goes on following. */
+function cardsSaveState(bub) {
+  const st = { tool: [], think: [], scroll: [] };
+  if (!bub) return st;
+  bub.querySelectorAll("details.tool-card").forEach(d => st.tool.push(d.open));
+  bub.querySelectorAll("details.think-card").forEach(d => {
+    st.think.push(d.open);
+    const b = d.querySelector(".th-body");
+    st.scroll.push(b ? { top: b.scrollTop, end: b.scrollTop + b.clientHeight >= b.scrollHeight - 4 } : null);
+  });
+  return st;
+}
+function cardsRestoreState(bub, st) {
+  if (!bub || !st) return;
+  bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (i < st.tool.length) d.open = st.tool[i]; });
+  bub.querySelectorAll("details.think-card").forEach((d, i) => {
+    if (i < st.think.length) d.open = st.think[i];
+    const b = d.querySelector(".th-body"), s = st.scroll[i];
+    if (!b || !s || !d.open) return;
+    b.scrollTop = s.end && d.classList.contains("live") ? b.scrollHeight : s.top;
+  });
+}
+
 function paintRun(run) {
   run.raf = false;
   const bub = run.bub;
@@ -8327,14 +8375,11 @@ function paintRun(run) {
     paintRunTasks(run); paintRunStatus(run); return;
   }
   const stick = logNearBottom();
-  const openIdx = new Set(), thinkOpen = new Set();
-  bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (d.open) openIdx.add(i); });
-  bub.querySelectorAll("details.think-card").forEach((d, i) => { if (d.open) thinkOpen.add(i); });
+  const cardState = cardsSaveState(bub);   /* open or shut, as left */
   const tvState = tvSaveState(bub);   /* Raw and folds inside the cards */
   bub.classList.add("md");
   bub.innerHTML = renderAssistantHTML(run.text, toolDetailsWithThinking(run.tools), true);
-  bub.querySelectorAll("details.tool-card").forEach((d, i) => { if (openIdx.has(i)) d.open = true; });
-  bub.querySelectorAll("details.think-card").forEach((d, i) => { if (thinkOpen.has(i)) d.open = true; });
+  cardsRestoreState(bub, cardState);
   tvRestoreState(bub, tvState);
   wireCopyButtons(bub);
   paintBgSend(run);
@@ -10991,7 +11036,7 @@ function renderAssistantHTML(src, tools, live) {
       }
       for (let k = 0; k < calls.length; k++) {
         const det = tools && tools[cardIdx] && !tools[cardIdx].final ? tools[cardIdx] : null;
-        if (det && det.thinking) out.push(thinkCard(det.thinking, false));
+        if (det && det.thinking) out.push(thinkCard(det.thinking, false, ctx));
         out.push(toolCard(calls[k], results[k] !== undefined ? [results[k]] : [], det));
         cardIdx++;
       }
@@ -10999,7 +11044,7 @@ function renderAssistantHTML(src, tools, live) {
     } else { buf.push(lines[i]); i++; }
   }
   flush();
-  if (tailRec && tailRec.thinking) out.splice(tailAt, 0, thinkCard(tailRec.thinking, !!live));
+  if (tailRec && tailRec.thinking) out.splice(tailAt, 0, thinkCard(tailRec.thinking, !!live, ctx));
   return out.join("\n") + mdSourcesHTML(ctx);
 }
 
@@ -11053,17 +11098,38 @@ function toolDetailsWithThinking(events) {
 function runHasThinking(run) {
   return (run.tools || []).some(e => e && e.t === "thinking" && e.text);
 }
-/* One round's thinking: collapsed, its first line as a peek. Text only --
-   escaped, never rendered as markdown or HTML. */
-function thinkCard(text, live) {
+/* The peek of a thinking block: its first line that says anything, as
+   plain text -- heading, list, quote and emphasis markers off, a link as
+   its words. Escaped by the caller like any text. */
+function thinkPeek(t) {
+  const lines = String(t || "").replace(/\r\n?/g, "\n").split("\n");
+  for (const raw of lines) {
+    if (/^\s*```/.test(raw)) continue;
+    const s = raw
+      .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/(\*\*|__|\*|_|`|~~)(?=\S)([^]*?\S)\1/g, "$2")
+      .trim();
+    if (s && !/^([-*_])(\s*\1){2,}$/.test(s)) return s.length > 120 ? s.slice(0, 117) + "…" : s;
+  }
+  return "";
+}
+/* One round's thinking: a block with its first line as a peek, open when
+   the Thinking button says Expanded. The body is markdown, drawn by the
+   reply's renderer (renderMarkdown escapes everything first, so the
+   model's text never becomes markup; links and images follow the reply's
+   rules, under ctx). A body still arriving is drawn the same way: an
+   unclosed code fence runs to the end as a code block. */
+function thinkCard(text, live, ctx) {
   const t = String(text || "").trim();
   if (!t) return "";
-  const first = t.split("\n").find(l => l.trim()) || "";
-  const peek = first.length > 120 ? first.slice(0, 117) + "…" : first;
-  return '<details class="think-card' + (live ? " live" : "") + '">'
+  /* its own citation list: a [1](url) in thinking is a link, never one of
+     the reply's numbered sources */
+  const c = { trusted: ctx && ctx.trusted || new Set(), cites: [], chat: true };
+  return '<details class="think-card' + (live ? " live" : "") + '"' + (thinkingMode === "expanded" ? " open" : "") + '>'
        + '<summary><span class="th-title">Thinking</span>'
-       + '<span class="th-peek">' + escapeHtml(peek) + "</span></summary>"
-       + '<div class="th-body">' + escapeHtml(t) + "</div></details>";
+       + '<span class="th-peek">' + escapeHtml(thinkPeek(t)) + "</span></summary>"
+       + '<div class="th-body md">' + renderMarkdown(t, c) + "</div></details>";
 }
 
 function prettyJSON(s) {
@@ -11491,26 +11557,65 @@ function applyToolsUI() {
   /* Flip already-rendered cards to match; new cards pick it up via toolCard(). */
   document.querySelectorAll(".tool-card").forEach(d => { d.open = toolsExpanded; });
 }
-/* ===== Show thinking (default ON) =====
-   The collapsed Thinking blocks in the transcript -- what the model thought
-   before each tool call and before its answer -- can be hidden for a
-   quieter chat. A display choice of this browser only: the thinking is
-   still kept with the conversation, and still not part of any reply. */
-const THINK_KEY = "pasclaw.thinking.v1";
-let thinkingShown = true;
-function applyThinkingUI() {
+/* ===== Thinking display: hidden / collapsed / expanded (default expanded) =====
+   One toolbar button cycles the three. Hidden: no Thinking blocks in the
+   transcript. Shown: each block collapsed to its peek line. Expanded:
+   every block open, the ones drawn and the ones still to come (the live
+   one too). As with Tool details, a block opened or closed by hand stays
+   so until the state changes again (paintRun and renderActive keep it).
+   A display choice of this browser only: the thinking is still kept with
+   the conversation, and still not part of any reply.
+   pasclaw.thinking.v1 was the old on/off ("0"/"1"): "0" becomes Hidden,
+   "1" (or nothing) the default. */
+const THINK_KEY = "pasclaw.thinking.v2", THINK_OLD_KEY = "pasclaw.thinking.v1";
+const THINK_STATES = ["hidden", "shown", "expanded"];
+const THINK_DEFAULT = "expanded";
+const THINK_UI = {
+  hidden:   { word: "hidden",    next: "show collapsed", glyph: "i-think-off",
+              tip: "the model's thinking is not shown in the transcript" },
+  shown:    { word: "collapsed", next: "expand",         glyph: "i-think",
+              tip: "each block shows its first line; click one to read it" },
+  expanded: { word: "expanded",  next: "hide",           glyph: "i-think-open",
+              tip: "every block is open, as it arrives" },
+};
+let thinkingMode = THINK_DEFAULT;
+function loadThinkingMode() {
+  try {
+    const v = localStorage.getItem(THINK_KEY);
+    if (THINK_STATES.indexOf(v) >= 0) { thinkingMode = v; return; }
+    const old = localStorage.getItem(THINK_OLD_KEY);
+    thinkingMode = old === "0" ? "hidden" : THINK_DEFAULT;
+    if (old !== null) {
+      localStorage.setItem(THINK_KEY, thinkingMode);
+      localStorage.removeItem(THINK_OLD_KEY);
+    }
+  } catch {}
+}
+function applyThinkingUI(toCards) {
+  const ui = THINK_UI[thinkingMode];
   const b = $("#think-toggle");
-  if (b) { b.classList.toggle("on", thinkingShown); b.setAttribute("aria-pressed", String(thinkingShown)); }
-  document.body.classList.toggle("hide-thinking", !thinkingShown);
+  if (b) {
+    const label = "Thinking: " + ui.word + " \u2014 click to " + ui.next;
+    b.dataset.state = thinkingMode;
+    b.classList.toggle("on", thinkingMode !== "hidden");
+    b.setAttribute("aria-label", label);
+    b.title = label + ". Now " + ui.tip + ".";
+    b.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#' + ui.glyph + '"/></svg>';
+  }
+  document.body.classList.toggle("hide-thinking", thinkingMode === "hidden");
+  /* A change of state takes over every block drawn, hand-toggled or not;
+     new blocks pick it up in thinkCard(). Hidden leaves them as they are. */
+  if (toCards && thinkingMode !== "hidden")
+    document.querySelectorAll(".think-card").forEach(d => { d.open = thinkingMode === "expanded"; });
 }
 function initThinkingToggle() {
-  try { thinkingShown = localStorage.getItem(THINK_KEY) !== "0"; } catch {}
-  applyThinkingUI();
+  loadThinkingMode();
+  applyThinkingUI(false);
   const b = $("#think-toggle");
   if (b) b.addEventListener("click", () => {
-    thinkingShown = !thinkingShown;
-    try { localStorage.setItem(THINK_KEY, thinkingShown ? "1" : "0"); } catch {}
-    applyThinkingUI();
+    thinkingMode = THINK_STATES[(THINK_STATES.indexOf(thinkingMode) + 1) % THINK_STATES.length];
+    try { localStorage.setItem(THINK_KEY, thinkingMode); } catch {}
+    applyThinkingUI(true);
   });
 }
 function initToolDetails() {
@@ -11844,6 +11949,9 @@ const SET_SECTIONS = [
         SET_F("maintenance.unused_skill_days", "num", "Unused skill window", "Skills no session used in this window are listed as unused, never removed.", { def: 30, min: 0, unit: "days" }),
         SET_F("maintenance.review", "bool", "Daily review", "Ask the background model for a short critique of the day. One model call.", { def: false }),
         SET_F("maintenance.backup", "bool", "Back up afterwards", "Run `pasclaw backup` at the end of each pass.", { def: false }),
+      ] },
+      { title: "Old chats", desc: "A saved subagent lives as long as the chat that started it; the pass also removes subagents whose chat is gone.", fields: [
+        SET_F("sessions.cleanup_days", "num", "Remove chats untouched for", "Each pass removes chats nobody has used in this many days, with their subagents. Never a pinned chat, a project's chat, or one with work under way. 0 keeps every chat.", { def: 0, min: 0, unit: "days" }),
       ] },
     ] },
   { id: "diagnostics", title: "Diagnostics",

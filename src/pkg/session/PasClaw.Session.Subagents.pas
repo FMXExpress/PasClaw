@@ -24,12 +24,32 @@
   check is the caller's (SubagentOwnedBy), made wherever a handle arrives
   from a model.
 
-  Retention: at most SubagentKeepCount conversations per workspace, none
-  untouched for more than SubagentKeepDays days. Saving a new conversation
-  sweeps, and so does `pasclaw maintain` (SweepSubagentConvs). A
-  conversation with a run still marked running is not swept until it is
-  SubagentKeepDays old: a process that died mid-run leaves that mark behind.
-  Deleting the chat that owns them deletes them (GSessionDeletedHook).
+  Retention: a conversation lives exactly as long as the chat that owns
+  it. There is no count and no age. Deleting the chat deletes them
+  (GSessionDeletedHook), from whichever process deletes it. What that
+  cannot reach -- a chat deleted with its files by hand, a process that
+  died between removing a chat and its subagents, an owner that was never
+  saved -- the sweep finds (SweepSubagentConvs, run by `pasclaw maintain`
+  and the nightly pass). Its one rule, per owner (SubagentOwnerExists):
+
+    an ordinary chat, a project's chat, a `pasclaw agent` session, a
+    cron / heartbeat / named-agent session, a desktop chat window
+                    -- all are session files in the same sessions/
+                    directory: the owner exists while its file does;
+    another subagent ("_subagent_<root>")
+                    -- while that conversation's record does (no such
+                    owner is saved today: a subagent's own children are
+                    not; kept for the day one is);
+    no owner at all -- never: nobody can reach it, it goes.
+
+  An owner that is gone goes with its subagents at once when it was seen
+  saved (OwnerSaved, set by a save or a sweep that found the chat), and
+  with the marker a chat's delete leaves. An owner never seen saved -- a
+  first turn still running, a turn that failed before its chat was
+  written, the FPC line TUI's fixed key, an ACP client's session -- may
+  still be saved or come back; its subagents stay while the owner holds
+  them in this process, or while the conversation was used in the last
+  SubagentUnsavedOwnerGraceDays days, and go after that.
 
   Writes are whole-file and atomic. A save and a delete are serialised by
   one lock in this process and, across processes on one workspace (a
@@ -40,7 +60,7 @@
 
   A conversation deleted WITH ITS CHAT leaves a marker for the processes
   that still hold it in memory: "_subagent_<root>.gone", written before
-  the record is removed and kept SubagentKeepDays. A process that finds
+  the record is removed and kept SubagentGoneKeepDays. A process that finds
   the record gone reads the marker to tell "its chat was deleted" (stop
   it, let go of it) from "its retention ended" (SubagentRecordFate).
 *)
@@ -61,8 +81,16 @@ uses
   PasClaw.Providers.Types;
 
 const
-  SubagentKeepCount = 200;
-  SubagentKeepDays  = 30;
+  (* How long a deletion marker is kept. A marker is a few bytes, for the
+     processes that held the conversation when its chat went; one that has
+     not looked in that long lets go without it (TBgJob.NoticeRecord). *)
+  SubagentGoneKeepDays = 30;
+  (* A conversation whose owner was never seen saved is kept this long
+     after its last use (see Retention above). *)
+  SubagentUnsavedOwnerGraceDays = 7;
+  (* A run marked running in a record untouched this long belongs to a
+     process that died: it no longer keeps its chat from the cleanup. *)
+  SubagentRunningStaleDays = 7;
   { What a run's record keeps of its brief and of its report. The whole of
     both is in the transcript. }
   SubagentBriefChars  = 2000;
@@ -102,6 +130,9 @@ type
     Topic:        string;
     CreatedAt, UpdatedAt: Int64;
     Runs:         TSubagentRunArray;
+    (* The owner's chat was seen saved (by a save of this record or a
+       sweep). From then on an owner that is gone was deleted. *)
+    OwnerSaved:   Boolean;
     Exists:       Boolean;
   end;
   TSubagentConvArray = array of TSubagentConv;
@@ -167,9 +198,43 @@ function DeleteSubagentConv(const Root: string; WithChat: Boolean = False): Bool
 { Delete what chat Owner owned, as deleted with their chat. Returns how many. }
 function DeleteSubagentConvsOf(const Owner: string): Integer;
 
-(* Apply the retention rule at NowUnix_ (0 = the clock). Returns how many
-   conversations went. DryRun counts without deleting. *)
+(* The chat Owner is there to come back to (see Retention): its session
+   file, or for a subagent owner its record. False for ''. *)
+function SubagentOwnerExists(const Owner: string): Boolean;
+
+type
+  TSubagentOwnerBusyFn = function(const Owner: string): Boolean;
+var
+  (* True when this process holds work of chat Owner that is not over: a
+     running job of it, or a finished one whose result has not reached it.
+     PasClaw.Agent.SubagentBg installs it; nil = nothing held. *)
+  GSubagentOwnerBusyFn: TSubagentOwnerBusyFn = nil;
+
+(* Remove the conversations whose owner no longer exists, at NowUnix_
+   (0 = the clock), and deletion markers past SubagentGoneKeepDays.
+   Returns how many conversations went. DryRun counts without deleting.
+   Marks OwnerSaved on records whose owner it finds saved. *)
 function SweepSubagentConvs(NowUnix_: Int64 = 0; DryRun: Boolean = False): Integer;
+
+(* sessions.cleanup_days: remove chats untouched for Days days, with their
+   subagents. Days <= 0 does nothing. Each chat is judged twice: from
+   the list, then again from the disk while its turn lock is held, just
+   before it goes (and for a dry run too). Never a pinned chat, a
+   project's chat, a chat with a turn running in this process (its turn
+   lock is taken while it goes), one this process holds unfinished work of
+   (GSubagentOwnerBusyFn), one with a subagent run marked running in the
+   last SubagentRunningStaleDays days, or one whose subagents were used
+   within the window (a subagent's activity is its chat's). Removed gets
+   the ids that went (or would, with DryRun); each is logged. *)
+function CleanupIdleChats(Days: Integer; NowUnix_: Int64; DryRun: Boolean;
+  out Removed: TArray<string>): Integer;
+
+type
+  TCleanupSeam = procedure(const Id: string);
+var
+  (* Tests only: called for each chat the first look found idle, before
+     its turn lock is taken and it is looked at again; nil in a build. *)
+  GCleanupBeforeLockHook: TCleanupSeam = nil;
 
 (* What became of a record a process saved earlier, by its path
    (SubagentMetaPath, taken when it was saved). For whoever holds the
@@ -427,6 +492,7 @@ begin
     O.PutStr('topic', C.Topic);
     O.PutInt('created_at', C.CreatedAt);
     O.PutInt('updated_at', C.UpdatedAt);
+    if C.OwnerSaved then O.PutBool('owner_saved', True);
     Arr := TJsonArray.Create;
     for i := 0 to High(C.Runs) do
     begin
@@ -466,6 +532,7 @@ begin
     C.Topic        := O.GetStr('topic', '');
     C.CreatedAt    := O.GetInt('created_at', 0);
     C.UpdatedAt    := O.GetInt('updated_at', 0);
+    C.OwnerSaved   := O.GetBool('owner_saved', False);
     Arr := O.ChildArray('runs');
     if Arr <> nil then
     begin
@@ -512,12 +579,52 @@ begin
   if not Result then C := Default(TSubagentConv);
 end;
 
+{ A before B in the list: newer first, then by root. }
+function ConvBefore(const A, B: TSubagentConv): Boolean;
+begin
+  Result := (A.UpdatedAt > B.UpdatedAt) or
+            ((A.UpdatedAt = B.UpdatedAt) and (A.Root > B.Root));
+end;
+
+procedure SortConvIdx(const Convs: TSubagentConvArray; var Idx: array of Integer;
+  Lo, Hi: Integer);
+var
+  i, j, P, T: Integer;
+begin
+  while Lo < Hi do
+  begin
+    P := Idx[(Lo + Hi) div 2];
+    i := Lo; j := Hi;
+    repeat
+      while ConvBefore(Convs[Idx[i]], Convs[P]) do Inc(i);
+      while ConvBefore(Convs[P], Convs[Idx[j]]) do Dec(j);
+      if i <= j then
+      begin
+        T := Idx[i]; Idx[i] := Idx[j]; Idx[j] := T;
+        Inc(i); Dec(j);
+      end;
+    until i > j;
+    if j - Lo < Hi - i then
+    begin
+      SortConvIdx(Convs, Idx, Lo, j);
+      Lo := i;
+    end
+    else
+    begin
+      SortConvIdx(Convs, Idx, i, Hi);
+      Hi := j;
+    end;
+  end;
+end;
+
 function ListSubagentConvs: TSubagentConvArray;
 var
   SR: TSearchRec;
   Name, Root: string;
-  C, Pivot: TSubagentConv;
-  i, j, N: Integer;
+  C: TSubagentConv;
+  Sorted: TSubagentConvArray;
+  Idx: array of Integer;
+  i, N: Integer;
 begin
   SetLength(Result, 0);
   N := 0;
@@ -535,19 +642,14 @@ begin
   finally
     SysUtils.FindClose(SR);
   end;
-  { newest first; the list is at most a few hundred }
-  for i := 1 to High(Result) do
-  begin
-    Pivot := Result[i];
-    j := i - 1;
-    while (j >= 0) and ((Result[j].UpdatedAt < Pivot.UpdatedAt) or
-          ((Result[j].UpdatedAt = Pivot.UpdatedAt) and (Result[j].Root < Pivot.Root))) do
-    begin
-      Result[j + 1] := Result[j];
-      Dec(j);
-    end;
-    Result[j + 1] := Pivot;
-  end;
+  { newest first. No count caps the list any more, so not an insertion
+    sort over records: a sort of their indexes, then one copy. }
+  SetLength(Idx, Length(Result));
+  for i := 0 to High(Idx) do Idx[i] := i;
+  SortConvIdx(Result, Idx, 0, High(Idx));
+  SetLength(Sorted, Length(Result));
+  for i := 0 to High(Idx) do Sorted[i] := Result[Idx[i]];
+  Result := Sorted;
 end;
 
 function FindSubagentConv(const Handle: string; out C: TSubagentConv): Boolean;
@@ -600,7 +702,6 @@ var
   R: TSubagentRun;
   P: string;
   i, At: Integer;
-  Created: Boolean;
 begin
   Result := False;
   P := SubagentMetaPath(Head.Root);
@@ -609,7 +710,6 @@ begin
   R.Brief  := Capped(R.Brief, SubagentBriefChars);
   R.Report := Capped(R.Report, SubagentReportChars);
   R.Error  := Capped(R.Error, SubagentBriefChars);
-  Created := False;
   StoreEnter(SessionsDir, MayCreate);
   try
     try
@@ -623,7 +723,6 @@ begin
         SetLength(C.Runs, 0);
         C.CreatedAt := NowUnix;
         if C.Topic = '' then C.Topic := SubagentTopicOf(Run.Brief);
-        Created := True;
         { A new conversation is not the deleted one its handle once named. }
         if FileExists(SubagentGonePath(Head.Root)) then
           SysUtils.DeleteFile(SubagentGonePath(Head.Root));
@@ -644,6 +743,7 @@ begin
       end;
       C.Runs[At] := R;
       C.UpdatedAt := NowUnix;
+      if not C.OwnerSaved then C.OwnerSaved := SubagentOwnerExists(C.Owner);
       C.Exists := True;
       ForceDirectories(SessionsDir);
       WriteFileTextAtomic(P, ConvToJSON(C));
@@ -655,11 +755,6 @@ begin
   finally
     StoreLeave;
   end;
-  if Created and Result then
-    try
-      SweepSubagentConvs;
-    except
-    end;
 end;
 
 function SaveSubagentTranscript(const Root, Title, Model, SystemPrompt: string;
@@ -799,8 +894,8 @@ end;
 
 procedure SweepGoneMarkers(Cutoff: Int64);
 (* A deletion marker is for the processes that held the conversation when
-   its chat was deleted. It is kept as long as a conversation is, and a
-   process that has not looked in that long lets go without it (see
+   its chat was deleted, and is kept SubagentGoneKeepDays: a process that
+   has not looked in that long lets go without it (see
    TBgJob.NoticeRecord). One that does not read as a time goes too. *)
 var
   SR: TSearchRec;
@@ -824,35 +919,245 @@ begin
   end;
 end;
 
+function SubagentOwnerExists(const Owner: string): Boolean;
+var
+  P: string;
+begin
+  Result := False;
+  if Owner = '' then Exit;
+  if IsSubagentSessionId(Owner) then
+  begin
+    P := SubagentMetaPath(SubagentRootOfSessionId(Owner));
+    Result := (P <> '') and FileExists(P);
+    Exit;
+  end;
+  P := SessionPath(Owner);
+  if P = '' then Exit;
+  (* TSession.Save writes "<id>.json.tmp" and renames it over the file; on
+     Windows the old file is deleted first, so for a moment there is no
+     "<id>.json" while a save is under way. Its .tmp is there then, and
+     after the rename the file is: looked at in this order (file, .tmp,
+     file again), a chat being saved is never read as gone. A .tmp left
+     by a crashed save keeps the chat's subagents too, the safe side. *)
+  Result := FileExists(P) or FileExists(P + '.tmp') or FileExists(P);
+end;
+
+function OwnerBusy(const Owner: string): Boolean;
+begin
+  Result := False;
+  if (Owner = '') or not Assigned(GSubagentOwnerBusyFn) then Exit;
+  try
+    Result := GSubagentOwnerBusyFn(Owner);
+  except
+    Result := True;   { not known: treated as held }
+  end;
+end;
+
+(* Record that C's owner was seen saved, under the lock, and only into a
+   record that is still there. *)
+procedure MarkOwnerSaved(const Root: string);
+var
+  C: TSubagentConv;
+  P: string;
+begin
+  P := SubagentMetaPath(Root);
+  if P = '' then Exit;
+  StoreEnter(SessionsDir, False);
+  try
+    try
+      if LoadSubagentConv(Root, C) and not C.OwnerSaved then
+      begin
+        C.OwnerSaved := True;
+        WriteFileTextAtomic(P, ConvToJSON(C));
+      end;
+    except
+      on E: Exception do
+        LogWarn('subagent %s: could not note its chat as saved (%s)', [Root, E.Message]);
+    end;
+  finally
+    StoreLeave;
+  end;
+end;
+
 function SweepSubagentConvs(NowUnix_: Int64 = 0; DryRun: Boolean = False): Integer;
 var
   All: TSubagentConvArray;
-  i, Kept: Integer;
-  Cutoff: Int64;
-  Go: Boolean;
+  i: Integer;
+  Grace: Int64;
+  Why: string;
+  WithChat: Boolean;
 begin
   Result := 0;
   if NowUnix_ = 0 then NowUnix_ := NowUnix;
-  Cutoff := NowUnix_ - Int64(SubagentKeepDays) * 86400;
-  All := ListSubagentConvs;   { newest first }
-  Kept := 0;
+  Grace := NowUnix_ - Int64(SubagentUnsavedOwnerGraceDays) * 86400;
+  All := ListSubagentConvs;
   for i := 0 to High(All) do
   begin
-    Go := All[i].UpdatedAt < Cutoff;
-    if (not Go) and (Kept >= SubagentKeepCount) then
-      { past the count: the oldest go, but not one that may be at work }
-      Go := SubagentLastRun(All[i]).State <> 'running';
-    if not Go then
+    if SubagentOwnerExists(All[i].Owner) then
     begin
-      Inc(Kept);
+      if (not All[i].OwnerSaved) and not DryRun then MarkOwnerSaved(All[i].Root);
       Continue;
     end;
-    if DryRun or DeleteSubagentConv(All[i].Root) then Inc(Result);
+    if All[i].Owner = '' then
+    begin
+      Why := 'it has no owner';
+      WithChat := False;
+    end
+    else if All[i].OwnerSaved or IsSubagentSessionId(All[i].Owner) then
+    begin
+      Why := 'its chat ' + All[i].Owner + ' no longer exists';
+      WithChat := True;
+    end
+    else
+    begin
+      { never seen saved: may still be, while held or recently used }
+      if OwnerBusy(All[i].Owner) or (All[i].UpdatedAt >= Grace) then Continue;
+      Why := Format('its chat %s was never saved and it was last used more than %d days ago',
+                    [All[i].Owner, SubagentUnsavedOwnerGraceDays]);
+      WithChat := False;
+    end;
+    if DryRun then
+    begin
+      Inc(Result);
+      Continue;
+    end;
+    (* WithChat leaves the marker, so a process holding it learns its chat
+       went exactly as from that chat's own delete. A process holding a
+       chat that was never saved is not told: the conversation is
+       removed as by retention, and the job goes on in memory. *)
+    if WithChat and Assigned(GSubagentOwnerDeletedHook) then
+      try
+        GSubagentOwnerDeletedHook(All[i].Owner);
+      except
+      end;
+    if DeleteSubagentConv(All[i].Root, WithChat) then
+    begin
+      Inc(Result);
+      LogInfo('subagent conversation %s removed: %s', [All[i].Root, Why]);
+    end;
   end;
-  if (Result > 0) and not DryRun then
-    LogInfo('subagent conversations: %d removed (keep %d, %d days)',
-            [Result, SubagentKeepCount, SubagentKeepDays]);
-  if not DryRun then SweepGoneMarkers(Cutoff);
+  if not DryRun then
+    SweepGoneMarkers(NowUnix_ - Int64(SubagentGoneKeepDays) * 86400);
+end;
+
+(* The chats whose subagents keep them (CleanupIdleChats): a subagent
+   used within the window, or one that may be at work -- what it does is
+   its chat's activity. *)
+procedure CollectCleanupKeep(Cutoff, Stale: Int64; Keep: TStringList);
+var
+  Convs: TSubagentConvArray;
+  i: Integer;
+begin
+  Keep.Clear;
+  Convs := ListSubagentConvs;
+  for i := 0 to High(Convs) do
+    if (Convs[i].UpdatedAt >= Cutoff) or
+       ((SubagentLastRun(Convs[i]).State = 'running') and (Convs[i].UpdatedAt >= Stale)) then
+      Keep.Add(Convs[i].Owner);
+end;
+
+(* The whole rule for one chat, from M as read: idle since before Cutoff
+   (Stamp says when), in no project, not pinned, kept by none of its
+   subagents (Keep), and nothing of it held by this process. *)
+function ChatIsIdle(const M: TSessionMeta; Cutoff: Int64; Keep: TStringList;
+  out Stamp: Int64): Boolean;
+begin
+  Result := False;
+  Stamp := M.UpdatedAt;
+  if Stamp = 0 then Stamp := M.CreatedAt;
+  if Stamp = 0 then Exit;                    { no time: not judged }
+  if Stamp >= Cutoff then Exit;
+  if (M.Project <> '') or (PendingSessionProject(M.Id) <> '') then
+    Exit;   { a project's lifecycle is its own (archive) }
+  if (M.PinnedAt > 0) or (StoredSessionPinnedAt(M.Id) > 0) then Exit;
+  if Keep.IndexOf(M.Id) >= 0 then Exit;
+  if OwnerBusy(M.Id) then Exit;
+  Result := True;
+end;
+
+(* The same rule again, from the disk as it is now: what the list said
+   may be old by the time the chat's lock is held (a turn that ended in
+   between saved a new reply). False when the chat is gone or no longer
+   idle. *)
+function ChatStillIdle(const Id: string; Cutoff, Stale: Int64;
+  out Stamp: Int64): Boolean;
+var
+  S: TSession;
+  Keep: TStringList;
+begin
+  Result := False;
+  Stamp := 0;
+  Keep := TStringList.Create;
+  S := TSession.Create(Id);
+  try
+    if not S.MetaExists then Exit;
+    Keep.Sorted := True;
+    Keep.Duplicates := dupIgnore;
+    CollectCleanupKeep(Cutoff, Stale, Keep);
+    Result := ChatIsIdle(S.Meta, Cutoff, Keep, Stamp);
+  finally
+    S.Free;
+    Keep.Free;
+  end;
+end;
+
+function CleanupIdleChats(Days: Integer; NowUnix_: Int64; DryRun: Boolean;
+  out Removed: TArray<string>): Integer;
+var
+  Sessions: TSessionMetaArray;
+  Keep: TStringList;
+  i: Integer;
+  Cutoff, Stale, Stamp: Int64;
+  Id: string;
+  Lock: TCriticalSection;
+  Go: Boolean;
+begin
+  Result := 0;
+  SetLength(Removed, 0);
+  if Days <= 0 then Exit;
+  if NowUnix_ = 0 then NowUnix_ := NowUnix;
+  Cutoff := NowUnix_ - Int64(Days) * 86400;
+  Stale := NowUnix_ - Int64(SubagentRunningStaleDays) * 86400;
+  Keep := TStringList.Create;
+  try
+    Keep.Sorted := True;
+    Keep.Duplicates := dupIgnore;
+    CollectCleanupKeep(Cutoff, Stale, Keep);
+    Sessions := ListSessions;   { chats only: no buckets, no subagents }
+    for i := 0 to High(Sessions) do
+    begin
+      Id := Sessions[i].Id;
+      { the first look, from the list: most chats stop here }
+      if not ChatIsIdle(Sessions[i], Cutoff, Keep, Stamp) then Continue;
+      if Assigned(GCleanupBeforeLockHook) then GCleanupBeforeLockHook(Id);
+      { A turn running on it here holds this lock; skipped, not waited for.
+        Held while it is looked at again and goes, so no turn of this
+        process starts or ends meanwhile. A dry run takes it too and asks
+        the same, so what it lists is what a real run would remove. }
+      Lock := SessionTurnLock(Id);
+      if not Lock.TryEnter then Continue;
+      try
+        { the second look, from the disk, under the lock: a turn that ended
+          after the list was read, a pin or a project set meanwhile, a
+          subagent started since, each keeps the chat }
+        Go := ChatStillIdle(Id, Cutoff, Stale, Stamp);
+        if Go and not DryRun then Go := DeleteSession(Id);
+        if Go then
+        begin
+          SetLength(Removed, Length(Removed) + 1);
+          Removed[High(Removed)] := Id;
+          Inc(Result);
+          if not DryRun then
+            LogInfo('sessions.cleanup_days: removed chat %s (untouched since %s) with its subagents',
+                    [Id, FormatDateTime('yyyy-mm-dd', UnixToDateTime(Stamp, False))]);
+        end;
+      finally
+        Lock.Leave;
+      end;
+    end;
+  finally
+    Keep.Free;
+  end;
 end;
 
 function SubagentOwnedBy(const C: TSubagentConv; const Owner: string): Boolean;

@@ -199,7 +199,7 @@ begin
 end;
 
 { A saved subagent conversation whose last run was at When. }
-procedure OldSubagent(const Root: string; When: Int64);
+procedure OldSubagent(const Root, Owner: string; When: Int64);
 var
   Head: TSubagentConv;
   Run: TSubagentRun;
@@ -209,7 +209,7 @@ var
 begin
   Head := Default(TSubagentConv);
   Head.Root := Root;
-  Head.Owner := 'main';
+  Head.Owner := Owner;
   Head.Agent := 'worker';
   Run := Default(TSubagentRun);
   Run.Handle := Root;
@@ -441,14 +441,15 @@ begin
   AssertTrue(Store.Add(MkFact('another old one', '2019-01-01'), NowU - 10) > 0, 'add expired again');
   Store.Close;
   Store := nil;
-  { a saved subagent conversation past its 30 days, and one that is not }
-  { (the recent one first: saving a new one sweeps too) }
-  OldSubagent('bg-00f4e5', NowU - 3600);
-  OldSubagent('bg-00a11d', NowU - Int64(SubagentKeepDays + 1) * 86400);
+  { a saved subagent conversation of a chat that is there, untouched for
+    400 days (kept: it lives as long as its chat), and one of a chat that
+    was never saved, untouched for longer than the grace (it goes) }
+  OldSubagent('bg-00f4e5', '20260101T000001-aaaaaaaa', NowU - 400 * 86400);
+  OldSubagent('bg-00a11d', 'never-saved-chat', NowU - Int64(SubagentUnsavedOwnerGraceDays + 1) * 86400);
   O.DryRun := True;
   O.DoBackup := True;
   AssertTrue(RunMaintenance(O, R, Err), 'dry run runs: ' + Err);
-  AssertEqInt(R.SubagentsRemoved, 1, 'dry run counts the subagent past its retention');
+  AssertEqInt(R.SubagentsRemoved, 1, 'dry run counts the subagent whose chat is not there');
   AssertTrue(FindSubagentConv('bg-00a11d', Conv), 'and leaves it');
   AssertEqInt(R.FactsRemoved, 0, 'dry run removes nothing');
   AssertEqInt(R.FactsTotalBefore, 2, 'dry run still counts');
@@ -471,10 +472,11 @@ begin
   O.DryRun := False;
   O.DoBackup := False;
   AssertTrue(RunMaintenance(O, R, Err), 'second run');
-  AssertEqInt(R.SubagentsRemoved, 1, 'the pass removes the subagent past its retention');
+  AssertEqInt(R.SubagentsRemoved, 1, 'the pass removes the subagent whose chat is not there');
   AssertTrue(not FindSubagentConv('bg-00a11d', Conv), 'it is gone');
-  AssertTrue(FindSubagentConv('bg-00f4e5', Conv), 'the recent one is kept');
-  AssertContains(RenderMaintenanceReport(O, R), 'subagent conversations past their retention', 'and the report says so');
+  AssertTrue(FindSubagentConv('bg-00f4e5', Conv), 'the one of a chat that is there is kept, however old');
+  AssertContains(RenderMaintenanceReport(O, R), 'subagent conversations whose chat no longer exists: 1 removed', 'and the report says so');
+  AssertNotContains(RenderMaintenanceReport(O, R), 'sessions.cleanup_days', 'no chat cleanup when it is off');
   AssertEqInt(R.ScarsNew, 0, 'nothing new for SCARS.md');
   AssertEqInt(R.ScarsKnown, 1, 'the anchor is already there');
   AssertContains(R.Recurring[0], '` ' + SectionSign + 'NPM-MISSING', 'cited by its new name');
@@ -514,7 +516,33 @@ begin
     AssertTrue(ValidUtf8(R.Recurring[i]), 'a recurring line is valid UTF-8: ' + R.Recurring[i]);
   AssertContains(JoinArr(R.FailureSamples), #$C3#$A9, 'the character is kept, not cut');
 
-  WriteLn('  ok: sweep / core sizes / sessions / skills / backup / report / dry run');
+  { sessions.cleanup_days: an ancient chat goes with its subagent; the
+    others (newer than the window) and the setting off keep everything }
+  SaveSession('20200101T000000-ancient0', NowU - 4000 * 86400,
+    [MakeMessage(mrUser, 'long ago')], 0, 0);
+  OldSubagent('bg-0a0c1e', '20200101T000000-ancient0', NowU - 4000 * 86400);
+  O.CleanupDays := 0;
+  AssertTrue(RunMaintenance(O, R, Err), 'cleanup off');
+  AssertEqInt(Length(R.ChatsRemoved), 0, 'off removes no chat');
+  AssertTrue(FileExists(SessionPath('20200101T000000-ancient0')), 'the ancient chat is there');
+  O.CleanupDays := 3000;
+  O.DryRun := True;
+  AssertTrue(RunMaintenance(O, R, Err), 'cleanup dry run');
+  AssertEqInt(Length(R.ChatsRemoved), 1, 'a dry run names the chat');
+  AssertTrue(FileExists(SessionPath('20200101T000000-ancient0')), 'and removes nothing');
+  O.DryRun := False;
+  AssertTrue(RunMaintenance(O, R, Err), 'cleanup on');
+  AssertEqInt(Length(R.ChatsRemoved), 1, 'one chat past 3000 days');
+  AssertEqStr(R.ChatsRemoved[0], '20200101T000000-ancient0', 'the ancient one');
+  AssertTrue(not FileExists(SessionPath('20200101T000000-ancient0')), 'its file is gone');
+  AssertTrue(not FindSubagentConv('bg-0a0c1e', Conv), 'its subagent went with it');
+  AssertTrue(FindSubagentConv('bg-00f4e5', Conv), 'another chat''s subagent stays');
+  AssertContains(RenderMaintenanceReport(O, R), 'chats untouched for 3000 days (sessions.cleanup_days), with their subagents: 1 removed',
+                 'the report says so');
+  AssertContains(RenderMaintenanceReport(O, R), '20200101T000000-ancient0', 'and names it');
+  O.CleanupDays := 0;
+
+  WriteLn('  ok: sweep / core sizes / sessions / skills / backup / report / dry run / chat cleanup');
 end;
 
 procedure TestNightlyRule;

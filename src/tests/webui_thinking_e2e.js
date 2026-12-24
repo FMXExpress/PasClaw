@@ -19,8 +19,10 @@
      - a reload brings the blocks back, in place -- for the newest turn
        (from the gateway's record) and for an earlier one (from what this
        page saved beside it);
-     - the Thinking toolbar button hides the blocks and shows them again,
-       remembered across a reload;
+     - the Thinking toolbar button (started in its collapsed state; the
+       three states are webui_thinking_modes_e2e.js's) expands, hides and
+       shows the blocks again, remembered across a reload; a block opened
+       by hand mid-turn stays open through the turn's end;
      - Parameters' Thinking select sends that chat's own level with the
        next request;
      - Settings has the Thinking level select, with its five values; a
@@ -219,6 +221,11 @@ function freePort() {
   try {
     await page.goto(base + "/");
     await page.waitForSelector("#m");
+    /* This test reads the blocks collapsed: the Thinking button's middle
+       state (webui_thinking_modes_e2e.js covers the three). */
+    await page.evaluate(() => localStorage.setItem("pasclaw.thinking.v2", "shown"));
+    await page.reload();
+    await page.waitForSelector("#m");
 
     /* ---- while the turn runs ---- */
     holdAnswer = true;
@@ -240,6 +247,11 @@ function freePort() {
 
     /* ---- the finished turn ---- */
     let parts = await layout(-1);
+    /* the block opened by hand mid-turn is still open after the redraw */
+    if (!parts[0] || !parts[0].open) fail("a block opened by hand mid-turn should stay open through the turn's end");
+    else ok("a block opened by hand mid-turn stays open through the redraw at the turn's end");
+    await page.locator("#log details.think-card summary").first().click();
+    parts = await layout(-1);
     if (checkDone(parts, "the finished turn") === true)
       ok("the finished turn: a collapsed Thinking block before the tool card and one before the answer");
     await page.locator("#log details.think-card summary").first().click();
@@ -281,15 +293,17 @@ function freePort() {
     /* ---- the toolbar toggle ---- */
     const shown = () => page.evaluate(() => [...document.querySelectorAll("#log details.think-card")].filter(d => d.getClientRects().length > 0).length);
     if ((await shown()) !== 4) fail("four blocks should be visible, got " + await shown());
-    await page.click("#think-toggle");
+    await page.click("#think-toggle");   /* collapsed -> expanded */
+    if ((await shown()) !== 4) fail("expanded shows all four blocks, got " + await shown());
+    await page.click("#think-toggle");   /* expanded -> hidden */
     if ((await shown()) !== 0) fail("the Thinking button should hide the blocks, " + (await shown()) + " still shown");
-    if ((await page.evaluate(() => localStorage.getItem("pasclaw.thinking.v1"))) !== "0") fail("the choice is not remembered");
+    if ((await page.evaluate(() => localStorage.getItem("pasclaw.thinking.v2"))) !== "hidden") fail("the choice is not remembered");
     if ((await page.locator("#log details.tool-card").count()) !== 2) fail("hiding thinking must leave the tool cards");
     await page.reload();
     await page.waitForSelector("#m");
     await until(async () => (await page.locator("#log .bub.md").count()) === 3, "the conversation after a second reload");
     if ((await shown()) !== 0) fail("hidden thinking should stay hidden after a reload");
-    if ((await page.getAttribute("#think-toggle", "aria-pressed")) !== "false") fail("the button should say it is off");
+    if ((await page.getAttribute("#think-toggle", "data-state")) !== "hidden") fail("the button should say it is hidden");
     await page.click("#think-toggle");
     if ((await shown()) !== 4) fail("the button should show the blocks again, got " + await shown());
     else ok("the Thinking button hides the blocks and shows them again, remembered across a reload");
