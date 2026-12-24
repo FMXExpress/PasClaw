@@ -615,6 +615,11 @@ type
       out Reason, Err: string): Boolean; overload;
     { GET /v1/background/<handle>. False when there is no such job. }
     function BackgroundJob(const Handle: string; out Job: TBackgroundJobRow): Boolean;
+    (* The body of GET /v1/background, for TBgWaitState.ApplyListJSON:
+       what every chat's turn waits on, from the job list. Take
+       State.BeginSync BEFORE this call. False when the gateway did not
+       answer. Blocks: not for the UI thread. *)
+    function BackgroundListJSON(out JSON: string): Boolean;
     function Project(const Name: string; out Row: TProjectRow): Boolean;
     function CreateProject(const Title: string): string; overload;
     (* With the slug asked for, as FreeProjectName reserved it. The create is
@@ -1171,6 +1176,84 @@ function BackgroundRefusalText(const Reason, Said: string; IsCommand: Boolean): 
    background are done: the same words the web UI sends, so the model reads
    one thing whichever client it is. Agents and Handles pair up. *)
 function BackgroundCarryOnText(const Agents, Handles: array of string): string;
+
+(* What the gateway says each chat's turn is waiting on -- what "Send to
+   background" goes by -- kept right from two sources that race:
+   "background_wait" on the event feed, and the job list (GET
+   /v1/background) read when the feed connects or reconnects, since an
+   event sent while this client was not connected is never seen.
+
+   Neither may simply overwrite the other. A list that was taken before an
+   event must not undo it (a job that started after the list was taken
+   would lose its control, one that had just finished or been sent would
+   get it back), so each handle keeps the last thing said about it, and a
+   list only replaces what it is newer than:
+     - the gateway numbers its events ("seq") and stamps the list with the
+       number of the last event sent before the list was taken
+       ("event_seq"): an event with a higher number wins over the list;
+     - where there is no number (an older gateway, or something this
+       client did itself -- Forget), what arrived after the list was asked
+       for wins.
+   A new connection of the feed starts over (Reset): the numbers may be a
+   restarted gateway's, and a list asked for before it is dropped. A list
+   asked for before one already applied is dropped too.
+
+   Safe from any thread. The web UI's bgWait* functions are the same rules. *)
+type
+  TBgWaitRow = record
+    Handle, Session, Kind, Agent: string;   { Kind: 'subagent' or 'shell' }
+    CanKill: Boolean;
+  end;
+  TBgWaitRows = array of TBgWaitRow;
+  TBgWaitSync = record
+    Epoch, Gen: Integer;
+  end;
+  TBgWaitSeen = record
+    Row: TBgWaitRow;
+    Seq: Int64;
+    Gen: Integer;
+    Waiting: Boolean;
+  end;
+
+  TBgWaitState = class
+  private
+    FLock: TCriticalSection;
+    FRows: TBgWaitRows;
+    FSeen: array of TBgWaitSeen;
+    FEpoch, FGen, FAppliedGen: Integer;
+    function RowIndex(const Handle: string): Integer;
+    function SeenIndex(const Handle: string): Integer;
+    procedure SetRow(const Row: TBgWaitRow);
+    procedure DropRow(const Handle: string);
+    procedure Note(const Row: TBgWaitRow; Seq: Int64; Waiting: Boolean);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { The feed connected, or connected again. }
+    procedure Reset;
+    (* A "background_wait" event. False when it changed nothing (an event
+       older than what is known about that handle is ignored). *)
+    function ApplyEvent(Seq: Int64; const Handle, Session, Kind, Agent: string;
+                        CanKill, Waiting: Boolean): Boolean;
+    { Call before asking for the job list; hand the result to ApplyList. }
+    function BeginSync: TBgWaitSync;
+    (* The job list that was asked for at Sync: EventSeq its "event_seq" (0
+       when it has none), Jobs the running jobs a turn waits on. False when
+       the list was dropped (asked for before a Reset, or before a list
+       already applied). *)
+    function ApplyList(const Sync: TBgWaitSync; EventSeq: Int64;
+                       const Jobs: TBgWaitRows): Boolean;
+    { The same from the body of GET /v1/background. False also when it is not one. }
+    function ApplyListJSON(const Sync: TBgWaitSync; const JSON: string): Boolean;
+    { Is chat Session's turn waiting on something that can be sent? }
+    function WaitingFor(const Session: string; out IsCommand: Boolean): Boolean;
+    function RowsOf(const Session: string): TBgWaitRows;
+    (* This client knows chat Session waits on nothing any more (it sent
+       the jobs away, or the turn ended): counts as said after every list
+       asked for so far. *)
+    procedure Forget(const Session: string);
+    function Count: Integer;
+  end;
 
 { The body of GET /v1/projects/<p>/tasks, decoded. }
 function ParseTasks(const JSON, Project: string): TTaskRows;
@@ -4164,6 +4247,14 @@ begin
             ParseBackgroundJob(Resp, Job);
 end;
 
+function TPasClawClient.BackgroundListJSON(out JSON: string): Boolean;
+var
+  Err: string;
+begin
+  JSON := '';
+  Result := Call(Self, 'GET', '/v1/background', '', JSON, Err);
+end;
+
 function TPasClawClient.Project(const Name: string; out Row: TProjectRow): Boolean;
 var
   Obj: TJsonObject;
@@ -5182,6 +5273,286 @@ begin
     Result := Job.Handle <> '';
   finally
     Obj.Free;
+  end;
+end;
+
+{ ---- TBgWaitState ---- }
+
+constructor TBgWaitState.Create;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+end;
+
+destructor TBgWaitState.Destroy;
+begin
+  FLock.Free;
+  inherited Destroy;
+end;
+
+function TBgWaitState.RowIndex(const Handle: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FRows) do
+    if FRows[I].Handle = Handle then Exit(I);
+  Result := -1;
+end;
+
+function TBgWaitState.SeenIndex(const Handle: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FSeen) do
+    if FSeen[I].Row.Handle = Handle then Exit(I);
+  Result := -1;
+end;
+
+procedure TBgWaitState.SetRow(const Row: TBgWaitRow);
+var
+  I: Integer;
+begin
+  I := RowIndex(Row.Handle);
+  if I < 0 then
+  begin
+    I := Length(FRows);
+    SetLength(FRows, I + 1);
+  end;
+  FRows[I] := Row;
+end;
+
+procedure TBgWaitState.DropRow(const Handle: string);
+var
+  I, J: Integer;
+begin
+  I := RowIndex(Handle);
+  if I < 0 then Exit;
+  for J := I to High(FRows) - 1 do FRows[J] := FRows[J + 1];
+  SetLength(FRows, Length(FRows) - 1);
+end;
+
+procedure TBgWaitState.Note(const Row: TBgWaitRow; Seq: Int64; Waiting: Boolean);
+var
+  I: Integer;
+begin
+  I := SeenIndex(Row.Handle);
+  if I < 0 then
+  begin
+    I := Length(FSeen);
+    SetLength(FSeen, I + 1);
+  end;
+  FSeen[I].Row := Row;
+  FSeen[I].Seq := Seq;
+  FSeen[I].Gen := FGen;
+  FSeen[I].Waiting := Waiting;
+end;
+
+procedure TBgWaitState.Reset;
+begin
+  FLock.Acquire;
+  try
+    Inc(FEpoch);
+    SetLength(FSeen, 0);
+    FAppliedGen := 0;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.ApplyEvent(Seq: Int64; const Handle, Session, Kind, Agent: string;
+  CanKill, Waiting: Boolean): Boolean;
+var
+  Row: TBgWaitRow;
+  I: Integer;
+begin
+  Result := False;
+  if Handle = '' then Exit;
+  Row.Handle := Handle;
+  Row.Session := Session;
+  if Kind = 'shell' then Row.Kind := 'shell' else Row.Kind := 'subagent';
+  Row.Agent := Agent;
+  Row.CanKill := CanKill;
+  FLock.Acquire;
+  try
+    I := SeenIndex(Handle);
+    { told again, or out of order: what is known is at least as new }
+    if (I >= 0) and (Seq > 0) and (FSeen[I].Seq >= Seq) then Exit;
+    Note(Row, Seq, Waiting and (Session <> ''));
+    if Waiting and (Session <> '') then
+    begin
+      Result := True;
+      SetRow(Row);
+    end
+    else
+    begin
+      Result := RowIndex(Handle) >= 0;
+      DropRow(Handle);
+    end;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.BeginSync: TBgWaitSync;
+begin
+  FLock.Acquire;
+  try
+    Inc(FGen);
+    Result.Gen := FGen;
+    Result.Epoch := FEpoch;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.ApplyList(const Sync: TBgWaitSync; EventSeq: Int64;
+  const Jobs: TBgWaitRows): Boolean;
+var
+  I, N: Integer;
+  Newer: Boolean;
+begin
+  Result := False;
+  FLock.Acquire;
+  try
+    if (Sync.Epoch <> FEpoch) or (Sync.Gen < FAppliedGen) then Exit;
+    FAppliedGen := Sync.Gen;
+    Result := True;
+    SetLength(FRows, 0);
+    for I := 0 to High(Jobs) do
+      if (Jobs[I].Handle <> '') and (Jobs[I].Session <> '') then SetRow(Jobs[I]);
+    { what was said about a handle after the list was taken stands }
+    N := 0;
+    for I := 0 to High(FSeen) do
+    begin
+      if (FSeen[I].Seq > 0) and (EventSeq > 0) then
+        Newer := FSeen[I].Seq > EventSeq
+      else
+        Newer := FSeen[I].Gen >= Sync.Gen;
+      if not Newer then Continue;   { the list has it, or has it gone }
+      if FSeen[I].Waiting then SetRow(FSeen[I].Row) else DropRow(FSeen[I].Row.Handle);
+      FSeen[N] := FSeen[I];
+      Inc(N);
+    end;
+    SetLength(FSeen, N);
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.ApplyListJSON(const Sync: TBgWaitSync; const JSON: string): Boolean;
+var
+  Root, Item: TJsonObject;
+  Arr: TJsonArray;
+  Jobs: TBgWaitRows;
+  I, N: Integer;
+  EventSeq: Int64;
+begin
+  Result := False;
+  Root := ParseObjOrNil(JSON);
+  if Root = nil then Exit;
+  try
+    EventSeq := Root.GetInt('event_seq', 0);
+    { ChildArray and ItemObject hand back non-owning wrappers: freed here }
+    Arr := Root.ChildArray('jobs');
+    if Arr = nil then Exit;
+    try
+      SetLength(Jobs, Arr.Count);
+      N := 0;
+      for I := 0 to Arr.Count - 1 do
+      begin
+        Item := Arr.ItemObject(I);
+        if Item = nil then Continue;
+        try
+          if (not Item.GetBool('foreground', False)) or (Item.GetStr('state', '') <> 'running') then
+            Continue;
+          Jobs[N].Handle := Item.GetStr('handle', '');
+          Jobs[N].Session := Item.GetStr('session', '');
+          if Item.GetStr('kind', '') = 'shell' then Jobs[N].Kind := 'shell'
+          else Jobs[N].Kind := 'subagent';
+          Jobs[N].Agent := Item.GetStr('agent', '');
+          Jobs[N].CanKill := Item.GetBool('can_kill', False);
+          Inc(N);
+        finally
+          Item.Free;
+        end;
+      end;
+      SetLength(Jobs, N);
+    finally
+      Arr.Free;
+    end;
+  finally
+    Root.Free;
+  end;
+  Result := ApplyList(Sync, EventSeq, Jobs);
+end;
+
+function TBgWaitState.WaitingFor(const Session: string; out IsCommand: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  IsCommand := False;
+  if Session = '' then Exit;
+  FLock.Acquire;
+  try
+    for I := 0 to High(FRows) do
+      if FRows[I].Session = Session then
+      begin
+        Result := True;
+        IsCommand := FRows[I].Kind = 'shell';
+        Break;
+      end;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.RowsOf(const Session: string): TBgWaitRows;
+var
+  I, N: Integer;
+begin
+  FLock.Acquire;
+  try
+    SetLength(Result, Length(FRows));
+    N := 0;
+    for I := 0 to High(FRows) do
+      if FRows[I].Session = Session then
+      begin
+        Result[N] := FRows[I];
+        Inc(N);
+      end;
+    SetLength(Result, N);
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TBgWaitState.Forget(const Session: string);
+var
+  I: Integer;
+  Gone: TBgWaitRows;
+begin
+  if Session = '' then Exit;
+  Gone := RowsOf(Session);
+  FLock.Acquire;
+  try
+    for I := 0 to High(Gone) do
+    begin
+      Note(Gone[I], 0, False);
+      DropRow(Gone[I].Handle);
+    end;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TBgWaitState.Count: Integer;
+begin
+  FLock.Acquire;
+  try
+    Result := Length(FRows);
+  finally
+    FLock.Release;
   end;
 end;
 

@@ -597,6 +597,8 @@ var
   TRs: TTaskRows;
   BJ: TBackgroundJobRow;
   BgHandles: TClientStrings;
+  BgState: TBgWaitState;
+  BgSync: TBgWaitSync;
   BgReason: string;
   TE: TTaskEdit;
   ARs: TActivityRows;
@@ -1488,6 +1490,17 @@ begin
     ExpectTrue(not C.DetachBackground('no-such-chat', BgHandles, BgReason, Val) and
                (BgReason = 'nothing_waiting'), 'with the reason, as a word: ' + BgReason);
     ExpectTrue(not C.BackgroundJob('bg-000000', BJ), 'an unknown job is no job');
+    { the job list, as TBgWaitState reads it when the feed connects }
+    BgState := TBgWaitState.Create;
+    try
+      BgSync := BgState.BeginSync;
+      ExpectTrue(C.BackgroundListJSON(Val) and (Pos('"jobs"', Val) > 0) and (Pos('"event_seq"', Val) > 0),
+                 'the job list is read, with its event number: ' + Copy(Val, 1, 200));
+      ExpectTrue(BgState.ApplyListJSON(BgSync, Val) and (BgState.Count = 0),
+                 'and applies: nothing is waited on here');
+    finally
+      BgState.Free;
+    end;
 
     ExpectTrue(C.DeleteProject(Slug), 'project deleted');
     ExpectTrue(not C.Project(Slug, P), 'deleted project is gone');

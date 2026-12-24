@@ -373,6 +373,63 @@ async function assertIconButton(btn, what) {
     await until(async () => /Now I have it: script-out-77/.test(await page.textContent("#log")),
                 "the chat carrying on with what the allowed call printed", 15000);
     ok("a background script's tool call that needs a yes: asked above the message box and on the job's page in the job's name; allowed, it runs, is listed, and its output comes back");
+
+    /* ---- the job list and the feed race (PR #808 review) ----
+       The page reads GET /v1/background when its feed connects, and the
+       feed tells it of each change. A list taken BEFORE an event used to
+       overwrite it. Here the list's answer is held in the browser while
+       the gateway sends a newer event, then let through. */
+    let heldList = null, holdList = false;
+    await page.route(u => u.pathname === "/v1/background", async route => {
+      if (!holdList || route.request().method() !== "GET") return route.continue();
+      holdList = false;
+      const response = await route.fetch();      /* the list as it is NOW */
+      heldList = { route, response, json: await response.json() };
+    });
+    const syncIdle = () => page.evaluate(() => !bgWaitSyncing);
+    if (!(await page.evaluate(() => rcEv.live))) fail("the event feed is not connected: the race is not the one under test");
+    await until(syncIdle, "no list request under way");
+
+    /* order 1: the job starts after the list was taken -- its control must come */
+    holds.set("HOLD-3", false);
+    holdList = true;
+    await page.evaluate(() => { bgWaitSync(); });
+    await until(() => !!heldList, "the list request being held");
+    if (heldList.json.jobs.some(j => j.foreground && j.state === "running")) fail("the held list is not the older, empty one");
+    await send("SPAWN HOLD-3 look into it");
+    const rsid = await page.evaluate(() => [...runs].filter(r => !r.done).pop().sid);
+    await until(() => page.evaluate(s => bgWaitOf(s, "subagent").length === 1, rsid), "the waiting event arriving while the list is held");
+    /* the gateway's numbers say which is newer: the list carries the number of the last event before it */
+    const evSeq = await page.evaluate(s => bgSeen.get(bgWaitOf(s, "subagent")[0].handle).seq, rsid);
+    if (!(heldList.json.event_seq > 0) || !(evSeq > heldList.json.event_seq))
+      fail("the job list is not stamped with an event number below the later event's: list " + heldList.json.event_seq + ", event " + evSeq);
+    await heldList.route.fulfill({ response: heldList.response });
+    heldList = null;
+    await until(syncIdle, "the older list being applied");
+    if (!(await page.evaluate(s => bgWaitOf(s, "subagent").length === 1, rsid)))
+      fail("an older, empty job list wiped a job the feed had announced after it: Send to background is gone for that subagent");
+    await sleep(2500);   /* with the feed up nothing asks again: it must not depend on a later poll */
+    if (!(await page.locator("#log .bg-send button").last().isVisible()))
+      fail("no Send to background for a subagent that started while the job list was on its way");
+
+    /* order 2: the job was sent away after the list was taken -- its control must not come back */
+    holdList = true;
+    await page.evaluate(() => { bgWaitSync(); });
+    await until(() => !!heldList, "the second list request being held");
+    const hj = heldList.json.jobs.find(j => j.foreground && j.state === "running" && j.session === rsid);
+    if (!hj) fail("the held list does not have the job as waited on");
+    const dr = await fetch(g.base + "/v1/background/detach", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ session: rsid }) });
+    if (!dr.ok) fail("the send from outside the page: " + dr.status);
+    await until(() => page.evaluate(s => bgWaitOf(s, "subagent").length === 0, rsid), "the not-waiting event arriving while the list is held");
+    await heldList.route.fulfill({ response: heldList.response });
+    heldList = null;
+    await until(syncIdle, "the second older list being applied");
+    if (await page.evaluate(s => bgWaitOf(s, "subagent").length, rsid))
+      fail("an older job list brought back a job the feed had since said was sent away: Send to background is offered for it again");
+    await page.unroute(u => u.pathname === "/v1/background").catch(() => {});
+    holds.set("HOLD-3", true);
+    await until(async () => !(await page.evaluate(() => streaming)), "the turn ending");
+    ok("the job list and the feed racing: a list taken before an event does not undo it, whichever way the event went");
   } catch (e) {
     if (!failures) { console.log("FAIL: " + (e && e.stack || e)); failures++; }
     if (g) console.log(g.log.split("\n").slice(-25).join("\n"));

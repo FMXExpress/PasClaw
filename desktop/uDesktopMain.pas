@@ -298,15 +298,17 @@ type
     (* Send to background, beside Send: shown while the gateway says the
        chat's turn waits on a job it can stop waiting on -- a subagent, a
        shell command, an execute_code script. FBgWait is what the gateway
-       said ("background_wait" on the event feed): job handle -> its chat's
-       session, a tab, its kind. Written on the event thread, so under
-       FCmdLock; FBgWaitDirty asks the timer to show or hide the buttons.
+       said: "background_wait" on the event feed, and the job list read
+       each time the feed connects (BgWaitResync), since an event sent
+       while this desktop was not connected is never seen. TBgWaitState
+       keeps the two from undoing each other and locks itself; FBgWaitDirty
+       (under FCmdLock) asks the timer to show or hide the buttons.
        It used to be counted from the turn's tool events -- a call with no
        result yet -- which is not the same thing: a call still asking
        permission, or one already sent or finished, showed a button the
        gateway then refused. *)
     FChatBgBtns: TDictionary<string, TButton>;
-    FBgWait: TDictionary<string, string>;
+    FBgWait: TBgWaitState;
     FBgWaitDirty: Boolean;
     (* Speak, beside Send: reads the chat's last reply aloud through the
        gateway's POST /v1/tts (whatever voice engine setup chose). One
@@ -991,6 +993,9 @@ type
     { What the gateway says chat Session's turn waits on (FBgWait). }
     function BgWaitingFor(const Session: string; out IsCommand: Boolean): Boolean;
     procedure BgWaitForget(const Session: string);
+    (* Read what every chat's turn waits on from the job list: on each
+       connection of the event feed. Main thread; the request is not. *)
+    procedure BgWaitResync;
     { Speak / Stop: see FChatSpeakBtns. }
     procedure ChatSpeakClick(Sender: TObject);
     procedure SpeechPlay(const Key: string; Audio: TMemoryStream; const Mime: string);
@@ -1937,7 +1942,7 @@ begin
   FChatBgBtns := TDictionary<string, TButton>.Create;
   FChatSpeakBtns := TDictionary<string, TButton>.Create;
   FChatMicBtns := TDictionary<string, TButton>.Create;
-  FBgWait := TDictionary<string, string>.Create;
+  FBgWait := TBgWaitState.Create;
   FChatStatus := TDictionary<string, TLayout>.Create;
   FChatAtts := TObjectDictionary<string, TList<TChatAttachItem>>.Create([doOwnsValues]);
   FChatTrays := TDictionary<string, THorzScrollBox>.Create;
@@ -4688,6 +4693,7 @@ var
   Raw: string;
   Q: TThreadProcedure;
   SendAuto: TThreadMethod;
+  Resync: TThreadMethod;
 begin
   { Worker thread: touch NOTHING but the flag. FMX controls are main-thread
     only, and a repaint from here would be a race at best. }
@@ -4703,6 +4709,14 @@ begin
     finally
       FCmdLock.Release;
     end;
+    (* A new connection: whatever was said while this desktop was not on
+       the feed was missed -- a "waiting" among it would leave Send to
+       background missing for that command for good. Start over (the
+       numbers may be a restarted gateway's) and read the job list, on the
+       main thread's say-so and off it. *)
+    FBgWait.Reset;
+    Resync := BgWaitResync;
+    TThread.Queue(nil, Resync);
     { The gateway holds the screen switch per connection: say it again.
       A typed local, as in Async: Queue is overloaded and a method name
       converts to both. }
@@ -4821,12 +4835,9 @@ begin
     background goes by. Only recorded here; the timer shows the button. }
   if (Ev.EvType = 'background_wait') and (Ev.Id <> '') then
   begin
+    FBgWait.ApplyEvent(Ev.Seq, Ev.Id, Ev.Session, Ev.Status, Ev.Line, False, Ev.Waiting);
     FCmdLock.Acquire;
     try
-      if Ev.Waiting and (Ev.Session <> '') then
-        FBgWait.AddOrSetValue(Ev.Id, Ev.Session + #9 + Ev.Status)
-      else
-        FBgWait.Remove(Ev.Id);
       FBgWaitDirty := True;
     finally
       FCmdLock.Release;
@@ -9976,39 +9987,44 @@ end;
 
 function TFormMain.BgWaitingFor(const Session: string;
   out IsCommand: Boolean): Boolean;
-var
-  V: string;
 begin
-  Result := False;
-  IsCommand := False;
-  if Session = '' then Exit;
-  FCmdLock.Acquire;
-  try
-    for V in FBgWait.Values do
-      if Copy(V, 1, Length(Session) + 1) = Session + #9 then
-      begin
-        Result := True;
-        IsCommand := Copy(V, Length(Session) + 2, MaxInt) = 'shell';
-        Break;
-      end;
-  finally
-    FCmdLock.Release;
-  end;
+  Result := FBgWait.WaitingFor(Session, IsCommand);
 end;
 
 procedure TFormMain.BgWaitForget(const Session: string);
-var
-  P: TPair<string, string>;
 begin
-  if Session = '' then Exit;
-  FCmdLock.Acquire;
-  try
-    for P in FBgWait.ToArray do
-      if Copy(P.Value, 1, Length(Session) + 1) = Session + #9 then
-        FBgWait.Remove(P.Key);
-  finally
-    FCmdLock.Release;
-  end;
+  FBgWait.Forget(Session);
+end;
+
+procedure TFormMain.BgWaitResync;
+var
+  Sync: TBgWaitSync;
+  Body: string;
+  Got: Boolean;
+begin
+  if FClosing or (FBgWait = nil) then Exit;
+  { before the request: what arrives from here on is newer than the list }
+  Sync := FBgWait.BeginSync;
+  Body := '';
+  Got := False;
+  Async('background wait',
+    procedure
+    begin
+      Got := FClient.BackgroundListJSON(Body);
+    end,
+    procedure
+    begin
+      if FClosing or (FBgWait = nil) or not Got then Exit;
+      if FBgWait.ApplyListJSON(Sync, Body) then
+      begin
+        FCmdLock.Acquire;
+        try
+          FBgWaitDirty := True;
+        finally
+          FCmdLock.Release;
+        end;
+      end;
+    end);
 end;
 
 procedure TFormMain.ChatBgClick(Sender: TObject);

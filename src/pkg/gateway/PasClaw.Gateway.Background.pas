@@ -70,6 +70,7 @@ uses
   PasClaw.Utils,                 { Utf8SafeTruncate, Utf8SeqLen }
   PasClaw.Providers.Types,       { TMsgRole }
   PasClaw.Gateway.ToolView,      { the chat's own tool-call / result lines }
+  PasClaw.Desktop.Events,        { EventSeqNow }
   PasClaw.Agent.SubagentBg;
 
 function ScrubUtf8(const S: string): string;
@@ -315,7 +316,13 @@ var
   Root, O: TJsonObject;
   Arr: TJsonArray;
   i, Running: Integer;
+  EventSeq: Int64;
 begin
+  (* Read BEFORE the jobs: every event numbered up to this was sent after
+     the change it tells of, so the list below has that change. A client
+     that holds an event with a higher number knows something this list
+     may not, and keeps it (TBgWaitState; the web UI's bgWaitSync). *)
+  EventSeq := EventSeqNow;
   Jobs := ListBackgroundJobs;
   Root := TJsonObject.Create;
   try
@@ -330,6 +337,7 @@ begin
     Root.PutArray('jobs', Arr);
     Root.PutInt('running', Running);
     Root.PutInt('history_max', BackgroundHistoryMax);
+    Root.PutInt('event_seq', EventSeq);
     { Scheduled work has its own route; this one does not repeat it. }
     Root.PutStr('cron', '/v1/cron');
     Result := Root.ToJSON;
