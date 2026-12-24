@@ -217,15 +217,24 @@ var
 function SweepSubagentConvs(NowUnix_: Int64 = 0; DryRun: Boolean = False): Integer;
 
 (* sessions.cleanup_days: remove chats untouched for Days days, with their
-   subagents. Days <= 0 does nothing. Never a pinned chat, a project's
-   chat, a chat with a turn running in this process (its turn lock is
-   taken while it goes), one this process holds unfinished work of
+   subagents. Days <= 0 does nothing. Each chat is judged twice: from
+   the list, then again from the disk while its turn lock is held, just
+   before it goes (and for a dry run too). Never a pinned chat, a
+   project's chat, a chat with a turn running in this process (its turn
+   lock is taken while it goes), one this process holds unfinished work of
    (GSubagentOwnerBusyFn), one with a subagent run marked running in the
    last SubagentRunningStaleDays days, or one whose subagents were used
    within the window (a subagent's activity is its chat's). Removed gets
    the ids that went (or would, with DryRun); each is logged. *)
 function CleanupIdleChats(Days: Integer; NowUnix_: Int64; DryRun: Boolean;
   out Removed: TArray<string>): Integer;
+
+type
+  TCleanupSeam = procedure(const Id: string);
+var
+  (* Tests only: called for each chat the first look found idle, before
+     its turn lock is taken and it is looked at again; nil in a build. *)
+  GCleanupBeforeLockHook: TCleanupSeam = nil;
 
 (* What became of a record a process saved earlier, by its path
    (SubagentMetaPath, taken when it was saved). For whoever holds the
@@ -923,7 +932,14 @@ begin
     Exit;
   end;
   P := SessionPath(Owner);
-  Result := (P <> '') and FileExists(P);
+  if P = '' then Exit;
+  (* TSession.Save writes "<id>.json.tmp" and renames it over the file; on
+     Windows the old file is deleted first, so for a moment there is no
+     "<id>.json" while a save is under way. Its .tmp is there then, and
+     after the rename the file is: looked at in this order (file, .tmp,
+     file again), a chat being saved is never read as gone. A .tmp left
+     by a crashed save keeps the chat's subagents too, the safe side. *)
+  Result := FileExists(P) or FileExists(P + '.tmp') or FileExists(P);
 end;
 
 function OwnerBusy(const Owner: string): Boolean;
@@ -1024,16 +1040,77 @@ begin
     SweepGoneMarkers(NowUnix_ - Int64(SubagentGoneKeepDays) * 86400);
 end;
 
+(* The chats whose subagents keep them (CleanupIdleChats): a subagent
+   used within the window, or one that may be at work -- what it does is
+   its chat's activity. *)
+procedure CollectCleanupKeep(Cutoff, Stale: Int64; Keep: TStringList);
+var
+  Convs: TSubagentConvArray;
+  i: Integer;
+begin
+  Keep.Clear;
+  Convs := ListSubagentConvs;
+  for i := 0 to High(Convs) do
+    if (Convs[i].UpdatedAt >= Cutoff) or
+       ((SubagentLastRun(Convs[i]).State = 'running') and (Convs[i].UpdatedAt >= Stale)) then
+      Keep.Add(Convs[i].Owner);
+end;
+
+(* The whole rule for one chat, from M as read: idle since before Cutoff
+   (Stamp says when), in no project, not pinned, kept by none of its
+   subagents (Keep), and nothing of it held by this process. *)
+function ChatIsIdle(const M: TSessionMeta; Cutoff: Int64; Keep: TStringList;
+  out Stamp: Int64): Boolean;
+begin
+  Result := False;
+  Stamp := M.UpdatedAt;
+  if Stamp = 0 then Stamp := M.CreatedAt;
+  if Stamp = 0 then Exit;                    { no time: not judged }
+  if Stamp >= Cutoff then Exit;
+  if (M.Project <> '') or (PendingSessionProject(M.Id) <> '') then
+    Exit;   { a project's lifecycle is its own (archive) }
+  if (M.PinnedAt > 0) or (StoredSessionPinnedAt(M.Id) > 0) then Exit;
+  if Keep.IndexOf(M.Id) >= 0 then Exit;
+  if OwnerBusy(M.Id) then Exit;
+  Result := True;
+end;
+
+(* The same rule again, from the disk as it is now: what the list said
+   may be old by the time the chat's lock is held (a turn that ended in
+   between saved a new reply). False when the chat is gone or no longer
+   idle. *)
+function ChatStillIdle(const Id: string; Cutoff, Stale: Int64;
+  out Stamp: Int64): Boolean;
+var
+  S: TSession;
+  Keep: TStringList;
+begin
+  Result := False;
+  Stamp := 0;
+  Keep := TStringList.Create;
+  S := TSession.Create(Id);
+  try
+    if not S.MetaExists then Exit;
+    Keep.Sorted := True;
+    Keep.Duplicates := dupIgnore;
+    CollectCleanupKeep(Cutoff, Stale, Keep);
+    Result := ChatIsIdle(S.Meta, Cutoff, Keep, Stamp);
+  finally
+    S.Free;
+    Keep.Free;
+  end;
+end;
+
 function CleanupIdleChats(Days: Integer; NowUnix_: Int64; DryRun: Boolean;
   out Removed: TArray<string>): Integer;
 var
   Sessions: TSessionMetaArray;
-  Convs: TSubagentConvArray;
   Keep: TStringList;
   i: Integer;
   Cutoff, Stale, Stamp: Int64;
   Id: string;
   Lock: TCriticalSection;
+  Go: Boolean;
 begin
   Result := 0;
   SetLength(Removed, 0);
@@ -1045,45 +1122,34 @@ begin
   try
     Keep.Sorted := True;
     Keep.Duplicates := dupIgnore;
-    { A subagent used within the window, or one that may be at work, keeps
-      its chat: what it does is its chat's activity. }
-    Convs := ListSubagentConvs;
-    for i := 0 to High(Convs) do
-      if (Convs[i].UpdatedAt >= Cutoff) or
-         ((SubagentLastRun(Convs[i]).State = 'running') and (Convs[i].UpdatedAt >= Stale)) then
-        Keep.Add(Convs[i].Owner);
+    CollectCleanupKeep(Cutoff, Stale, Keep);
     Sessions := ListSessions;   { chats only: no buckets, no subagents }
     for i := 0 to High(Sessions) do
     begin
       Id := Sessions[i].Id;
-      Stamp := Sessions[i].UpdatedAt;
-      if Stamp = 0 then Stamp := Sessions[i].CreatedAt;
-      if Stamp = 0 then Continue;              { no time: not judged }
-      if Stamp >= Cutoff then Continue;
-      if (Sessions[i].Project <> '') or (PendingSessionProject(Id) <> '') then
-        Continue;   { a project's lifecycle is its own (archive) }
-      if (Sessions[i].PinnedAt > 0) or (StoredSessionPinnedAt(Id) > 0) then Continue;
-      if Keep.IndexOf(Id) >= 0 then Continue;
-      if OwnerBusy(Id) then Continue;
-      if DryRun then
-      begin
-        SetLength(Removed, Length(Removed) + 1);
-        Removed[High(Removed)] := Id;
-        Inc(Result);
-        Continue;
-      end;
+      { the first look, from the list: most chats stop here }
+      if not ChatIsIdle(Sessions[i], Cutoff, Keep, Stamp) then Continue;
+      if Assigned(GCleanupBeforeLockHook) then GCleanupBeforeLockHook(Id);
       { A turn running on it here holds this lock; skipped, not waited for.
-        Held while it goes, so no turn of this process starts meanwhile. }
+        Held while it is looked at again and goes, so no turn of this
+        process starts or ends meanwhile. A dry run takes it too and asks
+        the same, so what it lists is what a real run would remove. }
       Lock := SessionTurnLock(Id);
       if not Lock.TryEnter then Continue;
       try
-        if DeleteSession(Id) then
+        { the second look, from the disk, under the lock: a turn that ended
+          after the list was read, a pin or a project set meanwhile, a
+          subagent started since, each keeps the chat }
+        Go := ChatStillIdle(Id, Cutoff, Stale, Stamp);
+        if Go and not DryRun then Go := DeleteSession(Id);
+        if Go then
         begin
           SetLength(Removed, Length(Removed) + 1);
           Removed[High(Removed)] := Id;
           Inc(Result);
-          LogInfo('sessions.cleanup_days: removed chat %s (untouched since %s) with its subagents',
-                  [Id, FormatDateTime('yyyy-mm-dd', UnixToDateTime(Stamp, False))]);
+          if not DryRun then
+            LogInfo('sessions.cleanup_days: removed chat %s (untouched since %s) with its subagents',
+                    [Id, FormatDateTime('yyyy-mm-dd', UnixToDateTime(Stamp, False))]);
         end;
       finally
         Lock.Leave;

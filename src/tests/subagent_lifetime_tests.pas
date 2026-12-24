@@ -327,6 +327,81 @@ begin
           'project / recent / running turn / held work / subagent at work or recently used');
 end;
 
+{ The window between the list and the lock: what happens to a chat there
+  (GCleanupBeforeLockHook) is what the second look sees. }
+procedure RaceHook(const Id: string);
+var
+  PinAt: Int64;
+  Suffix: string;
+begin
+  Suffix := Copy(Id, 4, MaxInt);
+  if Suffix = 'turn' then
+    MakeChat(Id, NowU)                       { a turn ended and saved its reply }
+  else if Suffix = 'pin' then
+    SetSessionPinned(Id, True, PinAt)
+  else if Suffix = 'proj' then
+    MakeChat(Id, NowU - Days(100), 'proj-now')   { put in a project, nothing else }
+  else if Suffix = 'sub' then
+    Sub(Id, NowU)                            { a subagent started from it }
+  else if Suffix = 'gone' then
+    DeleteSession(Id);                       { someone else deleted it }
+end;
+
+procedure TestCleanupRecheck;
+const
+  KINDS: array[0..5] of string = ('turn', 'pin', 'proj', 'sub', 'gone', 'still');
+var
+  Got: TArray<string>;
+  Pfx: string;
+  k, Round_: Integer;
+  N: Integer;
+begin
+  for Round_ := 0 to 1 do
+  begin
+    if Round_ = 0 then Pfx := 'rr-' else Pfx := 'rd-';
+    for k := 0 to High(KINDS) do
+      MakeChat(Pfx + KINDS[k], NowU - Days(100));
+    GCleanupBeforeLockHook := RaceHook;
+    try
+      { round 0 a real run, round 1 a dry run: the same answer }
+      N := CleanupIdleChats(30, NowU, Round_ = 1, Got);
+    finally
+      GCleanupBeforeLockHook := nil;
+    end;
+    Check(N = 1, Pfx + ': only the chat nothing happened to is removed: ' + IntToStr(N));
+    Check((Length(Got) = 1) and (Got[0] = Pfx + 'still'), Pfx + ': and it is that one');
+    Check(FileExists(SessionPath(Pfx + 'turn')), Pfx + ': a turn that saved in the window keeps its chat');
+    Check(FileExists(SessionPath(Pfx + 'pin')), Pfx + ': a pin set in the window keeps it');
+    Check(FileExists(SessionPath(Pfx + 'proj')), Pfx + ': a project set in the window keeps it');
+    Check(FileExists(SessionPath(Pfx + 'sub')), Pfx + ': a subagent started in the window keeps it');
+    Check(FileExists(SessionPath(Pfx + 'still')) = (Round_ = 1),
+      Pfx + ': the unchanged chat goes, unless this is the dry run');
+  end;
+  WriteLn('  ok: cleanup looks again under the lock: a turn, pin, project or subagent in the window keeps the chat; ' +
+          'a dry run answers the same');
+end;
+
+{ A save of the owner on Windows deletes "<id>.json" and renames its .tmp in:
+  for that moment only the .tmp is there, and the chat is not gone. }
+procedure TestOwnerMidSave;
+var
+  R: string;
+  P: string;
+begin
+  MakeChat('chat-saving', NowU);
+  R := Sub('chat-saving');
+  SweepSubagentConvs(NowU);                  { seen saved: owner_saved }
+  P := SessionPath('chat-saving');
+  Check(RenameFile(P, P + '.tmp'), 'the save''s moment: only the .tmp');
+  Check(SubagentOwnerExists('chat-saving'), 'a chat mid-save exists');
+  Check(SweepSubagentConvs(NowU) = 0, 'the sweep leaves its subagent');
+  Check(Has(R), 'kept');
+  Check(RenameFile(P + '.tmp', P), 'the save ends');
+  Check(DeleteSession('chat-saving'), 'gone for real');
+  Check(not Has(R), 'and its subagent with it');
+  WriteLn('  ok: a chat in the middle of a save is not read as gone');
+end;
+
 procedure TestGoneMarkers;
 var
   R: string;
@@ -349,5 +424,7 @@ begin
   TestOwnerKinds;
   TestGoneMarkers;
   TestCleanup;
+  TestCleanupRecheck;
+  TestOwnerMidSave;
   WriteLn('subagent_lifetime_tests: OK');
 end.
