@@ -130,6 +130,14 @@ type
       Default: no-op. }
     procedure OnError(Stage: TPasClawHookStage;
                       const Msg: string); virtual;
+
+    (* True for a hook that lives only as long as one turn (it holds that
+       turn's connection, say). Such a hook is not called for the tool
+       calls of an execute_code script that was sent to the background --
+       the turn, and the hook with it, may be gone by then. Default False:
+       a hook is assumed to live as long as whoever installed it, and it
+       goes on seeing a background script's calls. *)
+    function TurnBound: Boolean; virtual;
   end;
 
   TPasClawHookArray = array of TPasClawHook;
@@ -191,6 +199,11 @@ procedure TPasClawHook.AfterToolResult(const ToolCall: TToolCall;
                                         var ResultText, ErrMsg: string;
                                         var SteeringMessage: string);
 begin
+end;
+
+function TPasClawHook.TurnBound: Boolean;
+begin
+  Result := False;
 end;
 
 procedure TPasClawHook.OnError(Stage: TPasClawHookStage;

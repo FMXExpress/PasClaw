@@ -554,6 +554,18 @@
   .row.ask .bub{flex:1;display:flex;flex-direction:column;gap:.5rem;white-space:normal}
   .ask-card{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:.6rem .75rem}
   .ask-card.done{border-color:var(--border);background:var(--surface-2);opacity:.85}
+  /* A question from a script that runs in the background: no turn's reply
+     to draw it under, so it sits above the message box, in any chat. */
+  #job-asks{flex:none;display:flex;flex-direction:column;gap:.5rem;width:100%;max-width:var(--chat-w,60rem);
+    margin:0 auto;padding:.25rem 1rem .5rem;max-height:40vh;overflow:auto}
+  #job-asks[hidden]{display:none}
+  .ask-card .ask-from{font-size:12px;color:var(--text-2);margin-bottom:.25rem}
+  .bg-calls{width:100%;max-width:60rem;margin:.5rem auto 0;font-size:12.5px}
+  .bg-calls summary{cursor:pointer;color:var(--text-2)}
+  .bg-calls ol{margin:.35rem 0 0;padding-left:1.4rem}
+  .bg-calls li{margin:.15rem 0}
+  .bg-calls code{font:12px/1.5 var(--mono)}
+  .bg-calls .refused{color:var(--warn)}
   #voice-ask{margin:0 0 .45rem}
   #voice-ask[hidden]{display:none}
   /* Voice and Dictate are icons only: what they are doing shows in their
@@ -3547,6 +3559,7 @@
           aria-label="Show or hide the details column" title="Details: app, background work, context, parameters (Ctrl+.)"><svg class="ic" aria-hidden="true"><use href="#i-chat-panel-right"/></svg></button>
       </div>
       <div id="log"></div>
+      <div id="job-asks" hidden></div>
       <div class="chat-empty" id="chat-empty">
         <span class="chat-empty-mark"><svg class="ic" aria-hidden="true"><use href="#i-chat-bubble"/></svg></span>
         <h2 class="chat-empty-title">What are we working on?</h2>
@@ -8461,6 +8474,70 @@ async function bgSendRun(run, kind) {
   run.bgSending = false;
   scheduleRunPaint(run);
   if (typeof bgPoke === "function") bgPoke();
+}
+
+/* A question from a script in the background. An execute_code script that
+   was sent to the background keeps calling tools; one that needs a yes has
+   no turn to ask through, so the gateway puts the question on the event
+   feed with the job's handle ("permission_request", ask.job), and it is
+   drawn here: above the message box whichever chat is open, and in the
+   job's page on the Background tab. Answered with POST /v1/permissions/<id>
+   like any other; the gateway takes it back when the job stops and refuses
+   the call when nobody answers in time. */
+const jobAsks = new Map();   /* ask id -> ask */
+function jobAskAdd(a) {
+  if (!a || !a.id || jobAsks.has(a.id)) return;
+  jobAsks.set(a.id, a);
+  renderJobAsks();
+  if (typeof soundsCue === "function") soundsCue("question", "on_ask", "");
+}
+function jobAskGone(id) {
+  if (!jobAsks.delete(id)) return;
+  renderJobAsks();
+}
+async function jobAskSync() {
+  try {
+    const r = await gwFetch("/v1/permissions");
+    if (!r.ok) return;
+    const j = await r.json();
+    const live = new Set();
+    for (const a of (j.pending || [])) if (a.job) { live.add(a.id); if (!jobAsks.has(a.id)) jobAsks.set(a.id, a); }
+    for (const id of [...jobAsks.keys()]) if (!live.has(id)) jobAsks.delete(id);
+    renderJobAsks();
+  } catch {}
+}
+function jobAskCard(a) {
+  const card = document.createElement("div");
+  card.className = "ask-card job-ask";
+  card.dataset.ask = a.id;
+  const chat = (typeof bgChatTitle === "function" && a.session) ? bgChatTitle(a.session) : "";
+  card.innerHTML = `<div class="ask-from">A script running in the background (job <code>${escapeHtml(a.job)}</code>`
+    + (chat ? `, from ${escapeHtml(chat)}` : "") + `) wants to use a tool. No answer means no.</div>` + askCardHTML(a);
+  card.querySelectorAll("button[data-ans]").forEach(b => b.addEventListener("click", async () => {
+    card.querySelectorAll("button").forEach(x => { x.disabled = true; });
+    try {
+      await gwFetch("/v1/permissions/" + encodeURIComponent(a.id), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answer: b.dataset.ans }) });
+    } catch {}
+    /* answered here, or already answered or taken back elsewhere: it goes */
+    jobAskGone(a.id);
+    if (typeof bgPoke === "function") bgPoke();
+  }));
+  return card;
+}
+function renderJobAsks() {
+  const box = document.getElementById("job-asks");
+  if (box) {
+    box.innerHTML = "";
+    for (const a of jobAsks.values()) box.appendChild(jobAskCard(a));
+    box.hidden = !jobAsks.size;
+  }
+  const inJob = document.getElementById("bg-asks");
+  if (inJob) {
+    inJob.innerHTML = "";
+    for (const a of jobAsks.values()) if (a.job === inJob.dataset.job) inJob.appendChild(jobAskCard(a));
+  }
 }
 
 /* Stop the command (shell_exec or execute_code) the turn waits on: its job
@@ -14802,7 +14879,8 @@ function renderBgDetail(j) {
   const pane = $("#bg-detail");
   const msgs = j.messages || [];
   const sig = [j.handle, j.state, j.stopping, msgs.length, strHash(JSON.stringify(msgs)),
-               strHash(j.output || ""), j.continued_by || "", bgChatTitle(j.session)].join("|");
+               strHash(j.output || ""), j.continued_by || "", bgChatTitle(j.session),
+               j.tool_call_count || 0, j.tools_on ? 1 : 0].join("|");
   if (sig === bg.detailSig) {
     const el = $("#bg-elapsed");
     if (el) el.textContent = (j.finished_at ? "took " : "running for ") + fmtDur(j.elapsed_sec);
@@ -14851,6 +14929,22 @@ function renderBgDetail(j) {
       (j.finished_at ? "(no output)" : "(waiting for output…)"))}</pre>`);
     if (j.exit_code !== undefined)
       body.insertAdjacentHTML("beforeend", `<div class="bg-info">Exit code ${j.exit_code}.</div>`);
+    /* a script in the background: the tools it has called from there */
+    if (j.tool_call_count !== undefined) {
+      const calls = j.tool_calls || [];
+      body.insertAdjacentHTML("beforeend", `<div class="bg-info" id="bg-tools-line">`
+        + (j.tools_on ? "This script can call tools from the background, under its chat's rules as they are at each call. "
+                      : (j.finished_at ? "" : "This script's tool calls are refused in the background. "))
+        + (j.tool_call_count ? `Tool calls made from the background: ${Number(j.tool_call_count)}.` : "It has made no tool call from the background.")
+        + `</div>`);
+      if (calls.length)
+        body.insertAdjacentHTML("beforeend", `<details class="bg-calls" open><summary>Tool calls from the background`
+          + (j.tool_call_count > calls.length ? ` (the last ${calls.length})` : "") + `</summary><ol>`
+          + calls.map(c => `<li><code>${escapeHtml(c.name || "")}</code> <code>${escapeHtml(c.args || "")}</code> `
+              + `<span class="${/^ok/.test(c.outcome || "") ? "" : "refused"}">${escapeHtml(c.outcome || "")}</span></li>`).join("")
+          + `</ol></details>`);
+    }
+    body.insertAdjacentHTML("beforeend", `<div id="bg-asks" data-job="${escapeHtml(j.handle)}"></div>`);
   } else {
     if (j.transcript_trimmed)
       body.insertAdjacentHTML("beforeend", `<div class="bg-info">Long messages were cut and the oldest dropped to keep this transcript bounded.</div>`);
@@ -14862,6 +14956,7 @@ function renderBgDetail(j) {
     body.insertAdjacentHTML("beforeend", `<div class="bg-info">${j.stopping
       ? "Cancelled: it stops at its next step; a model call in flight finishes first."
       : "Cancelled. Its result was discarded."}</div>`);
+  renderJobAsks();
   body.scrollTop = atBottom ? body.scrollHeight : keepTop;
 
   pane.querySelector(".bg-back").addEventListener("click", bgClose);
@@ -20564,7 +20659,7 @@ function rcEvents() {
   let src;
   try { src = new EventSource(gwSseUrl("/v1/desktop/events?passive=1")); } catch { return; }
   rcEv.src = src;
-  src.addEventListener("open", () => { rcEv.live = true; bgWaitSync(); });
+  src.addEventListener("open", () => { rcEv.live = true; bgWaitSync(); jobAskSync(); });
   src.addEventListener("error", () => { rcEv.live = false; });
   src.addEventListener("message", e => {
     let ev;
@@ -20579,6 +20674,8 @@ function rcEvents() {
     else if (ev.type === "app" && ev.project === rc.project && rc.view === "proc") rcProcRefresh();
     else if (ev.type === "gap") refreshSessions();
     else if (ev.type === "background_wait") bgWaitEvent(ev);
+    else if (ev.type === "permission_request" && ev.ask && ev.ask.job) jobAskAdd(ev.ask);
+    else if (ev.type === "permission_resolved") jobAskGone(ev.id);
     else if (ev.type === "background_done" && ev.session) {
       /* one this page sent away: say so, whichever chat is open */
       { const away = bgAway.get(ev.session);

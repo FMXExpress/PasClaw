@@ -519,6 +519,14 @@ function CurrentDispatchHistory(out Hist: TMessageArray): Boolean;
    For a tool with a per-turn budget: the advisor's max_calls_per_turn. *)
 function BumpTurnCounter(const Key: string): Integer;
 
+(* The mode a conversation is in now: the mode of the turn it started
+   most recently (RunToolLoop notes it under the loop's SteeringKey).
+   Fallback when it has started none in this process. What a background
+   script's tool calls are gated by -- a chat switched to plan mode after
+   the script was sent away refuses what a plan-mode turn would. *)
+function SessionModeNow(const Key: string; Fallback: TPasClawMode): TPasClawMode;
+procedure NoteSessionMode(const Key: string; Mode: TPasClawMode);
+
 { An IToolDispatcher applying this loop's gates (see PasClaw.Tools.Registry.
   IToolDispatcher). The RPC path obtains one via GCaptureDispatcher inside a
   dispatch; this is the direct constructor for tests. }
@@ -2498,12 +2506,22 @@ type
      applied: the per-turn read dedup and the JSON condenser -- those are
      about what rides in the model's history, and a script's intermediate
      result does not. *)
-  TLoopDispatcher = class(TInterfacedObject, IToolDispatcher, IToolGate)
+  TLoopDispatcher = class(TInterfacedObject, IToolDispatcher, IToolGate,
+                          IBackgroundableDispatcher)
   private
     FCfg: TToolLoopConfig;
+    { set by ForBackground: this one serves a job, not a turn }
+    FBackground: Boolean;
+    FJobHandle: string;
+    FStopped: TToolStoppedFn;
+    FNote: TToolCallNoteFn;
+    function JobStopped: Boolean;
+    function JobAsk(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
   public
     constructor Create(const ACfg: TToolLoopConfig);
     function DispatchTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
+    function ForBackground(const JobHandle: string; Stopped: TToolStoppedFn;
+                           Note: TToolCallNoteFn): IToolDispatcher;
     { IToolGate: the same gates, for a caller that makes the call itself. }
     function Admit(const Name, ArgsJSON: string; out Refusal: string): Boolean;
     procedure Finish(const Name, ArgsJSON: string; var ResultText, ErrMsg: string);
@@ -2517,11 +2535,75 @@ begin
   FCfg := ACfg;
 end;
 
+const
+  BackgroundJobStoppedRefusal =
+    'refused: the background job this script runs in was stopped; no more tool calls are made for it.';
+
+function OneLine(const S: string; Max: Integer): string;
+begin
+  Result := StringReplace(StringReplace(S, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  if Length(Result) > Max then Result := Copy(Result, 1, Max - 3) + '...';
+end;
+
+function TLoopDispatcher.JobStopped: Boolean;
+begin
+  Result := Assigned(FStopped) and FStopped();
+end;
+
+(* A background job's "ask": nobody waits on a turn for it, so it goes to
+   whoever the surface can show it to, in the job's name. No surface, no
+   answer, a timeout, or the job stopped meanwhile: not allowed. *)
+function TLoopDispatcher.JobAsk(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
+var
+  Ask: TBackgroundAskFn;
+begin
+  Ask := GBackgroundAsk;
+  if not Assigned(Ask) then Exit(aaNobody);
+  Result := Ask(ToolName, ArgsJSON, Resource, Reason, FJobHandle, JobStopped);
+  if JobStopped then Result := aaDeny;
+end;
+
+function TLoopDispatcher.ForBackground(const JobHandle: string; Stopped: TToolStoppedFn;
+  Note: TToolCallNoteFn): IToolDispatcher;
+var
+  B: TLoopDispatcher;
+  i, n: Integer;
+begin
+  B := TLoopDispatcher.Create(FCfg);
+  Result := B;
+  B.FBackground := True;
+  B.FJobHandle := JobHandle;
+  B.FStopped := Stopped;
+  B.FNote := Note;
+  { Everything that pointed into the turn goes: its stream, its Stop, its
+    asker, its elicitor. The job's own take their place where there is one. }
+  B.FCfg.OnText := nil;
+  B.FCfg.OnTextDelta := nil;
+  B.FCfg.OnThoughtDelta := nil;
+  B.FCfg.OnToolCall := nil;
+  B.FCfg.OnToolResult := nil;
+  B.FCfg.OnParentNote := nil;
+  B.FCfg.Elicitor := nil;
+  B.FCfg.ShouldCancel := B.JobStopped;
+  B.FCfg.OnAsk := B.JobAsk;
+  n := 0;
+  SetLength(B.FCfg.Hooks, Length(FCfg.Hooks));
+  for i := 0 to High(FCfg.Hooks) do
+    if (FCfg.Hooks[i] <> nil) and not FCfg.Hooks[i].TurnBound then
+    begin
+      B.FCfg.Hooks[n] := FCfg.Hooks[i];
+      Inc(n);
+    end;
+  SetLength(B.FCfg.Hooks, n);
+end;
+
 function TLoopDispatcher.DispatchTool(const Name, ArgsJSON: string;
                                       out ErrMsg: string): string;
 var
   D: TToolCallDispatch;
   Truncated: Boolean;
+  Cfg: TToolLoopConfig;
+  Outcome: string;
 begin
   Result := '';
   ErrMsg := '';
@@ -2529,20 +2611,47 @@ begin
   D.Call.Id := 'rpc';
   D.Call.Func.Name := Name;
   D.Call.Func.Arguments := ArgsJSON;
-  if Length(FCfg.Hooks) > 0 then
-    HooksBeforeToolCall(FCfg.Hooks, D.Call, D.Cancelled, D.ResultText);
+  Cfg := FCfg;
+  if FBackground then
+  begin
+    { Stopped: nothing more is done for this job, whatever is asked. }
+    if JobStopped then
+    begin
+      if Assigned(FNote) then FNote(Name, ArgsJSON, 'refused: the job was stopped');
+      Exit(BackgroundJobStoppedRefusal);
+    end;
+    { The rules of now: the mode the chat is in at this call. }
+    Cfg.Mode := SessionModeNow(Cfg.SteeringKey, Cfg.Mode);
+  end;
+  if Length(Cfg.Hooks) > 0 then
+    HooksBeforeToolCall(Cfg.Hooks, D.Call, D.Cancelled, D.ResultText);
   if not D.Cancelled then
-    DispatchOneToolCall(FCfg, D);
-  if Length(FCfg.Hooks) > 0 then
-    HooksAfterToolResult(FCfg.Hooks, D.Call, D.ResultText, D.Err);
+    DispatchOneToolCall(Cfg, D);
+  if Length(Cfg.Hooks) > 0 then
+    HooksAfterToolResult(Cfg.Hooks, D.Call, D.ResultText, D.Err);
+  if FBackground then
+  begin
+    if D.Err <> '' then Outcome := 'error: ' + OneLine(D.Err, 200)
+    else if D.Refused or D.Cancelled then Outcome := OneLine(D.ResultText, 200)
+    else Outcome := 'ok: ' + IntToStr(Length(D.ResultText)) + ' chars';
+    if (D.Refused or D.Cancelled) and (Copy(Outcome, 1, 8) <> 'refused:') then
+      Outcome := 'refused: ' + Outcome;
+    LogInfo('background job %s: script tool call %s -> %s', [FJobHandle, Name, Outcome]);
+    if Assigned(FNote) then
+      try
+        FNote(Name, ArgsJSON, Outcome);
+      except
+        on E: Exception do LogWarn('background job %s: tool call note: %s', [FJobHandle, E.Message]);
+      end;
+  end;
   if D.Err <> '' then
   begin
     ErrMsg := D.Err;
     Exit;
   end;
   Result := MaybeFlagPromptware(D.ResultText, 'tool output (' + Name + ', via script)');
-  if (FCfg.ToolOutputCap > 0) and (Length(Result) > FCfg.ToolOutputCap) then
-    Result := StashAndMaybeTruncate(Result, FCfg.ToolOutputCap, Truncated);
+  if (Cfg.ToolOutputCap > 0) and (Length(Result) > Cfg.ToolOutputCap) then
+    Result := StashAndMaybeTruncate(Result, Cfg.ToolOutputCap, Truncated);
 end;
 
 function TLoopDispatcher.DispatchChecked(const Name, ArgsJSON: string;
@@ -2658,6 +2767,46 @@ begin
     RememberSessionAllow(Cfg^.SteeringKey, ToolName, Resource);
 end;
 
+var
+  GSessionModes: TStringList = nil;      { Key=ord(mode); under GSessionModesLock }
+  GSessionModesLock: TCriticalSection = nil;
+
+procedure NoteSessionMode(const Key: string; Mode: TPasClawMode);
+begin
+  if (Key = '') or (GSessionModesLock = nil) then Exit;
+  GSessionModesLock.Acquire;
+  try
+    if GSessionModes = nil then
+    begin
+      GSessionModes := TStringList.Create;
+      GSessionModes.CaseSensitive := True;
+    end;
+    { a process that has seen a great many chats forgets the oldest }
+    if (GSessionModes.Count > 4096) and (GSessionModes.IndexOfName(Key) < 0) then
+      GSessionModes.Delete(0);
+    GSessionModes.Values[Key] := IntToStr(Ord(Mode));
+  finally
+    GSessionModesLock.Release;
+  end;
+end;
+
+function SessionModeNow(const Key: string; Fallback: TPasClawMode): TPasClawMode;
+var
+  V: Integer;
+begin
+  Result := Fallback;
+  if (Key = '') or (GSessionModesLock = nil) then Exit;
+  GSessionModesLock.Acquire;
+  try
+    if GSessionModes = nil then Exit;
+    V := StrToIntDef(GSessionModes.Values[Key], -1);
+    if (V >= Ord(Low(TPasClawMode))) and (V <= Ord(High(TPasClawMode))) then
+      Result := TPasClawMode(V);
+  finally
+    GSessionModesLock.Release;
+  end;
+end;
+
 function CaptureLoopDispatcher: IToolDispatcher;
 begin
   if GDispatchingCfg = nil then Result := nil
@@ -2748,6 +2897,8 @@ begin
     with no workspace pin on its thread follows the active workspace,
     so a switch waits for it (TryHoldWorkspaceSwitch). }
   Floating := ThreadWorkspace = '';
+  { what a background script of this chat is gated by from now on }
+  NoteSessionMode(Cfg.SteeringKey, Cfg.Mode);
   repeat
     GActiveLoopsLock.Acquire;
     try
@@ -4222,6 +4373,7 @@ end;
 
 initialization
   GActiveLoopsLock := TCriticalSection.Create;
+  GSessionModesLock := TCriticalSection.Create;
   { The tool RPC asks for a gated dispatcher through this hook rather than
     using this unit directly -- PasClaw.Tools.RPC sits below the loop. }
   GCaptureDispatcher := @CaptureLoopDispatcher;
@@ -4236,5 +4388,7 @@ finalization
   OnInterpreterAsk := nil;
   OnToolLoopsIdle := nil;
   FreeAndNil(GActiveLoopsLock);
+  FreeAndNil(GSessionModes);
+  FreeAndNil(GSessionModesLock);
 
 end.

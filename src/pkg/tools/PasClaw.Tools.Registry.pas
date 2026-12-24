@@ -45,6 +45,38 @@ type
     function DispatchTool(const Name, ArgsJSON: string; out ErrMsg: string): string;
   end;
   TCaptureDispatcherFn = function: IToolDispatcher;
+
+  (* A dispatcher that can go on serving once the turn it was captured in
+     has moved on: an execute_code script that was sent to the background
+     keeps calling tools through it.
+
+     The dispatcher a turn hands out holds that turn's ways of asking,
+     stopping and reporting -- pointers into a request that ends with the
+     turn. ForBackground gives a second dispatcher with the same registry,
+     session, workspace and rules and none of those pointers:
+       - Stopped answers whether the job has been stopped; a call made
+         after that is refused, and a tool that polls for a cancel sees it;
+       - a permission "ask" is put to GBackgroundAsk, in the job's name,
+         when a surface has installed one; nobody is asked otherwise, and
+         unanswered is refused;
+       - the mode is the session's mode at the moment of each call, not
+         the mode of the turn that started the script;
+       - hooks that belong to one turn (TPasClawHook.TurnBound) are left
+         out, the others run as before;
+       - Note is told of every call: the tool, its arguments, and how it
+         ended ('ok: N chars', 'refused: ...', 'error: ...'). *)
+  TToolStoppedFn = function: Boolean of object;
+  TToolCallNoteFn = procedure(const Name, ArgsJSON, Outcome: string) of object;
+  IBackgroundableDispatcher = interface
+    ['{5A0B6C2D-13F7-4B8E-9C41-7D2E8F6A0B93}']
+    function ForBackground(const JobHandle: string; Stopped: TToolStoppedFn;
+                           Note: TToolCallNoteFn): IToolDispatcher;
+  end;
+  (* Who puts a background job's permission question to a person: the
+     gateway, over its event feed. Blocks until answered, the timeout, or
+     Stopped says the job is over. aaNobody when nobody could be shown it. *)
+  TBackgroundAskFn = function(const ToolName, ArgsJSON, Resource, Reason,
+    JobHandle: string; Stopped: TToolStoppedFn): TAskAnswer of object;
   { A dispatcher with the same gates and no loop behind it: the rules in
     policies.json / config.json apply, plan and space mode do not (there is
     no turn), and an `ask` is refused -- nobody is there to answer. For a
@@ -203,6 +235,9 @@ var
   { Installed by PasClaw.Tools.ToolLoop at initialization. See IToolDispatcher. }
   GCaptureDispatcher: TCaptureDispatcherFn = nil;
   GHeadlessDispatcher: THeadlessDispatcherFn = nil;
+  { Installed by the gateway while it runs; nil elsewhere. See
+    IBackgroundableDispatcher. }
+  GBackgroundAsk: TBackgroundAskFn = nil;
 
 type
   { Ask the operator of the turn dispatching on this thread, through the

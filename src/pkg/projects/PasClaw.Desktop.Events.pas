@@ -129,6 +129,8 @@ function DesktopComputerClient(out Name: string; out Level: Integer): string;
 { Is the reader that offered computer Id still connected? }
 function DesktopComputerConnected(const Id: string): Boolean;
 { Connected desktops -- passive readers are not counted. }
+(* Every reader of the feed, the passive ones (the web UI's chat) too. *)
+function EventReaderCount: Integer;
 function DesktopSubscriberCount: Integer;
 
 { Publish a raw JSON object (without the trailing newline). Adds seq + ts. }
@@ -342,6 +344,18 @@ begin
     GLock.Release;
   end;
   Sub.Free;
+end;
+
+function EventReaderCount: Integer;
+begin
+  Result := 0;
+  if GSubs = nil then Exit;
+  GLock.Acquire;
+  try
+    Result := GSubs.Count;
+  finally
+    GLock.Release;
+  end;
 end;
 
 function DesktopSubscriberCount: Integer;

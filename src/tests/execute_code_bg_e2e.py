@@ -255,8 +255,13 @@ def main():
         j = gw.job(handle)
         out = j.get("output") or ""
         check(j.get("state") == "done" and "late-part-m4" in out, "the job when it finished: %r" % j)
-        check(out.count("note-body-z9") == 1 and "not available to an execute_code script that was sent to the background" in out,
-              "code mode: the call before the detach ran, the one after is refused: %r" % out)
+        check(out.count("note-body-z9") == 2 and "not available" not in out,
+              "code mode: the call before the detach and the one after both ran: %r" % out)
+        calls = j.get("tool_calls") or []
+        check(j.get("tool_call_count") == 1 and len(calls) == 1 and calls[0].get("name") == "read_file"
+              and "note.txt" in calls[0].get("args", "") and calls[0].get("outcome", "").startswith("ok: "),
+              "the job's record of the call it made from the background: %r" % j)
+        check("Its `tool` calls keep working there" in said, "the model is told its tool calls go on: %r" % said)
         check(not [n for n in os.listdir(tmp) if n.startswith("exec-")], "its script file was left behind")
         gw.req("POST", "/v1/chat", {"message": "anything new?"})
         with LOCK:
@@ -264,7 +269,7 @@ def main():
         check("[background shell results]" in seen and "late-part-m4" in seen,
               "the next turn's request has no background shell results block with the script's output")
         print("  ok: a running script is listed as its turn's; sent away, the call returns at once with its output so far, "
-              "the job finishes, its output reaches the next turn; tool calls after the detach are refused")
+              "the job finishes, its output reaches the next turn; a tool call after the detach works and is on the job's record")
 
         # -- Stop: the tree is killed -----------------------------------------
         pidfile = os.path.join(ws, "child.pid")

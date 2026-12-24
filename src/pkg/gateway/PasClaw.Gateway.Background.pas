@@ -52,6 +52,10 @@ const
 { True when Doc is a /v1/background route, whatever the verb; Status and
   JSON are then the answer to send. Method is the HTTP verb, Body the
   request body (only POST .../message reads it). }
+(* A chat was deleted: stop its execute_code scripts that still run in the
+   background, so they stop acting through tools. How many were stopped. *)
+function StopBackgroundScriptsOfSession(const Session: string): Integer;
+
 function HandleBackgroundRoute(const Method, Doc, Body: string;
                                out Status: Integer; out JSON: string): Boolean;
 
@@ -61,7 +65,7 @@ function BackgroundListJSON: string;
 implementation
 
 uses
-  SysUtils, DateUtils,
+  SysUtils, Classes, DateUtils,
   PasClaw.JSON,
   PasClaw.Utils,                 { Utf8SafeTruncate, Utf8SeqLen }
   PasClaw.Providers.Types,       { TMsgRole }
@@ -182,8 +186,11 @@ end;
 function JobJSON(const I: TBgJobInfo; Detail: Boolean): TJsonObject;
 var
   Finished: Boolean;
-  Msgs: TJsonArray;
+  Msgs, Calls: TJsonArray;
   ResultPreview: string;
+  Lines: TStringList;
+  One: TJsonObject;
+  k: Integer;
 begin
   Result := TJsonObject.Create;
   Finished := I.FinishedAt <> 0;
@@ -249,7 +256,31 @@ begin
     stopping that only stops waiting for it. }
   Result.PutBool('can_kill', I.Killable);
   Result.PutBool('can_message', (I.Kind = 'subagent') and Finished);
+  { An execute_code script in the background and the tools it has called
+    from there: how many, and whether its calls are still served. }
+  if (I.Kind = 'shell') and (I.Detached or (I.ToolCallCount > 0)) and
+     (I.AgentName = 'execute_code') then
+  begin
+    Result.PutInt('tool_call_count', I.ToolCallCount);
+    Result.PutBool('tools_on', I.ToolsOn);
+  end;
   if not Detail then Exit;
+  if I.ToolCalls <> '' then
+  begin
+    Calls := TJsonArray.Create;
+    Lines := TStringList.Create;
+    try
+      Lines.Text := I.ToolCalls;
+      for k := 0 to Lines.Count - 1 do
+      begin
+        One := TJsonObject.Parse(Lines[k]);
+        if One <> nil then Calls.AddObject(One);
+      end;
+    finally
+      Lines.Free;
+    end;
+    Result.PutArray('tool_calls', Calls);   { takes it }
+  end;
   if I.Kind = 'subagent' then
   begin
     Msgs := MessagesJSON(I.Messages);
@@ -485,6 +516,11 @@ begin
   finally
     O.Free;
   end;
+end;
+
+function StopBackgroundScriptsOfSession(const Session: string): Integer;
+begin
+  Result := CancelBackgroundScriptsOf(Session);
 end;
 
 function HandleBackgroundRoute(const Method, Doc, Body: string;

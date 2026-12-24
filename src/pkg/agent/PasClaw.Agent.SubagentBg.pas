@@ -239,6 +239,16 @@ type
     { The operator sent it to the background while its turn waited on it:
       what a second "send to background" is told. Under FStateLock. }
     FDetached:   Boolean;
+    (* An execute_code script in the background and the tools it calls
+       from there. FToolsOn: its `tool` calls go on being served (False: a
+       subagent's script, refused). FToolCalls: one line of JSON per call
+       -- {"at","name","args","outcome"} -- the last BgToolCallsKept of
+       them; FToolCallCount all of them. Under FStateLock. The RPC server's
+       dispatcher calls ToolsStopped and NoteToolCall from its own
+       threads; it is stopped with the run, before the job is freed. *)
+    FToolsOn:    Boolean;
+    FToolCalls:  TStringList;
+    FToolCallCount: Integer;
     { It was waited on at some point: its start was announced on the event
       feed (PublishWaiting), so its end is too. Set before the thread starts. }
     FWasForeground: Boolean;
@@ -312,6 +322,8 @@ type
     procedure RunShellJob;
     procedure NotifyDone;
     procedure PublishWaiting(Waiting: Boolean);
+    function ToolsStopped: Boolean;
+    procedure NoteToolCall(const Name, ArgsJSON, Outcome: string);
     { RunToolLoop callbacks (the job's own thread) feeding FMessages. }
     procedure LiveAppend(const M: TMessage);
     procedure LiveText(const S: string);
@@ -362,6 +374,11 @@ type
     OutputTruncated: Boolean;
     Foreground: Boolean;             { a `spawn` its turn is waiting on }
     Detached: Boolean;               { sent to the background by the operator }
+    { an execute_code script in the background: the tools it has called
+      from there, one JSON object per line, and how many in all }
+    ToolCalls: string;
+    ToolCallCount: Integer;
+    ToolsOn: Boolean;                { its tool calls are still served }
     Mode:       string;              { subagent: build / plan / improve / space }
     Persona:    string;              { "team/member" it started as, '' = none }
     Run:        Integer;             { 1; 2 and up for a follow-up }
@@ -617,6 +634,10 @@ procedure RegisterSubagentTools(Cfg: TConfig; Provider: ILLMProvider;
 function ListBackgroundJobs: TBgJobInfoArray;
 function GetBackgroundJob(const Handle: string; out Info: TBgJobInfo): Boolean;
 function CancelBackgroundJob(const Handle: string; out Msg: string): TBgCancelOutcome;
+(* Stop every execute_code script of chat Session that is still running in
+   the background: a deleted chat must not go on acting through tools.
+   Returns how many were stopped. *)
+function CancelBackgroundScriptsOf(const Session: string): Integer;
 function ContinueBackgroundJob(const Handle, Text: string;
                                out NewHandle, Msg: string): TBgContinueOutcome;
 (* Send a running `spawn` to the background: the job Handle, or with Handle
@@ -678,7 +699,7 @@ procedure SetSubagentClockSkewForTests(Days: Double);
    when the operator sends it to the background: the job handle, its output
    so far ('' reads "(nothing yet)"), and the job verbs. Pure; for tests. *)
 function ExecuteCodeJobLabel(const Lang, Code: string): string;
-function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
+function ExecuteCodeHandOffText(const Handle, SoFar: string; ToolsOn: Boolean = True): string;
 
 (* Apply the transcript bounds (the BgTranscript constants). Cut messages keep
    their role and structure; dropped ones go from the front, after the
@@ -1229,6 +1250,35 @@ end;
    already sent or finished. Takes no lock of ours (the fields it reads are
    written before the thread starts): a job's own thread calls it on its
    way out, where the coordinator may be waiting for that thread. *)
+const
+  BgToolCallsKept = 200;
+  BgToolCallArgsChars = 300;
+
+function TBgJob.ToolsStopped: Boolean;
+begin
+  Result := FState <> bjRunning;
+end;
+
+procedure TBgJob.NoteToolCall(const Name, ArgsJSON, Outcome: string);
+var
+  A, Line: string;
+begin
+  A := StringReplace(StringReplace(ArgsJSON, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  if Length(A) > BgToolCallArgsChars then A := Copy(A, 1, BgToolCallArgsChars - 3) + '...';
+  Line := '{"at":' + JsonStr(FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss', Now)) +
+          ',"name":' + JsonStr(Name) + ',"args":' + JsonStr(A) +
+          ',"outcome":' + JsonStr(Outcome) + '}';
+  FStateLock.Enter;
+  try
+    if FToolCalls = nil then FToolCalls := TStringList.Create;
+    Inc(FToolCallCount);
+    FToolCalls.Add(Line);
+    while FToolCalls.Count > BgToolCallsKept do FToolCalls.Delete(0);
+  finally
+    FStateLock.Leave;
+  end;
+end;
+
 procedure TBgJob.PublishWaiting(Waiting: Boolean);
 var
   Kind, S: string;
@@ -1730,6 +1780,7 @@ begin
   end;
   { a job never started still owns its execute_code run }
   FreeAndNil(FExecRun);
+  FToolCalls.Free;
   { AtomicIncrement is dcc64's intrinsic (its InterlockedIncrement is in
     Winapi.Windows), as in PasClaw.Workflow.Store. }
   if (not Finished) and (not Suspended) then
@@ -2761,9 +2812,14 @@ begin
       try
         J.FForeground := False;
         J.FDetached := True;
-        { an execute_code script: its turn moves on, and so the `tool`
-          calls it makes from now on are refused (TExecuteCodeRun) }
-        if J.FExecRun <> nil then J.FExecRun.SentToBackground;
+        (* An execute_code script: its turn moves on. Its `tool` calls go
+           on, answering to this job from now on (TExecuteCodeRun) -- for
+           the conversation's own script. A subagent's script reaches the
+           subagent's own tool set, which is freed when the subagent ends,
+           so its calls are refused instead. *)
+        if J.FExecRun <> nil then
+          J.FToolsOn := J.FExecRun.SentToBackground(J.FHandle, J.ToolsStopped,
+            J.NoteToolCall, J.FExecRun.ToolRegistry = FCtx.ParentRegistry);
       finally
         J.FStateLock.Leave;
       end;
@@ -2852,10 +2908,16 @@ begin
   Result := 'execute_code (' + Lang + '): ' + C;
 end;
 
-function ExecuteCodeHandOffText(const Handle, SoFar: string): string;
+function ExecuteCodeHandOffText(const Handle, SoFar: string; ToolsOn: Boolean): string;
 var
-  Shown: string;
+  Shown, Tools: string;
 begin
+  if ToolsOn then
+    Tools := 'Its `tool` calls keep working there, under this chat''s rules as they ' +
+             'are at each call (one that needs the user''s say-so is put to them, and ' +
+             'refused if nobody answers).'
+  else
+    Tools := 'Its `tool` calls are refused from now on.';
   if SoFar = '' then Shown := '(nothing yet)' else Shown := SoFar;
   Result := Format('execute_code is still running in the background as job %s -- ' +
                    'the operator sent it there. Its output so far:' + sLineBreak +
@@ -2864,8 +2926,8 @@ begin
                    'automatically when it finishes (a [background shell results] ' +
                    'block). Carry on with the rest of the task without it -- do not ' +
                    'run it again. spawn_status("%s") checks on it, spawn_wait("%s") ' +
-                   'waits for it, spawn_cancel("%s") kills it. Its `tool` calls are ' +
-                   'refused from now on.', [Handle, Shown, Handle, Handle, Handle]);
+                   'waits for it, spawn_cancel("%s") stops it. %s',
+                   [Handle, Shown, Handle, Handle, Handle, Tools]);
 end;
 
 (* What an execute_code script sent to the background has printed so far:
@@ -2892,7 +2954,7 @@ var
   Backend: IShellBackend;
   Job: TBgJob;
   St: TBgJobState;
-  Fg, Local: Boolean;
+  Fg, Local, ToolsOn: Boolean;
   Handle, Res, Err, Dummy, Key: string;
   P: Integer;
   Hs: TStringArray;
@@ -2983,8 +3045,13 @@ begin
         output so far is copied while the job is still pinned: once the
         pin goes, a prune (it may finish at any moment) can free it, so
         Job is not touched after the Dec. }
+      ToolsOn := False;
       if Run <> nil then
+      begin
         Res := LiveOutputSoFar(Job, ExecuteCodeSoFarChars);
+        Job.FStateLock.Enter;
+        try ToolsOn := Job.FToolsOn; finally Job.FStateLock.Leave; end;
+      end;
       FLock.Enter;
       try
         Dec(Job.FPins);
@@ -2993,7 +3060,7 @@ begin
       end;
       if Run <> nil then
       begin
-        Output := ExecuteCodeHandOffText(Handle, Res);
+        Output := ExecuteCodeHandOffText(Handle, Res, ToolsOn);
         LogInfo('execute_code: handle=%s sent to the background', [Handle]);
         Exit(sroHandedOff);
       end;
@@ -3327,6 +3394,9 @@ begin
         { stopped: nothing to send to the background any more (a command in
           a shell backend may run on for a long time before its thread says so) }
         Job.PublishWaiting(False);
+        { an execute_code script: no tool call is made for it from now on,
+          whether or not its process can be killed from here }
+        if Job.FExecRun <> nil then Job.FExecRun.JobStopped;
         if (Job.FKind = bjkShell) and Job.FLocalShell then
         begin
           { A shell job on the local backend has a process to kill. The
@@ -3507,6 +3577,9 @@ begin
       ordinary finished job to a viewer. }
     Info.Foreground    := J.FForeground and (J.FFinishedAt = 0);
     Info.Detached      := J.FDetached;
+    Info.ToolsOn       := J.FToolsOn and (J.FState = bjRunning);
+    Info.ToolCallCount := J.FToolCallCount;
+    if J.FToolCalls <> nil then Info.ToolCalls := J.FToolCalls.Text;
     if J.FKind = bjkSubagent then
     begin
       Info.Mode := ModeName(J.FMode);
@@ -4218,6 +4291,22 @@ begin
   finally
     L.Free;
   end;
+end;
+
+function CancelBackgroundScriptsOf(const Session: string): Integer;
+var
+  Jobs: TBgJobInfoArray;
+  i: Integer;
+  Msg: string;
+begin
+  Result := 0;
+  if Session = '' then Exit;
+  Jobs := ListBackgroundJobs;
+  for i := 0 to High(Jobs) do
+    if (Jobs[i].Session = Session) and (Jobs[i].State = 'running') and
+       (Jobs[i].Kind = 'shell') and (Jobs[i].AgentName = 'execute_code') then
+      if CancelBackgroundJob(Jobs[i].Handle, Msg) in [bcoKilled, bcoAdvisory] then
+        Inc(Result);
 end;
 
 function ContinueBackgroundJob(const Handle, Text: string;

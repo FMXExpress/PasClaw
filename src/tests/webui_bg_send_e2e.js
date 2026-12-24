@@ -337,6 +337,42 @@ async function assertIconButton(btn, what) {
     ok("the Background tab's button carries the glyph beside its words");
     holds.set("HOLD-2", true);
     await until(async () => !(await page.evaluate(() => streaming)), "the last turn ending", 15000);
+    await until(async () => /answer for HOLD-2/.test(await page.textContent("#log")), "HOLD-2 coming back", 15000);
+
+    /* ---- a script in the background asks before it uses a tool ----
+       Sent away, it goes on calling tools; shell_exec is under an "ask"
+       rule here, and no turn waits to carry the question, so it comes over
+       the event feed in the job's name and is drawn above the message box. */
+    await page.click('nav button[data-tab="chat"]');
+    await send(`CODE sleep 3; tool shell_exec '{"command":"echo script-out-77"}'; echo tail-77`);
+    await until(async () => /Running execute_code/.test(await status().locator(".rs-w").textContent()), "the script running");
+    await until(async () => !(await status().locator(".rs-bg").evaluate(b => b.hidden)), "Send to background for the script", 6000);
+    await status().locator(".rs-bg").click();
+    await until(async () => /Its `tool` calls keep working there/.test(await page.textContent("#log")), "the reply saying its tool calls go on", 6000);
+    await until(async () => !(await page.evaluate(() => streaming)), "the turn ending");
+    const card = page.locator("#job-asks .ask-card");
+    await card.waitFor({ timeout: 10000 });
+    const ct = await card.textContent();
+    const aj = (await g.jobs()).find(j => j.agent === "execute_code" && j.state === "running");
+    if (!aj || !ct.includes(aj.handle) || !/A script running in the background/.test(ct) || !/shell_exec/.test(ct) || !/echo script-out-77/.test(ct))
+      fail("the question card does not say who asks, and what for: " + ct);
+    if (await page.locator("#log .ask-card:not(.done)").count()) fail("the question is drawn under a reply, as if a turn asked");
+    await shot(page, "web-job-ask-dark.png");
+    await page.click('nav button[data-tab="background"]');
+    await page.locator(`#bg-list .bg-item[data-h="${aj.handle}"]`).click();
+    await page.locator("#bg-asks .ask-card").waitFor({ timeout: 5000 });
+    if (!/can call tools from the background/.test(await page.textContent("#bg-body"))) fail("the job's page does not say its tool calls go on");
+    await page.locator('#bg-asks .ask-card button[data-ans="allow"]').click();
+    await until(async () => (await page.locator("#job-asks .ask-card, #bg-asks .ask-card").count()) === 0, "the card going once answered", 5000);
+    await until(async () => /Tool calls from the background/.test(await page.textContent("#bg-body"))
+                         && /shell_exec/.test(await page.locator("#bg-body .bg-calls").textContent())
+                         && /ok: /.test(await page.locator("#bg-body .bg-calls").textContent()),
+                "the call on the job's page", 10000);
+    await shot(page, "web-job-calls-dark.png");
+    await page.click('nav button[data-tab="chat"]');
+    await until(async () => /Now I have it: script-out-77/.test(await page.textContent("#log")),
+                "the chat carrying on with what the allowed call printed", 15000);
+    ok("a background script's tool call that needs a yes: asked above the message box and on the job's page in the job's name; allowed, it runs, is listed, and its output comes back");
   } catch (e) {
     if (!failures) { console.log("FAIL: " + (e && e.stack || e)); failures++; }
     if (g) console.log(g.log.split("\n").slice(-25).join("\n"));
