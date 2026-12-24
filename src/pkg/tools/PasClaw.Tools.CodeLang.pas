@@ -136,10 +136,26 @@ procedure ClearBackendPythonMissing;
    before its first script in that backend): until then python3 and bash
    are taken as there and the rest as not, as before. Afterwards every
    answer in this unit about that backend is what the probe found: which
-   languages run, what Automatic is, what the model is told. Kept for the
-   process per backend and image (the backend's Name and Describe, which
-   carries the image): another image is another backend object, probed
-   afresh. *)
+   languages run, what Automatic is, what the model is told.
+
+   Two things are kept, because a backend gives each session its own
+   container and a session can install or remove things in its own:
+     the image   what the first look at a session's new container found,
+                 per backend and image (the backend's Name and Describe,
+                 which carries the image). It is what the model is told
+                 (the tool description, the `lang` list, the system note),
+                 since those are shared by every session, and what a
+                 session that has not looked yet is taken to have.
+     a session   what the last look in THAT session's container found. It
+                 decides what execute_code does for that session, and is
+                 never another session's answer: node installed in one
+                 container is not offered or accepted in another, python3
+                 removed from one is not gone from the others.
+   Which of the two answers is the thread's scope (SetBackendProbeScope):
+   execute_code sets it to its session for the length of a call; everywhere
+   else it is unset and the image answers. A session's answer is dropped
+   when its container is started or stopped (ForgetBackendSession, through
+   ShellSessionContainerHook), and the table is bounded (BackendSeenMax). *)
 const
   { Looked for there: the interpreters, then what scripts reach for. }
   BackendProbeNames: array[0..12] of string =
@@ -152,9 +168,24 @@ function BackendProbeCommand: string;
 { Its output to the names found, space-separated. False when the output is
   not a finished probe's (the backend failed: nothing is learned). Pure. }
 function ParseBackendProbe(const Output: string; out Found: string): Boolean;
-{ Run it in SessionId's container. True when the answer is new: unknown
-  before, or different. Does nothing (False) with the local backend. }
+const
+  BackendSeenMax = 64;     { answers kept; the oldest session's goes first }
+
+{ Run it in SessionId's container and keep the answer as that session's.
+  True when what is known of the IMAGE changed by it (it was not known:
+  this was the first look at a new container), so what the model is told
+  has to be rebuilt. Does nothing (False) with the local backend. With no
+  SessionId there is one container and its answer is the image's. }
 function ProbeBackendInterpreters(const SessionId: string): Boolean;
+{ Has SessionId's own container been looked at (since it was started)? }
+function BackendSessionProbed(const SessionId: string): Boolean;
+{ Whose answer this thread gets: a session's ('' = the image's). }
+procedure SetBackendProbeScope(const SessionId: string);
+function BackendProbeScope: string;
+{ SessionId's container is new or gone: forget what was found in it. }
+procedure ForgetBackendSession(const SessionId: string);
+{ How many answers are kept (a test's view of the bound). }
+function BackendSeenCount: Integer;
 function BackendInterpretersKnown: Boolean;
 { False while nothing is known. }
 function BackendHasCommand(const Name: string): Boolean;
@@ -229,9 +260,21 @@ var
   GDefault: string = 'auto';
   GFallbackNoted: Boolean = False;
   GProbes: TStringList = nil;         { interpreter path=1|0; under GLock }
-  GBackendNoPython: string = '';      { backend Name a run found without python3 }
-  GBackendProbeKey: string = '';      { the backend the probe below is of; under GLock }
-  GBackendFound: string = '';         { ' bash python3 ': what it found there }
+type
+  TBackendSeen = record
+    Key: string;         { the backend and its image (BackendKey) }
+    Session: string;     { whose container; '' = the image itself }
+    Found: string;       { ' bash python3 ': what a look found; '' = not looked }
+    NoPython: Boolean;   { a run there said python3 is not installed }
+  end;
+
+var
+  GSeen: array of TBackendSeen;       { under GLock; oldest first }
+
+threadvar
+  GProbeScope: string;                { the session this thread answers for }
+
+var
   GRestricted: Boolean = False;       { sandbox.restrict_to_workspace, as in force }
 
 function NormalizeCodeLang(const S: string): string;
@@ -258,6 +301,7 @@ end;
 procedure SetExecuteCodeDefaultLang(const Lang: string);
 var
   L: string;
+  i: Integer;
 begin
   L := NormalizeCodeLang(Lang);
   if L = '' then L := 'auto';
@@ -269,20 +313,9 @@ begin
       { The setting changed (PUT /v1/config): look at Python afresh. Not on
         every load -- LoadConfig applies the same value again and again. }
       GProbes.Clear;
-      GBackendNoPython := '';
+      for i := 0 to High(GSeen) do GSeen[i].NoPython := False;
     end;
     GDefault := L;
-  finally
-    GLock.Release;
-  end;
-end;
-
-procedure ForgetPythonProbe;
-begin
-  GLock.Acquire;
-  try
-    GProbes.Clear;
-    GBackendNoPython := '';
   finally
     GLock.Release;
   end;
@@ -295,6 +328,123 @@ begin
   B := GetActiveShellBackend;
   if (B = nil) or ShellBackendIsLocal then Exit('');
   Result := B.Name + '|' + B.Describe;
+end;
+
+procedure SetBackendProbeScope(const SessionId: string);
+begin
+  GProbeScope := SessionId;
+end;
+
+function BackendProbeScope: string;
+begin
+  Result := GProbeScope;
+end;
+
+{ Under GLock. -1 when there is none. }
+function SeenIndex(const Key, Session: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(GSeen) do
+    if (GSeen[i].Session = Session) and (GSeen[i].Key = Key) then Exit(i);
+  Result := -1;
+end;
+
+procedure SeenDelete(Idx: Integer);
+var
+  i: Integer;
+begin
+  for i := Idx to High(GSeen) - 1 do GSeen[i] := GSeen[i + 1];
+  SetLength(GSeen, Length(GSeen) - 1);
+end;
+
+(* Under GLock. The entry for Key and Session, made when it is not there.
+   At the bound the oldest session's answer goes (an image's only when
+   there is nothing else): the session is looked at again when it next
+   runs a script. *)
+function SeenEnsure(const Key, Session: string): Integer;
+var
+  i, Drop: Integer;
+begin
+  Result := SeenIndex(Key, Session);
+  if Result >= 0 then Exit;
+  if Length(GSeen) >= BackendSeenMax then
+  begin
+    Drop := 0;
+    for i := 0 to High(GSeen) do
+      if GSeen[i].Session <> '' then begin Drop := i; Break; end;
+    SeenDelete(Drop);
+  end;
+  SetLength(GSeen, Length(GSeen) + 1);
+  Result := High(GSeen);
+  GSeen[Result].Key := Key;
+  GSeen[Result].Session := Session;
+  UniqueString(GSeen[Result].Key);
+  UniqueString(GSeen[Result].Session);
+  GSeen[Result].Found := '';
+  GSeen[Result].NoPython := False;
+end;
+
+procedure ForgetBackendSession(const SessionId: string);
+var
+  i: Integer;
+begin
+  if SessionId = '' then Exit;
+  GLock.Acquire;
+  try
+    for i := High(GSeen) downto 0 do
+      if GSeen[i].Session = SessionId then SeenDelete(i);
+  finally
+    GLock.Release;
+  end;
+end;
+
+function BackendSeenCount: Integer;
+begin
+  GLock.Acquire;
+  try
+    Result := Length(GSeen);
+  finally
+    GLock.Release;
+  end;
+end;
+
+(* The "python3 is not installed there" mark of the container this thread
+   answers for: its session's, or the image's where there is no session. *)
+procedure SetNoPythonMark(Value: Boolean);
+var
+  Key: string;
+  Idx: Integer;
+begin
+  Key := BackendKey;
+  if Key = '' then Exit;
+  GLock.Acquire;
+  try
+    if Value then
+    begin
+      { the index first: SeenEnsure may move the array }
+      Idx := SeenEnsure(Key, GProbeScope);
+      GSeen[Idx].NoPython := True;
+    end
+    else
+    begin
+      Idx := SeenIndex(Key, GProbeScope);
+      if Idx >= 0 then GSeen[Idx].NoPython := False;
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+procedure ForgetPythonProbe;
+begin
+  GLock.Acquire;
+  try
+    GProbes.Clear;
+  finally
+    GLock.Release;
+  end;
+  SetNoPythonMark(False);
 end;
 
 function BackendProbeCommand: string;
@@ -341,7 +491,7 @@ end;
 function ProbeBackendInterpreters(const SessionId: string): Boolean;
 var
   Key, Out_, Found: string;
-  Code: Integer;
+  Code, Idx, Base: Integer;
 begin
   Result := False;
   Key := BackendKey;
@@ -354,31 +504,72 @@ begin
   if (Code <> 0) or not ParseBackendProbe(Out_, Found) then Exit;
   GLock.Acquire;
   try
-    Result := (GBackendProbeKey <> Key) or (GBackendFound <> Found);
-    GBackendProbeKey := Key;
-    GBackendFound := Found;
-    UniqueString(GBackendProbeKey);
-    UniqueString(GBackendFound);
+    Idx := SeenEnsure(Key, SessionId);
+    if SessionId = '' then Result := GSeen[Idx].Found <> Found;
+    GSeen[Idx].Found := Found;
+    UniqueString(GSeen[Idx].Found);
     { what the probe saw replaces what a failed run suggested }
-    GBackendNoPython := '';
+    GSeen[Idx].NoPython := False;
+    (* The image's answer is set once, by the first look there is (a
+       session's new container), and not rewritten: a later look, in this
+       session or another, is of a container somebody has worked in. *)
+    if SessionId <> '' then
+    begin
+      Base := SeenIndex(Key, '');
+      if (Base < 0) or (GSeen[Base].Found = '') then
+      begin
+        Base := SeenEnsure(Key, '');
+        GSeen[Base].Found := Found;
+        UniqueString(GSeen[Base].Found);
+        GSeen[Base].NoPython := False;
+        Result := True;
+      end;
+    end;
   finally
     GLock.Release;
   end;
 end;
 
-{ '' when nothing is known of the active backend. }
+function BackendSessionProbed(const SessionId: string): Boolean;
+var
+  Key: string;
+  Idx: Integer;
+begin
+  Result := False;
+  Key := BackendKey;
+  if Key = '' then Exit;
+  GLock.Acquire;
+  try
+    Idx := SeenIndex(Key, SessionId);
+    Result := (Idx >= 0) and (GSeen[Idx].Found <> '');
+  finally
+    GLock.Release;
+  end;
+end;
+
+(* What is known of where this thread's commands run: its session's own
+   container when the thread answers for one that has been looked at, else
+   the image. '' when nothing is known. *)
 function BackendFound: string;
 var
   Key: string;
+  Idx: Integer;
 begin
   Result := '';
   Key := BackendKey;
   if Key = '' then Exit;
   GLock.Acquire;
   try
-    if GBackendProbeKey = Key then
+    Idx := -1;
+    if GProbeScope <> '' then
     begin
-      Result := GBackendFound;
+      Idx := SeenIndex(Key, GProbeScope);
+      if (Idx >= 0) and (GSeen[Idx].Found = '') then Idx := -1;
+    end;
+    if Idx < 0 then Idx := SeenIndex(Key, '');
+    if Idx >= 0 then
+    begin
+      Result := GSeen[Idx].Found;
       UniqueString(Result);
     end;
   finally
@@ -448,42 +639,29 @@ begin
 end;
 
 procedure NoteBackendPythonMissing;
-var
-  B: IShellBackend;
 begin
-  B := GetActiveShellBackend;
-  if (B = nil) or ShellBackendIsLocal then Exit;
-  GLock.Acquire;
-  try
-    GBackendNoPython := B.Name;
-    UniqueString(GBackendNoPython);
-  finally
-    GLock.Release;
-  end;
+  SetNoPythonMark(True);
 end;
 
 procedure ClearBackendPythonMissing;
 begin
-  GLock.Acquire;
-  try
-    GBackendNoPython := '';
-  finally
-    GLock.Release;
-  end;
+  SetNoPythonMark(False);
 end;
 
 function BackendLacksPython: Boolean;
 var
-  B: IShellBackend;
+  Key: string;
+  Idx: Integer;
 begin
   Result := False;
-  B := GetActiveShellBackend;
-  if B = nil then Exit;
+  Key := BackendKey;
+  if Key = '' then Exit;
   { looked: what was found decides }
   if BackendInterpretersKnown then Exit(not BackendHasCommand('python3'));
   GLock.Acquire;
   try
-    Result := (GBackendNoPython <> '') and (GBackendNoPython = B.Name);
+    Idx := SeenIndex(Key, GProbeScope);
+    Result := (Idx >= 0) and GSeen[Idx].NoPython;
   finally
     GLock.Release;
   end;
@@ -976,8 +1154,10 @@ initialization
   GLock := TCriticalSection.Create;
   GProbes := TStringList.Create;
   ShellBackendToolsNoteHook := BackendToolsNote;
+  ShellSessionContainerHook := ForgetBackendSession;
 
 finalization
+  ShellSessionContainerHook := nil;
   ShellBackendToolsNoteHook := nil;
   FreeAndNil(GProbes);
   FreeAndNil(GLock);

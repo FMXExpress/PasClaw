@@ -2233,11 +2233,14 @@ begin
      slim image answered a Python script with "python3: not found". What
      the model is told (the description, the `lang` list) follows from the
      next request on. A language asked for by name that was not there is
-     looked for again: it may have been installed in the container since. *)
+     looked for again: it may have been installed in the container since.
+     The look is of THIS session's container and decides for this session
+     only (the thread's scope, set by ExecuteCodeScoped); what the model is
+     told is the image's, which only a first look at a new container sets. *)
   if not ShellBackendIsLocal then
-    if (not BackendInterpretersKnown) or
+    if (not BackendSessionProbed(BackendProbeScope)) or
        ((Explicit <> '') and (Explicit <> 'bash') and not CodeLangAvailable(Explicit)) then
-      if ProbeBackendInterpreters(GetCurrentSessionId) then
+      if ProbeBackendInterpreters(BackendProbeScope) then
         RefreshExecuteCodeTool(Registry);
   ResolvedLang := ResolveExecuteCodeLang(Lang);
   FallbackNote := '';
@@ -2500,6 +2503,12 @@ begin
            (Pos('not found', Out_) > 0) and not BackendPythonStarts then
         begin
           NoteBackendPythonMissing;
+          { This container was looked at and had python3 then: it has been
+            removed since. Look again, so this session stops being offered
+            it. Its own answer only; the image's stays unless there is no
+            session (one container) to tell from it. }
+          if ProbeBackendInterpreters(BackendProbeScope) then
+            RefreshExecuteCodeTool(Registry);
           Result := Result + #10'(python3 is not installed in the shell backend''s ' +
             'image: pass "lang":"bash", or set execute_code.default_lang to bash.';
           if AutoPython then
@@ -2538,10 +2547,27 @@ begin
   end;
 end;
 
+(* One call, answering for its own session's container: what a look inside
+   it found decides which languages run for this call (PasClaw.Tools.
+   CodeLang). The scope is the thread's, and is put back afterwards. *)
+function ExecuteCodeScoped(Registry: TToolRegistry;
+                           const ArgsJSON: string; out ErrMsg: string): string;
+var
+  Scope: string;
+begin
+  Scope := BackendProbeScope;
+  SetBackendProbeScope(GetCurrentSessionId);
+  try
+    Result := Tool_ExecuteCodeImpl(Registry, ArgsJSON, ErrMsg);
+  finally
+    SetBackendProbeScope(Scope);
+  end;
+end;
+
 function TExecuteCodeRunner.Execute(const ArgsJSON: string;
                                     out ErrMsg: string): string;
 begin
-  Result := Tool_ExecuteCodeImpl(FRegistry, ArgsJSON, ErrMsg);
+  Result := ExecuteCodeScoped(FRegistry, ArgsJSON, ErrMsg);
 end;
 
 function Tool_ExecuteCode(const ArgsJSON: string; out ErrMsg: string): string;
@@ -2550,7 +2576,7 @@ function Tool_ExecuteCode(const ArgsJSON: string; out ErrMsg: string): string;
   execute_code without tool-RPC. Production callers go through
   TExecuteCodeRunner.Execute via the registry. }
 begin
-  Result := Tool_ExecuteCodeImpl(nil, ArgsJSON, ErrMsg);
+  Result := ExecuteCodeScoped(nil, ArgsJSON, ErrMsg);
 end;
 
 { The shells that run here, for "`lang`:..." : '"bash" or "powershell"'. }
@@ -2742,10 +2768,21 @@ begin
      '"required":["code"]}';
 end;
 
+(* What the model is told is shared by every session that uses the
+   registry, so it is the image's answer, never one session's container:
+   the scope is lifted while it is built (a refresh runs inside a call). *)
 procedure FillExecuteCodeTool(var T: TTool);
+var
+  Scope: string;
 begin
-  T.Description := ExecuteCodeDescription;
-  T.Schema      := ExecuteCodeSchema;
+  Scope := BackendProbeScope;
+  SetBackendProbeScope('');
+  try
+    T.Description := ExecuteCodeDescription;
+    T.Schema      := ExecuteCodeSchema;
+  finally
+    SetBackendProbeScope(Scope);
+  end;
 end;
 
 procedure RegisterExecuteCodeTool(R: TToolRegistry);

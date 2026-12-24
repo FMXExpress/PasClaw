@@ -165,6 +165,15 @@ var
      this one. *)
   ShellBackendToolsNoteHook: function: string = nil;
 
+(* A session's container was made or is gone: whatever was learned by
+   looking inside it (PasClaw.Tools.CodeLang's probe) no longer holds. A
+   backend that gives each session its own container calls
+   NotifyShellSessionContainer when it starts one and when it stops one;
+   CloseShellSession calls it for every backend. *)
+var
+  ShellSessionContainerHook: procedure(const SessionId: string) = nil;
+procedure NotifyShellSessionContainer(const SessionId: string);
+
 { The active backend's image ('' with the local backend, or one that has
   none). }
 function ShellBackendImage: string;
@@ -419,6 +428,12 @@ end;
 procedure CloseShellSession(const SessionId: string);
 begin
   if GActive <> nil then GActive.CloseSession(SessionId);
+  NotifyShellSessionContainer(SessionId);
+end;
+
+procedure NotifyShellSessionContainer(const SessionId: string);
+begin
+  if Assigned(ShellSessionContainerHook) then ShellSessionContainerHook(SessionId);
 end;
 
 procedure SetCurrentSessionId(const SessionId: string);

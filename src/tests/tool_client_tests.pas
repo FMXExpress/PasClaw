@@ -756,10 +756,13 @@ type
   public
     Image: string;
     Has: string;            { what the probe finds: 'bash python3' }
+    HasA, HasB: string;     { the same for sessions 'A' and 'B', when set }
+    LastSession: string;
     BinCode: Integer;       { what `<exe> __tool` exits with there }
     ProbeFails: Boolean;
     Probes, BinProbes, Runs: Integer;
     LastCmd, LastEnv: string;
+    function HasFor(const SessionId: string): string;
     function Name: string;
     function Describe: string;
     procedure StartSession(const SessionId: string);
@@ -775,6 +778,13 @@ function TFakeContainer.Describe: string; begin Result := 'docker (image=' + Ima
 procedure TFakeContainer.StartSession(const SessionId: string); begin end;
 procedure TFakeContainer.CloseSession(const SessionId: string); begin end;
 function TFakeContainer.ImageName: string; begin Result := Image; end;
+
+function TFakeContainer.HasFor(const SessionId: string): string;
+begin
+  Result := Has;
+  if (SessionId = 'A') and (HasA <> '') then Result := HasA;
+  if (SessionId = 'B') and (HasB <> '') then Result := HasB;
+end;
 
 function TFakeContainer.HostToContainerPath(const HostPath: string): string;
 var
@@ -802,7 +812,7 @@ begin
     Sl := TStringList.Create;
     try
       Sl.Delimiter := ' ';
-      Sl.DelimitedText := Has;
+      Sl.DelimitedText := HasFor(SessionId);
       for i := 0 to Sl.Count - 1 do Output := Output + 'pc-has:' + Sl[i] + #10;
     finally
       Sl.Free;
@@ -818,8 +828,15 @@ begin
     else Output := 'sh: 1: exec format error';
     Exit(BinCode);
   end;
+  { python3 where this session's container has none: as sh says it }
+  if (Copy(Cmd, 1, 8) = 'python3 ') and (Pos(' python3 ', ' ' + HasFor(SessionId) + ' ') = 0) then
+  begin
+    Output := 'sh: 1: python3: not found';
+    Exit(127);
+  end;
   Inc(Runs);
   LastCmd := Cmd;
+  LastSession := SessionId;
   LastEnv := '';
   if ExtraEnv <> nil then LastEnv := ExtraEnv.Text;
   Output := 'ran in the container';
@@ -1049,6 +1066,159 @@ begin
   WriteLn('  ok: the default image; a config that names the old one keeps it, one that names none moves');
 end;
 
+(* Each session has its own container (Codex review on #807): what a look
+   inside one finds is that session's, and the image's answer -- what the
+   model is told, and what a session that has not looked is taken to have
+   -- comes only from a first look at a new container. *)
+procedure TestSessionContainers;
+const
+  Py = 'import os'#10'import sys'#10'print(os.getcwd())'#10;
+var
+  F: TFakeContainer;
+  B: IShellBackend;
+  Reg: TToolRegistry;
+  R, Err, D: string;
+  T: TTool;
+  i, P: Integer;
+
+  function CallAs(const Session, Lang, Code: string): string;
+  var
+    A: TJsonObject;
+  begin
+    SetThreadShellSessionId(Session);
+    A := TJsonObject.Create;
+    try
+      A.PutStr('code', Code);
+      if Lang <> '' then A.PutStr('lang', Lang);
+      Result := Reg.RunTool('execute_code', A.ToJSON, Err);
+    finally
+      A.Free;
+      SetThreadShellSessionId('');
+    end;
+  end;
+
+  function Desc: string;
+  begin
+    AssertTrue(Reg.FindStatic('execute_code', T), 'execute_code is registered');
+    Result := T.Description;
+  end;
+
+begin
+  SetExecuteCodeDefaultLang('auto');
+  F := TFakeContainer.Create;
+  B := F;
+  F.Image := 'img:two-sessions';
+  F.Has := 'bash python3';
+  F.BinCode := 126;
+  Reg := MakeReg;
+  SetActiveShellBackend(B);
+  try
+    AssertTrue(BackendProbeScope = '', 'no scope outside a call');
+    R := CallAs('A', '', Py);
+    AssertEqStr(Err, '', 'A: Python runs');
+    AssertEqStr(F.LastSession, 'A', 'in A''s container');
+    AssertTrue(BackendProbeScope = '', 'the scope is put back after a call');
+    AssertTrue(BackendSessionProbed('A'), 'A''s container has been looked at');
+    AssertTrue(not BackendSessionProbed('B'), 'B''s has not');
+    AssertTrue(BackendInterpretersKnown, 'the image is known from A''s new container');
+    R := CallAs('B', '', Py);
+    AssertEqStr(Err, '', 'B: Python runs');
+    AssertTrue(F.Probes = 2, 'each session''s container is looked at once');
+    R := CallAs('A', 'bash', 'echo 1'#10);
+    R := CallAs('B', 'bash', 'echo 1'#10);
+    AssertTrue(F.Probes = 2, 'and not again for a later script');
+
+    { A installs node in its own container }
+    F.HasA := 'bash python3 node';
+    R := CallAs('A', 'node', 'console.log(1)'#10);
+    AssertEqStr(Err, '', 'A installed node: node runs for A');
+    AssertContains(F.LastCmd, 'node ', 'A: as node');
+    AssertEqStr(F.LastSession, 'A', 'A: in A''s container');
+    P := F.Runs;
+    R := CallAs('B', 'node', 'console.log(1)'#10);
+    AssertEqStr(Err, 'execute_code: no node interpreter in the docker shell backend''s image ' +
+      '(img:two-sessions). Use "lang":"bash" or "lang":"python", or set shell_backend_docker.image ' +
+      'in config.json to an image that has it (e.g. node:22-bookworm-slim) and restart PasClaw.',
+      'B has no node: refused in one line, whatever A installed');
+    AssertTrue(F.Runs = P, 'B: nothing was started');
+    D := Desc;
+    AssertContains(D, 'not installed: node', 'the description is the image''s: no node');
+    AssertLacks(ExecuteCodeSchema, '"node"', 'the lang list is the image''s: no node');
+    AssertEqStr(AvailableCodeLangs, 'python, bash', 'what the model is told runs: the image''s');
+    AssertContains(ScriptInterpretersNote, 'not installed: node', 'the system note is the image''s');
+    R := CallAs('A', 'node', 'console.log(2)'#10);
+    AssertEqStr(Err, '', 'A still has node after B was refused');
+
+    { B removes python3 from its own }
+    F.HasB := 'bash';
+    R := CallAs('B', 'python', 'print(1)'#10);
+    AssertContains(R, 'exit=127', 'B removed python3: the run says so');
+    AssertContains(R, 'python3 is not installed in the shell backend''s image', 'B: and what to do');
+    P := F.Runs;
+    R := CallAs('B', '', Py);
+    AssertContains(Err, 'runs bash here by default, and this script is Python', 'B: Automatic is bash for B now');
+    R := CallAs('B', 'python', 'print(1)'#10);
+    AssertContains(Err, 'no python interpreter in the docker shell backend''s image', 'B: python by name is refused');
+    AssertTrue(F.Runs = P, 'B: nothing was started');
+    R := CallAs('A', '', Py);
+    AssertEqStr(Err, '', 'A is unaffected: Python with no lang still runs');
+    AssertContains(F.LastCmd, 'python3 ', 'A: as python3');
+    AssertEqStr(AutoCodeLang, 'python', 'the image''s Automatic is still Python');
+    AssertContains(Desc, 'Run a multi-line Python 3 script', 'the description is still Python''s');
+    { a session nobody has looked at is taken to have what the image has }
+    SetBackendProbeScope('C');
+    AssertTrue(CodeLangAvailable('python') and not CodeLangAvailable('node'), 'a new session: the image''s answer');
+    SetBackendProbeScope('B');
+    AssertTrue(not CodeLangAvailable('python'), 'B''s scope: B''s answer');
+    SetBackendProbeScope('A');
+    AssertTrue(CodeLangAvailable('node'), 'A''s scope: A''s answer');
+    RefreshExecuteCodeTool(Reg);
+    AssertContains(Desc, 'not installed: node', 'a description rebuilt during A''s call is still the image''s');
+    SetBackendProbeScope('');
+    AssertTrue(not CodeLangAvailable('node'), 'no scope: the image''s');
+
+    { A's container is made again: what was found in the old one is gone }
+    NotifyShellSessionContainer('A');
+    AssertTrue(not BackendSessionProbed('A'), 'A''s container restarted: its answer is forgotten');
+    AssertTrue(BackendSessionProbed('B'), 'B''s is kept');
+    F.HasA := '';
+    P := F.Probes;
+    R := CallAs('A', 'node', 'console.log(1)'#10);
+    AssertContains(Err, 'no node interpreter', 'A''s new container has no node: refused');
+    AssertTrue(F.Probes = P + 1, 'and it was looked at afresh, once');
+    AssertTrue(BackendSessionProbed('A'), 'A is known again');
+    { a container that already holds more at its first look (installed by a
+      shell command before the first script): its session's, not the image's }
+    NotifyShellSessionContainer('A');
+    F.HasA := 'bash python3 node php';
+    R := CallAs('A', 'php', 'echo 1;'#10);
+    AssertEqStr(Err, '', 'A''s new container has php at first look: php runs for A');
+    AssertContains(Desc, 'not installed: node, php', 'the image''s answer was set once and is not rewritten');
+    R := CallAs('B', 'php', 'echo 1;'#10);
+    AssertContains(Err, 'no php interpreter', 'and B is still refused');
+    CloseShellSession('B');
+    AssertTrue(not BackendSessionProbed('B'), 'a closed session''s answer is forgotten');
+
+    { many sessions: the table does not grow without end }
+    F.Has := 'bash';      { these containers hold less: theirs, not the image's }
+    for i := 1 to 3 * BackendSeenMax do
+      ProbeBackendInterpreters('s' + IntToStr(i));
+    AssertTrue(BackendSeenCount <= BackendSeenMax, 'the table is bounded');
+    AssertTrue(BackendSeenCount > 1, 'and holds the recent ones');
+    AssertTrue(BackendSessionProbed('s' + IntToStr(3 * BackendSeenMax)), 'the newest session is there');
+    AssertTrue(not BackendSessionProbed('s1'), 'the oldest is not');
+    AssertTrue(BackendInterpretersKnown, 'the image''s answer outlives them');
+    AssertEqStr(AvailableCodeLangs, 'python, bash', 'unchanged: it is not the entry that is dropped');
+    AssertContains(Desc, 'not installed: node', 'and is still what the model is told');
+  finally
+    SetBackendProbeScope('');
+    SetThreadShellSessionId('');
+    SetActiveShellBackend(nil);
+    Reg.Free;
+  end;
+  WriteLn('  ok: two sessions on one image: what one container gains or loses is not the other''s; a restarted container is looked at afresh');
+end;
+
 procedure TestProbeParsing;
 var
   Found: string;
@@ -1080,5 +1250,6 @@ begin
   TestClientsForReal;
   TestGates;
   TestContainerBackend;
+  TestSessionContainers;
   WriteLn(Format('tool_client_tests: all passed (%d checks)', [GChecks]));
 end.

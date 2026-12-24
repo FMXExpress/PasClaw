@@ -639,6 +639,9 @@ begin
   finally
     FLock.Leave;
   end;
+  { a new container: what was found in this session's last one is not
+    what is in this one }
+  NotifyShellSessionContainer(SessionId);
 end;
 
 procedure TDockerShellBackend.StopContainer(const SessionId: string);
@@ -667,6 +670,7 @@ begin
   finally
     FLock.Leave;
   end;
+  NotifyShellSessionContainer(SessionId);
   LogInfo('shell-backend(docker): stopped %s', [ContainerName(SessionId)]);
 end;
 
