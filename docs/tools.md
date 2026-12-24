@@ -176,6 +176,15 @@ done
 
 In a Python or JavaScript script, `tool` is a function of a name and the arguments (a dict / object, or a JSON string). It pipes the JSON to `pasclaw __tool <name> --args-stdin` and returns the result text; a tool error raises `RuntimeError` (Python) or throws (JavaScript); `tool("--catalog")` / `tool("--catalog", "<server>")` returns the schemas:
 
+**Where the `pasclaw` executable cannot run, the script has its own client.** A script that runs in a Linux container under a Windows or macOS host has no `pasclaw` it can start (the host's is a Windows or macOS program; before 2026-12-24 `tool` there failed with `C:/.../PasClaw.exe: No such file or directory`). `execute_code` then gives the script a small client for the same RPC, written in the script's own language, in place of the `pasclaw __tool` wrapper. `tool` is called the same way and returns the same things; `$PASCLAW_BIN` is not set.
+
+| Route | When | What `tool` is |
+|---|---|---|
+| executable | the local backend (every host); a Linux host with the Docker backend when its executable starts in the container | `"$PASCLAW_BIN" __tool ...`, as above |
+| client | the Docker backend under a Windows or macOS host; a Linux host whose executable does not start in the container (a musl image, another architecture) | bash: `pasclaw_tool.sh` beside the script, which tries bash's own `/dev/tcp`, then `python3`, then `curl` (`telnet://`), so a plain image with bash and coreutils is enough. Python: `socket` and `json`. node: `net`, in a child `node`. PHP: `stream_socket_client`. PowerShell (`pwsh` 7): `TcpClient`. Pascal: the `pasclaw_tool` unit with `ssockets` |
+
+A Linux host asks the container once (per image) whether its executable starts there. The client reads the port, token and host from `$PASCLAW_TOOL_RPC_INFO`, as `__tool` does; the token is never on a command line. Timeouts are the same (5 s to connect, 60 s for the reply), and so are the exit codes of the bash and PowerShell `tool` (0, 1 for a tool error with its message on stderr, 2 when the RPC cannot be reached). The gates are unchanged: they run in PasClaw, on the host, whichever side asks. When no route works the script gets one line saying so, for example `tool: cannot reach PasClaw's tool RPC at host.docker.internal:41873 from where this script runs (bash /dev/tcp: failed; python3: not installed; curl: not installed). With the Docker shell backend the container must reach the host: use network bridge or host (not none), let the host firewall accept connections from Docker's network, and have bash, python3 or curl in the image.` Two environment variables, for testing and for an odd image: `PASCLAW_TOOL_ROUTE=client` or `binary` on the PasClaw process overrides the choice, and `PASCLAW_TOOL_TRANSPORTS` (for example `curl`) inside a bash script overrides the order.
+
 PHP's is the same (`tool('read_file', ['path' => 'a.txt'])`; an array is JSON-encoded, an empty one as `{}`; throws `RuntimeException`). Pascal's comes from a small unit, `pasclaw_tool`, which PasClaw writes under `$PASCLAW_HOME/tmp/pascal` and loads into every Pascal script (`-Fa`), so a program does not list it in `uses` (PasClaw takes it out if it does): `tool('read_file', '{"path": "a.txt"}')` returns a `string` and raises `EPasClawTool` on failure.
 
 ```python
@@ -352,7 +361,7 @@ A second model the agent consults mid-task. The tool is listed only while an adv
 
 ## Git worktrees
 
-Parallel work wants parallel checkouts. Three tools wrap `git worktree` (source: `src/pkg/tools/PasClaw.Tools.Worktree.pas`); every git call goes through the active shell backend, so Docker and the denylist apply as they do to `shell_exec`. Under Docker the container mounts the worktree directory at the same path so its checkout and the host's are one; see [Security → Worktrees move the boundary](./security.md#worktrees-move-the-boundary). The image needs `git` — the default `debian:bookworm-slim` does not ship it, and the tools say so rather than reporting "not a repository".
+Parallel work wants parallel checkouts. Three tools wrap `git worktree` (source: `src/pkg/tools/PasClaw.Tools.Worktree.pas`); every git call goes through the active shell backend, so Docker and the denylist apply as they do to `shell_exec`. Under Docker the container mounts the worktree directory at the same path so its checkout and the host's are one; see [Security → Worktrees move the boundary](./security.md#worktrees-move-the-boundary). The image needs `git` — the default `python:3.12-slim-bookworm` does not ship it, and the tools say so rather than reporting "not a repository".
 
 | Tool | Category | What |
 |---|---|---|

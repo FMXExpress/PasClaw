@@ -883,7 +883,7 @@ const
     (Group: 22; Path: 'shell_backend_docker.image'; Kind: sfText;
      Caption: 'Docker image';
      Desc: 'Image the container runs.';
-     Def: '"debian:bookworm-slim"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
+     Def: '"python:3.12-slim-bookworm"'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: [sffMono]),

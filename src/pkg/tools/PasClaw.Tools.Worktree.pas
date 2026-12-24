@@ -447,7 +447,7 @@ end;
 
 { Why GitRepoRoot said no. "Not a repository" is the usual answer, but the
   same False comes back when git itself is missing where commands run --
-  the default Docker image (debian:bookworm-slim) does not ship it -- and
+  the default Docker image (python:3.12-slim-bookworm) does not ship it -- and
   calling that "not inside a git repository" sent people looking in the
   wrong place. }
 function ActiveShellBackendName: string;

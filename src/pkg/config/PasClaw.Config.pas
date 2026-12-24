@@ -292,7 +292,7 @@ type
      for pasclaw/runner: once we publish a curated one, or any
      image with the tooling they want preinstalled. *)
   TShellBackendDockerConfig = record
-    Image:       string;    { default 'debian:bookworm-slim' }
+    Image:       string;    { default DefaultDockerShellImage (PasClaw.Shell.Backend) }
     Network:     string;    { 'bridge' (default) | 'host' | 'none' }
     User:        string;    { '' = container default }
     Privileged:  Boolean;
@@ -1938,7 +1938,7 @@ begin
   Heartbeat.ContentPath  := '';    { empty -> default workspace/heartbeat.md at load time }
   Heartbeat.Channel      := '';
   ShellBackend           := sbLocal;
-  ShellBackendDocker.Image      := 'debian:bookworm-slim';
+  ShellBackendDocker.Image      := DefaultDockerShellImage;
   ShellBackendDocker.Network    := 'bridge';
   ShellBackendDocker.User       := '';
   ShellBackendDocker.Privileged := False;
@@ -2559,20 +2559,25 @@ begin
       { Default; skip emission unless someone touched the docker
         subobject -- in which case we still emit "local" to keep
         the file self-explanatory about which backend is active. }
-      if (ShellBackendDocker.Image <> 'debian:bookworm-slim')
+      if (ShellBackendDocker.Image <> DefaultDockerShellImage)
          or (ShellBackendDocker.Network <> 'bridge')
          or (ShellBackendDocker.User <> '')
          or ShellBackendDocker.Privileged then
         Root.PutStr('shell_backend', 'local');
     if (ShellBackend = sbDocker)
-       or (ShellBackendDocker.Image <> 'debian:bookworm-slim')
+       or (ShellBackendDocker.Image <> DefaultDockerShellImage)
        or (ShellBackendDocker.Network <> 'bridge')
        or (ShellBackendDocker.User <> '')
        or ShellBackendDocker.Privileged then
     begin
       Tmp := TJsonObject.Create;
       try
-        Tmp.PutStr('image',      ShellBackendDocker.Image);
+        { Only an image that was chosen: a config that names none follows
+          the default, also when a later release changes it. (Until
+          2026-12-24 the default was written out here, so a config saved
+          before then names debian:bookworm-slim and keeps it.) }
+        if ShellBackendDocker.Image <> DefaultDockerShellImage then
+          Tmp.PutStr('image',    ShellBackendDocker.Image);
         Tmp.PutStr('network',    ShellBackendDocker.Network);
         if ShellBackendDocker.User <> '' then Tmp.PutStr('user', ShellBackendDocker.User);
         if ShellBackendDocker.Privileged then Tmp.PutBool('privileged', True);

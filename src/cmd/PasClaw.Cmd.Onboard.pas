@@ -661,7 +661,7 @@ begin
   if Choice = 'docker' then
   begin
     Cfg.ShellBackend := sbDocker;
-    Image := Trim(ReadLineEcho('  Docker image [debian:bookworm-slim]: '));
+    Image := Trim(ReadLineEcho('  Docker image [' + DefaultDockerShellImage + ']: '));
     if Image <> '' then Cfg.ShellBackendDocker.Image := Image;
     Network := Trim(LowerCase(ReadLineEcho(
                 '  Network mode [bridge/host/none] (default bridge): ')));

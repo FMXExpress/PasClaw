@@ -1232,7 +1232,7 @@ const
     'Run commands', 'Docker image', 'Restrict to the workspace',
     'Edit checkpoints', 'Usage counters', 'Heartbeat', 'Heartbeat every (min)');
   SETUP_SAFETY_DEFAULTS: array[0..SETUP_SAFETY_COUNT - 1] of string = (
-    '"local"', '"debian:bookworm-slim"', 'false', 'true', 'true', 'false', '30');
+    '"local"', '"python:3.12-slim-bookworm"', 'false', 'true', 'true', 'false', '30');
 
 (* A setting's value for a summary line: on/off, the text of a string. *)
 function SetupShowValue(const JsonValue: string): string;

@@ -131,6 +131,44 @@ procedure NoteBackendPythonMissing;
 { A python3 run in the backend started after all: forget that mark. }
 procedure ClearBackendPythonMissing;
 
+(* What a non-local backend's image holds. Nothing is known until one
+   command has looked there (ProbeBackendInterpreters, run by execute_code
+   before its first script in that backend): until then python3 and bash
+   are taken as there and the rest as not, as before. Afterwards every
+   answer in this unit about that backend is what the probe found: which
+   languages run, what Automatic is, what the model is told. Kept for the
+   process per backend and image (the backend's Name and Describe, which
+   carries the image): another image is another backend object, probed
+   afresh. *)
+const
+  { Looked for there: the interpreters, then what scripts reach for. }
+  BackendProbeNames: array[0..12] of string =
+    ('bash', 'python3', 'node', 'php', 'pwsh', 'instantfpc', 'fpc',
+     'perl', 'curl', 'wget', 'git', 'jq', 'sqlite3');
+
+{ The one command the probe runs (sh): a line "pc-has:<name>" for each of
+  BackendProbeNames found, then "pc-probe-done". }
+function BackendProbeCommand: string;
+{ Its output to the names found, space-separated. False when the output is
+  not a finished probe's (the backend failed: nothing is learned). Pure. }
+function ParseBackendProbe(const Output: string; out Found: string): Boolean;
+{ Run it in SessionId's container. True when the answer is new: unknown
+  before, or different. Does nothing (False) with the local backend. }
+function ProbeBackendInterpreters(const SessionId: string): Boolean;
+function BackendInterpretersKnown: Boolean;
+{ False while nothing is known. }
+function BackendHasCommand(const Name: string): Boolean;
+(* One sentence for the model, once known: "In the docker shell backend's
+   image (python:3.12-slim-bookworm): bash, python3, perl are installed;
+   node, php, curl, git, jq, sqlite3 are not." '' until then. *)
+function BackendToolsNote: string;
+(* Why Lang cannot run in the active non-local backend, and what to do:
+   "execute_code: no node interpreter in the docker shell backend's image
+   (python:3.12-slim-bookworm). Use ..., or set shell_backend_docker.image
+   to an image that has it (e.g. node:22-bookworm-slim) and restart
+   PasClaw." *)
+function BackendLangMissingMessage(const Lang: string): string;
+
 { True for the WindowsApps App Execution Alias (the Store's python.exe
   stub), which opens the Store instead of running. Pure. }
 function IsStorePythonAlias(const Path: string): Boolean;
@@ -192,6 +230,8 @@ var
   GFallbackNoted: Boolean = False;
   GProbes: TStringList = nil;         { interpreter path=1|0; under GLock }
   GBackendNoPython: string = '';      { backend Name a run found without python3 }
+  GBackendProbeKey: string = '';      { the backend the probe below is of; under GLock }
+  GBackendFound: string = '';         { ' bash python3 ': what it found there }
   GRestricted: Boolean = False;       { sandbox.restrict_to_workspace, as in force }
 
 function NormalizeCodeLang(const S: string): string;
@@ -248,6 +288,165 @@ begin
   end;
 end;
 
+function BackendKey: string;
+var
+  B: IShellBackend;
+begin
+  B := GetActiveShellBackend;
+  if (B = nil) or ShellBackendIsLocal then Exit('');
+  Result := B.Name + '|' + B.Describe;
+end;
+
+function BackendProbeCommand: string;
+var
+  i: Integer;
+begin
+  Result := 'for c in';
+  for i := Low(BackendProbeNames) to High(BackendProbeNames) do
+    Result := Result + ' ' + BackendProbeNames[i];
+  Result := Result + '; do command -v "$c" >/dev/null 2>&1 && echo "pc-has:$c"; done; ' +
+            'echo pc-probe-done';
+end;
+
+function ParseBackendProbe(const Output: string; out Found: string): Boolean;
+var
+  Lines: TStringList;
+  i, j: Integer;
+  L: string;
+begin
+  Found := ' ';
+  Result := False;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Output;
+    for i := 0 to Lines.Count - 1 do
+    begin
+      L := Trim(Lines[i]);
+      if L = 'pc-probe-done' then Result := True
+      else if Copy(L, 1, 7) = 'pc-has:' then
+      begin
+        L := Copy(L, 8, MaxInt);
+        { only a name that was asked about }
+        for j := Low(BackendProbeNames) to High(BackendProbeNames) do
+          if (BackendProbeNames[j] = L) and (Pos(' ' + L + ' ', Found) = 0) then
+            Found := Found + L + ' ';
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
+  if not Result then Found := '';
+end;
+
+function ProbeBackendInterpreters(const SessionId: string): Boolean;
+var
+  Key, Out_, Found: string;
+  Code: Integer;
+begin
+  Result := False;
+  Key := BackendKey;
+  if Key = '' then Exit;
+  try
+    Code := RunOneShotWithEnvViaBackend(SessionId, BackendProbeCommand, '', nil, Out_);
+  except
+    Exit;
+  end;
+  if (Code <> 0) or not ParseBackendProbe(Out_, Found) then Exit;
+  GLock.Acquire;
+  try
+    Result := (GBackendProbeKey <> Key) or (GBackendFound <> Found);
+    GBackendProbeKey := Key;
+    GBackendFound := Found;
+    UniqueString(GBackendProbeKey);
+    UniqueString(GBackendFound);
+    { what the probe saw replaces what a failed run suggested }
+    GBackendNoPython := '';
+  finally
+    GLock.Release;
+  end;
+end;
+
+{ '' when nothing is known of the active backend. }
+function BackendFound: string;
+var
+  Key: string;
+begin
+  Result := '';
+  Key := BackendKey;
+  if Key = '' then Exit;
+  GLock.Acquire;
+  try
+    if GBackendProbeKey = Key then
+    begin
+      Result := GBackendFound;
+      UniqueString(Result);
+    end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+function BackendInterpretersKnown: Boolean;
+begin
+  Result := BackendFound <> '';
+end;
+
+function BackendHasCommand(const Name: string): Boolean;
+begin
+  Result := Pos(' ' + Name + ' ', BackendFound) > 0;
+end;
+
+function BackendToolsNote: string;
+var
+  Found, Have, Lack, Img: string;
+  i: Integer;
+begin
+  Result := '';
+  Found := BackendFound;
+  if Found = '' then Exit;
+  Have := '';
+  Lack := '';
+  for i := Low(BackendProbeNames) to High(BackendProbeNames) do
+    if Pos(' ' + BackendProbeNames[i] + ' ', Found) > 0 then
+    begin
+      if Have <> '' then Have := Have + ', ';
+      Have := Have + BackendProbeNames[i];
+    end
+    else
+    begin
+      if Lack <> '' then Lack := Lack + ', ';
+      Lack := Lack + BackendProbeNames[i];
+    end;
+  Img := ShellBackendImage;
+  Result := 'Commands run in the ' + GetActiveShellBackend.Name + ' shell backend';
+  if Img <> '' then Result := Result + ' (image ' + Img + ')';
+  Result := Result + ', not on this host. Installed there: ';
+  if Have = '' then Result := Result + 'none of the usual tools' else Result := Result + Have;
+  if Lack <> '' then Result := Result + '; not installed: ' + Lack;
+  Result := Result + '.';
+end;
+
+function BackendLangMissingMessage(const Lang: string): string;
+var
+  Img, Eg, Shell: string;
+begin
+  Img := ShellBackendImage;
+  Result := 'execute_code: no ' + Lang + ' interpreter in the ' +
+            GetActiveShellBackend.Name + ' shell backend''s image';
+  if Img <> '' then Result := Result + ' (' + Img + ')';
+  if Lang = 'python' then Eg := 'python:3.12-slim-bookworm'
+  else if Lang = 'node' then Eg := 'node:22-bookworm-slim'
+  else if Lang = 'php' then Eg := 'php:8.3-cli-bookworm'
+  else Eg := '';
+  Shell := 'Use "lang":"bash"';
+  if (Lang <> 'python') and BackendHasCommand('python3') then
+    Shell := Shell + ' or "lang":"python"';
+  Result := Result + '. ' + Shell + ', or set shell_backend_docker.image in ' +
+            'config.json to an image that has it';
+  if Eg <> '' then Result := Result + ' (e.g. ' + Eg + ')';
+  Result := Result + ' and restart PasClaw.';
+end;
+
 procedure NoteBackendPythonMissing;
 var
   B: IShellBackend;
@@ -280,6 +479,8 @@ begin
   Result := False;
   B := GetActiveShellBackend;
   if B = nil then Exit;
+  { looked: what was found decides }
+  if BackendInterpretersKnown then Exit(not BackendHasCommand('python3'));
   GLock.Acquire;
   try
     Result := (GBackendNoPython <> '') and (GBackendNoPython = B.Name);
@@ -559,20 +760,25 @@ begin
   begin
     if L = 'python' then
     begin
-      { Always: the mark NoteBackendPythonMissing leaves only steers
-        Automatic, never refuses a python asked for by name. }
+      { Until a probe has looked: always, since the mark
+        NoteBackendPythonMissing leaves only steers Automatic. Once one
+        has: what it found. }
       Put('python3');
+      if BackendInterpretersKnown then Result := BackendHasCommand('python3');
     end
     else if L = 'bash' then Put('bash')
     else
     begin
       { node, php, instantfpc and PowerShell: not in the backend's stock
-        Linux image }
-      if L = 'node' then Put('node')
-      else if L = 'php' then Put('php')
-      else if L = 'pascal' then Put('instantfpc')
-      else Put('pwsh');
-      Result := False;
+        Linux image, so there only when a probe found them }
+      if L = 'node' then begin Put('node'); Result := BackendHasCommand('node'); end
+      else if L = 'php' then begin Put('php'); Result := BackendHasCommand('php'); end
+      else if L = 'pascal' then
+      begin
+        Put('instantfpc');
+        Result := BackendHasCommand('instantfpc') and BackendHasCommand('fpc');
+      end
+      else begin Put('pwsh'); Result := BackendHasCommand('pwsh'); end;
     end;
     Exit;
   end;
@@ -769,8 +975,10 @@ end;
 initialization
   GLock := TCriticalSection.Create;
   GProbes := TStringList.Create;
+  ShellBackendToolsNoteHook := BackendToolsNote;
 
 finalization
+  ShellBackendToolsNoteHook := nil;
   FreeAndNil(GProbes);
   FreeAndNil(GLock);
 

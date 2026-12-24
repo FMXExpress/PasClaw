@@ -153,7 +153,7 @@ begin
     Eq(SsValueText(Root, F('computer_use.quiet_ms')), '1500', 'a number from the file');
     Eq(SsValueText(Root, F('computer_use.max_image_edge')), '1568', 'a number left out: the default');
     Eq(SsValueText(Root, F('computer_use.enabled')), 'false', 'a bool left out: the default');
-    Eq(SsValueText(Root, F('shell_backend_docker.image')), 'debian:bookworm-slim', 'a text default');
+    Eq(SsValueText(Root, F('shell_backend_docker.image')), 'python:3.12-slim-bookworm', 'a text default');
     Eq(SsValueText(Root, F('sandbox.allow_read_paths')), '^/a'#10'^/b', 'a list, a line per item');
     Eq(SsValueText(Root, F('sandbox.allow_write_paths')), '', 'an empty list');
     Check(SsValueText(Root, F('web_search.api_key')) <> '', 'a masked secret shows its mask');

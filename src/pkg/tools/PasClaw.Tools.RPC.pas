@@ -48,7 +48,23 @@
     Request:  {"token":"...", "name":"...", "args":{...}}\n
               {"token":"...", "catalog":"<server or empty>"}\n
     Response: {"result":"...", "err":"..."}\n
-    One request per connection. With a dispatcher bound (the
+    One request per connection.
+
+    Two additions for the clients execute_code injects into a script that
+    runs where this executable cannot (a Linux container under a Windows
+    or macOS host -- PasClaw.Tools.ToolClient), both optional:
+      "args_text":"<json>"   the arguments as text, parsed here, so every
+                             client gets the same "not valid JSON" answer
+      "args_len":N           the arguments follow the request line as N
+                             bytes of UTF-8 (the bash client: no JSON
+                             escaping to get wrong in shell)
+      "reply":"raw"          the answer is not a JSON line but
+                               ok\n<result bytes, ending in a newline>
+                               err\n<message>\n
+                             and the server closes the connection: a
+                             client with no JSON parser reads one line and
+                             copies the rest (bash: read + cat).
+    With a dispatcher bound (the
     production path) a request goes through the loop's dispatch
     gates and the OutputCache cap, same as the model-facing path.
 
@@ -411,16 +427,116 @@ begin
   end;
 end;
 
+function ParseToolArgsText(const Text: string; out ArgsJSON, ErrMsg: string): Boolean;
+var
+  T: string;
+  Obj: TJsonObject;
+begin
+  Result := False;
+  ArgsJSON := '';
+  ErrMsg := '';
+  T := Text;
+  { a byte order mark is dropped: the JSON parser refuses it }
+  {$IFDEF FPC}
+  if (Length(T) >= 3) and (T[1] = #$EF) and (T[2] = #$BB) and (T[3] = #$BF) then
+    Delete(T, 1, 3);
+  {$ELSE}
+  if (T <> '') and (T[1] = #$FEFF) then Delete(T, 1, 1);
+  {$ENDIF}
+  if Trim(T) = '' then T := '{}';
+  try
+    Obj := TJsonObject.Parse(T);
+  except
+    Obj := nil;
+  end;
+  (* quotes escaped for a command line: read without the backslashes when
+     that parses (the same allowance `pasclaw __tool` makes) *)
+  if (Obj = nil) and (Pos('\"', T) > 0) then
+  try
+    Obj := TJsonObject.Parse(StringReplace(T, '\"', '"', [rfReplaceAll]));
+  except
+    Obj := nil;
+  end;
+  if Obj = nil then
+  begin
+    ErrMsg := 'args is not valid JSON (a JSON object is expected): ' + Copy(T, 1, 200);
+    Exit;
+  end;
+  try
+    ArgsJSON := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  Result := True;
+end;
+
 procedure TToolRPCServer.OnExecute(Ctx: TIdContext);
 { One request / one response. Connection closes after. }
 var
-  Line, Name, ArgsJSON, ResultText, ErrMsg, ReqToken, CatalogServer: string;
-  ReqObj, ArgsObj, RespObj: TJsonObject;
+  Line, Name, ArgsJSON, ArgsText, ResultText, ErrMsg, ReqToken, CatalogServer: string;
+  ReqObj, ArgsObj: TJsonObject;
   Reg: TToolRegistry;
-  CatalogReq: Boolean;
+  CatalogReq, Raw, HasArgsText: Boolean;
+  ArgsLen: Int64;
+
+  { The one answer every path below gives. }
+  procedure Reply(const AResult, AErr: string);
+  var
+    RespObj: TJsonObject;
+    Body: string;
+  begin
+    if Raw then
+    begin
+      if AErr <> '' then
+        Body := 'err'#10 + AErr
+      else
+        Body := 'ok'#10 + AResult;
+      if (Body = '') or (Body[Length(Body)] <> #10) then Body := Body + #10;
+      Ctx.Connection.IOHandler.Write(Body);
+      { the end of the answer is the end of the connection }
+      try Ctx.Connection.Disconnect; except end;
+      Exit;
+    end;
+    RespObj := TJsonObject.Create;
+    try
+      if (AErr = '') or (AResult <> '') then RespObj.PutStr('result', AResult);
+      RespObj.PutStr('err', AErr);
+      Ctx.Connection.IOHandler.WriteLn(RespObj.ToJSON);
+    finally
+      RespObj.Free;
+    end;
+  end;
+
+  { Read past arguments that will not be used, so the client finishes
+    writing them and then reads the answer, instead of a reset. }
+  procedure SkipBody;
+  var
+    Left: Int64;
+    N: Integer;
+    Buf: TIdBytes;
+  begin
+    if ArgsLen <= 0 then Exit;
+    Left := ArgsLen;
+    try
+      Ctx.Connection.IOHandler.ReadTimeout := 5000;
+      while Left > 0 do
+      begin
+        if Left > 65536 then N := 65536 else N := Integer(Left);
+        SetLength(Buf, 0);
+        Ctx.Connection.IOHandler.ReadBytes(Buf, N, False);
+        Dec(Left, N);
+      end;
+    except
+      { gone, or slower than we wait: answer anyway }
+    end;
+  end;
+
 begin
   CatalogReq := False;
   CatalogServer := '';
+  Raw := False;
+  HasArgsText := False;
+  ArgsLen := 0;
   try
     SetToolRPCTextEncoding(Ctx.Connection.IOHandler);
     Line := Ctx.Connection.IOHandler.ReadLn;
@@ -435,6 +551,7 @@ begin
 
   Name     := '';
   ArgsJSON := '';
+  ArgsText := '';
   ReqToken := '';
   try
     ReqObj := TJsonObject.Parse(Line);
@@ -451,6 +568,10 @@ begin
     Name     := ReqObj.GetStr('name',  '');
     CatalogReq := ReqObj.Has('catalog');
     CatalogServer := ReqObj.GetStr('catalog', '');
+    Raw := ReqObj.GetStr('reply', '') = 'raw';
+    HasArgsText := ReqObj.Has('args_text');
+    if HasArgsText then ArgsText := ReqObj.GetStr('args_text', '');
+    if ReqObj.Has('args_len') then ArgsLen := ReqObj.GetInt('args_len', 0);
     ArgsObj  := ReqObj.ChildObject('args');
     if ArgsObj <> nil then
     try
@@ -461,21 +582,24 @@ begin
   finally
     ReqObj.Free;
   end;
+  if ArgsLen < 0 then ArgsLen := 0;
 
+  { The token first: nothing a caller without it sends is kept or run. }
   if ReqToken <> FToken then
   begin
-    Ctx.Connection.IOHandler.WriteLn('{"err":"invalid token"}');
+    if ArgsLen <= ToolRPCMaxLineLength then SkipBody;
+    Reply('', 'invalid token');
+    Exit;
+  end;
+  if ArgsLen > ToolRPCMaxLineLength then
+  begin
+    Reply('', 'arguments too large');
     Exit;
   end;
   if Refusal <> '' then
   begin
-    RespObj := TJsonObject.Create;
-    try
-      RespObj.PutStr('err', Refusal);
-      Ctx.Connection.IOHandler.WriteLn(RespObj.ToJSON);
-    finally
-      RespObj.Free;
-    end;
+    SkipBody;
+    Reply('', Refusal);
     Exit;
   end;
   (* Catalog verb -- a request carrying "catalog" (a server name, or
@@ -483,31 +607,47 @@ begin
      straight from the bound registry. Nothing runs. *)
   if CatalogReq then
   begin
+    SkipBody;
     FLock.Enter;
     try
       Reg := FRegistry;
     finally
       FLock.Leave;
     end;
-    RespObj := TJsonObject.Create;
-    try
-      if Reg = nil then RespObj.PutStr('err', 'no registry bound')
-      else
-      begin
-        RespObj.PutStr('result', Reg.CodeModeCatalog(CatalogServer));
-        RespObj.PutStr('err', '');
-      end;
-      Ctx.Connection.IOHandler.WriteLn(RespObj.ToJSON);
-    finally
-      RespObj.Free;
-    end;
+    if Reg = nil then Reply('', 'no registry bound')
+    else Reply(Reg.CodeModeCatalog(CatalogServer), '');
     Exit;
   end;
   if Name = '' then
   begin
-    Ctx.Connection.IOHandler.WriteLn('{"err":"missing tool name"}');
+    SkipBody;
+    Reply('', 'missing tool name');
     Exit;
   end;
+
+  { Arguments sent after the request line, or as text inside it. }
+  if ArgsLen > 0 then
+  begin
+    try
+      Ctx.Connection.IOHandler.ReadTimeout := 30000;
+      ArgsText := Ctx.Connection.IOHandler.ReadString(Integer(ArgsLen));
+    except
+      on E: Exception do
+      begin
+        LogDebug('tool-rpc: arguments did not arrive: %s', [E.Message]);
+        Exit;
+      end;
+    end;
+    HasArgsText := True;
+  end;
+  if HasArgsText and not ParseToolArgsText(ArgsText, ArgsJSON, ErrMsg) then
+  begin
+    Reply('', ErrMsg);
+    Exit;
+  end;
+
+  { no arguments at all is an empty object, as `pasclaw __tool <name>` sends }
+  if ArgsJSON = '' then ArgsJSON := '{}';
 
   FLock.Enter;
   try
@@ -517,7 +657,7 @@ begin
   end;
   if Reg = nil then
   begin
-    Ctx.Connection.IOHandler.WriteLn('{"err":"no registry bound"}');
+    Reply('', 'no registry bound');
     Exit;
   end;
 
@@ -525,14 +665,7 @@ begin
     ResultText := FDispatcher.DispatchTool(Name, ArgsJSON, ErrMsg)
   else
     ResultText := Reg.RunTool(Name, ArgsJSON, ErrMsg);
-  RespObj := TJsonObject.Create;
-  try
-    RespObj.PutStr('result', ResultText);
-    RespObj.PutStr('err',    ErrMsg);
-    Ctx.Connection.IOHandler.WriteLn(RespObj.ToJSON);
-  finally
-    RespObj.Free;
-  end;
+  Reply(ResultText, ErrMsg);
 end;
 
 procedure SetToolRPCTextEncoding(IO: TIdIOHandler);
