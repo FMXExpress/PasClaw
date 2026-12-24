@@ -83,7 +83,7 @@ On the DOS PC:
 
 ```
 C:\PCLAW> PCLAW
-PasClaw for DOS -- COM1 (16550) at 115200 -> gateway v0.1.7
+PasClaw for DOS -- COM1 (16550) at 115200 -> gateway v0.1.8
 Type a request. /CLEAR forgets the chat, /QUIT leaves, Esc cancels a wait.
 
 pclaw> what is in AUTOEXEC.BAT?
