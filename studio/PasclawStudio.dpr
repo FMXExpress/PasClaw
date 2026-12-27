@@ -36,6 +36,8 @@ uses
   PasClaw.Client.LocalModel.LlamaChat in '..\src\pkg\component\PasClaw.Client.LocalModel.LlamaChat.pas',
   PasClaw.Client.LocalModel.Llama in '..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas',
   PasclawComputer in 'PasclawComputer.pas',
+  PasClaw.Client.Asks in '..\src\pkg\component\PasClaw.Client.Asks.pas',
+  PasclawAskCards in 'PasclawAskCards.pas',
   PasclawMini in 'PasclawMini.pas';
 
 {$R *.res}

@@ -348,6 +348,8 @@
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.LlamaChat.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Asks.pas"/>
+        <DCCReference Include="PasclawAskCards.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="PasclawWorkflowEdit.pas"/>
         <DCCReference Include="PasclawSearchUpdate.pas"/>

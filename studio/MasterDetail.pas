@@ -26,6 +26,7 @@ uses
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
+  PasClaw.Client.Asks, PasclawAskCards,   { a tool's "ask before": Allow / Deny cards }
   { a model run on this computer and served to the gateway: docs/local-models.md }
   PasClaw.Client.LocalModel, PasClaw.Client.LocalModel.Host,
   PasClaw.Client.LocalModel.Files, PasClaw.Client.LocalModel.Worker,
@@ -354,6 +355,18 @@ type
     FCuUse, FCuControl: TCheckBox;
     FCuNote: TLabel;
     FCuUseOn, FCuControlOn, FCuFilling: Boolean;
+    (* The questions a tool call asks before it runs (PasclawAskCards):
+       a turn's come in its own stream and are drawn under its reply, a
+       background job's come on the event feed -- the computer's one
+       connection, kept open whatever the switch says -- and are drawn
+       above the message box and on the job's page. *)
+    FAskBoard: TAskBoard;
+    FAskBridge: TAskFeedBridge;
+    FAskRow: TLayout;
+    FJobAskBox: TVertScrollBox;
+    FJobAskList: TLayout;
+    FBgAskBox: TLayout;
+    FAskResyncSeq: Integer;
     FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
@@ -1952,6 +1965,17 @@ type
     procedure SsRegisterCard(const Key: string; Card: TControl);
     procedure ComputerSwitchChanged(Sender: TObject);
     procedure ApplyComputer;
+    function AskKit: TAskCardKit;
+    function AskChatTitle(const Session: string): string;
+    function AskTitleFn: TFunc<string, string>;
+    function AskTurnRun: string;
+    function AskRowPlace: Single;
+    procedure AskRender;
+    procedure AskRenderJobs;
+    procedure AskBoxResize(Sender: TObject);
+    procedure AskAnswer(const Id: string; Choice: TAskChoice);
+    procedure AskResync;
+    procedure AskStreamed(const Run: string; const Asks, Resolved: TArray<string>);
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
     { Settings > Workspace: backups and the install check }
@@ -3933,8 +3957,37 @@ begin
   RenderChat;
   RefreshClick(nil);
   StartSummon;
+  { tools that ask before they run: the cards, and the feed's questions }
+  FAskBoard := TAskBoard.Create;
+  FAskBridge := TAskFeedBridge.Create(
+    procedure(AskJSON: string)
+    begin
+      if (FAskBoard <> nil) and FAskBoard.AddJobAsk(AskJSON) then
+      begin
+        AskRenderJobs;
+        SoundsCue('question', 'on_ask', '');
+      end;
+    end,
+    procedure(Id, Answer: string)
+    var
+      V: Integer;
+    begin
+      if FAskBoard = nil then
+        Exit;
+      V := FAskBoard.Version;
+      FAskBoard.FeedResolved(Id, Answer);
+      if FAskBoard.Version <> V then
+        AskRender;
+    end,
+    procedure(Connected: Boolean)
+    begin
+      { up again: what was asked or answered while it was down }
+      if Connected then
+        AskResync;
+    end);
   { "Let PasClaw use this computer" (Settings > Tools & safety) }
   FComputer := TStudioComputer.Create;
+  FComputer.Listen(FAskBridge.FeedEvent, FAskBridge.FeedLink);
   FComputer.OnState :=
     procedure(Text: string)
     begin
@@ -3977,6 +4030,8 @@ begin
   LmShutdown;
   { the computer's threads and strip first: they call back into the form }
   FreeAndNil(FComputer);
+  FreeAndNil(FAskBridge);
+  FreeAndNil(FAskBoard);
   { nothing from the hotkey, the bar or the tray while the rest goes }
   FreeAndNil(FSummon);
   FreeAndNil(FMini);
@@ -4146,6 +4201,8 @@ begin
   ApplyOnboardingTheme;
   ReapplyChromeTheme(Self);
   MiniApplyTheme;
+  { the question cards' warn ground is painted by hand }
+  AskRender;
   { a new style book leaves every hidden page to be styled again on the
     first visit }
   StartStyleWarm;
@@ -8617,6 +8674,19 @@ begin
   Composer.Height := 176;
   Composer.OnResize := ComposerLayoutResize;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
+
+  { a background job's question: above the message box, whichever chat is
+    open (the web's #job-asks); shown only while there is one }
+  FJobAskBox := TVertScrollBox.Create(Self);
+  FJobAskBox.Parent := ChatMain;
+  FJobAskBox.Align := TAlignLayout.Bottom;
+  FJobAskBox.Height := 0;
+  FJobAskBox.Visible := False;
+  FJobAskBox.OnResize := AskBoxResize;
+  FJobAskList := TLayout.Create(Self);
+  FJobAskList.Parent := FJobAskBox;
+  FJobAskList.Align := TAlignLayout.Top;
+  FJobAskList.Height := 0;
 
   { The web's composer: one rounded box holding the message, its bar and
     Send. ApplyChatMeasure pads FComposerLayout to the chat column; the card
@@ -25024,6 +25094,16 @@ begin
   Title.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
 
+  { the open job's questions (a script sent to the background asking to
+    use a tool), as the web's job page draws them }
+  FBgAskBox := TLayout.Create(Self);
+  FBgAskBox.Parent := DetailPane;
+  FBgAskBox.Align := TAlignLayout.Top;
+  FBgAskBox.Height := 0;
+  FBgAskBox.Visible := False;
+  FBgAskBox.OnResize := AskBoxResize;
+  SetControlMargins(FBgAskBox, 0, GAP_S, 0, 0);
+
   { A finished subagent can be asked something more: its conversation
     goes on as a new job. }
   SendRow := TLayout.Create(Self);
@@ -25373,6 +25453,7 @@ begin
       FBgMetaLabel.Text := 'Loading' + TEXT_ELLIPSIS;
     if FBgDetailMemo <> nil then
       FBgDetailMemo.Lines.Clear;
+    AskRenderJobs;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -26589,6 +26670,12 @@ begin
     AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
   if SessionId <> '' then
     AddHeader(Headers, 'X-PasClaw-Session', SessionId);
+  (* A chat turn's questions come in its own stream and are drawn as
+     cards under the reply (AskStreamed): without this the gateway puts
+     them only on a desktop's feed, and with none open the call waits and
+     is refused. *)
+  if AskWantsInline(Method, Endpoint) then
+    AddHeader(Headers, AskInlineHeader, AskInlineValue);
   if (Body <> '') and (ContentType <> '') then
     AddHeader(Headers, 'Content-Type', ContentType);
 
@@ -33420,6 +33507,314 @@ begin
   if FComputer = nil then
     Exit;
   FComputer.Apply(GatewayBaseUrl, FTokenEdit.Text, FCuUseOn, FCuControlOn);
+end;
+
+{ ---- tools that ask before they run: the cards (PasclawAskCards) ---- }
+
+function TMasterDetailForm.AskKit: TAskCardKit;
+begin
+  Result := Default(TAskCardKit);
+  Result.Dark := FDarkStyleEnabled;
+  Result.TextColor := UI_TEXT;
+  Result.MutedColor := UI_MUTED;
+  Result.WarnColor := UI_WARN;
+  Result.ButtonH := H_INPUT;
+  Result.StyleLabel :=
+    procedure(L: TLabel; Color: TAlphaColor; Size: Single; Bold: Boolean)
+    begin
+      StyleLabel(L, Color, Size, Bold);
+    end;
+  Result.StyleButton :=
+    procedure(B: TButton; Primary: Boolean)
+    begin
+      StyleButton(B, Primary);
+    end;
+  Result.StyleDone :=
+    procedure(R: TRectangle)
+    begin
+      StyleChromeRect(R, UI_PANEL_ALT, UI_BORDER, 8, False);
+      R.Fill.Kind := TBrushKind.Solid;
+    end;
+  Result.CodeMemo :=
+    procedure(M: TMemo)
+    begin
+      UseCodeFont(M);
+    end;
+  Result.LinesFor :=
+    function(Text: string; Size, Width: Single): Integer
+    begin
+      Result := WrappedLines(Text, Size, Width);
+    end;
+  Result.TextW :=
+    function(Text: string; Size: Single; Bold: Boolean): Single
+    begin
+      Result := MeasuredWidth(Text, Size, Bold);
+    end;
+end;
+
+function TMasterDetailForm.AskChatTitle(const Session: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if FSessionCache <> nil then
+    for I := 0 to FSessionCache.Count - 1 do
+      if SameText(FSessionCache[I].Id, Session) then
+      begin
+        Result := FSessionCache[I].Title;
+        if Result = '(untitled)' then
+          Result := '';
+        Exit;
+      end;
+end;
+
+function TMasterDetailForm.AskTitleFn: TFunc<string, string>;
+{ AskChatTitle as the cards take it }
+begin
+  Result :=
+    function(Session: string): string
+    begin
+      Result := AskChatTitle(Session);
+    end;
+end;
+
+function TMasterDetailForm.AskTurnRun: string;
+{ the chat on screen, as its turns' questions are filed (by the session
+  the turn was sent under); a new chat's turn is the one running }
+begin
+  Result := FActiveSessionId;
+  if (Result = '') and FSending then
+    Result := FChatTurnSessionId;
+end;
+
+function TMasterDetailForm.AskRowPlace: Single;
+{ The open chat's turn's question cards, under its reply, at the foot of
+  the transcript (above the thinking row). Not one of the turns' rows: it
+  is no turn, the virtual transcript neither measures nor recycles it,
+  and RenderChatFrom takes it off and puts it back as it does the
+  thinking row. The height it adds; 0 when there is none. }
+var
+  Items: TAskItems;
+  W, H, CardW: Single;
+  Kit: TAskCardKit;
+  I: Integer;
+begin
+  Result := 0;
+  if (FAskBoard = nil) or (FChatFlow = nil) then
+    Exit;
+  Items := FAskBoard.TurnAsks(AskTurnRun);
+  if Length(Items) = 0 then
+  begin
+    if FAskRow <> nil then
+      FreeAndNil(FAskRow);
+    Exit;
+  end;
+  if FAskRow = nil then
+  begin
+    FAskRow := TLayout.Create(Self);
+    FAskRow.Align := TAlignLayout.None;
+    FAskRow.TagString := 'asks';
+  end;
+  W := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+  FAskRow.Width := W;
+  Kit := AskKit;
+  CardW := W - 28;
+  if CardW > 760 then
+    CardW := 760;
+  H := FillAskBox(FAskRow, CardW, Items, AskTitleFn(), Kit, AskAnswer);
+  FAskRow.Height := H + GAP_S * 2;
+  { the cards a little in from the edge, as a reply's text is }
+  for I := 0 to FAskRow.ChildrenCount - 1 do
+    if FAskRow.Children[I] is TControl then
+      TControl(FAskRow.Children[I]).Position.Point := PointF(14,
+        TControl(FAskRow.Children[I]).Position.Y + GAP_S);
+  FAskRow.Parent := FChatFlow;
+  Result := FAskRow.Height;
+end;
+
+procedure TMasterDetailForm.AskRenderJobs;
+{ A background job's questions: above the message box whichever chat is
+  open, and on that job's page in Background. }
+var
+  Items: TAskItems;
+  H, W, MaxH: Single;
+  Kit: TAskCardKit;
+begin
+  if FAskBoard = nil then
+    Exit;
+  Kit := AskKit;
+  if (FJobAskBox <> nil) and (FJobAskList <> nil) then
+  begin
+    Items := FAskBoard.JobAsks;
+    if Length(Items) = 0 then
+    begin
+      FillAskBox(FJobAskList, 0, Items, nil, Kit, nil);
+      FJobAskBox.Visible := False;
+      FJobAskBox.Height := 0;
+    end
+    else
+    begin
+      if FComposerLayout <> nil then
+      begin
+        { the chat column's, as the message box is }
+        FJobAskBox.Padding.Left := FComposerLayout.Padding.Left;
+        FJobAskBox.Padding.Right := FComposerLayout.Padding.Right;
+      end;
+      W := Max(200, FJobAskBox.Width - FJobAskBox.Padding.Left -
+        FJobAskBox.Padding.Right - 14);
+      H := FillAskBox(FJobAskList, W, Items, AskTitleFn(), Kit, AskAnswer);
+      FJobAskList.Height := H;
+      FJobAskBox.TagFloat := FJobAskBox.Width;
+      { at most four tenths of the window, as the web's 40vh; it scrolls }
+      MaxH := ClientHeight * 0.4;
+      if MaxH < 120 then
+        MaxH := 120;
+      if H + GAP_S < MaxH then
+        MaxH := H + GAP_S;
+      FJobAskBox.Height := MaxH;
+      FJobAskBox.Visible := True;
+    end;
+  end;
+  if FBgAskBox <> nil then
+  begin
+    if FBgOpenHandle <> '' then
+      Items := FAskBoard.JobAsks(FBgOpenHandle)
+    else
+      Items := nil;
+    W := Max(200, FBgAskBox.Width);
+    H := FillAskBox(FBgAskBox, W, Items, AskTitleFn(), Kit, AskAnswer);
+    FBgAskBox.TagFloat := FBgAskBox.Width;
+    FBgAskBox.Height := H;
+    FBgAskBox.Visible := H > 0;
+  end;
+end;
+
+procedure TMasterDetailForm.AskBoxResize(Sender: TObject);
+{ built at a width: built again at another (a height change is its own) }
+begin
+  if (Sender is TControl) and TControl(Sender).Visible and
+    (Abs(TControl(Sender).Width - TControl(Sender).TagFloat) > 1) then
+  begin
+    TControl(Sender).TagFloat := TControl(Sender).Width;
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        AskRenderJobs;
+      end);
+  end;
+end;
+
+procedure TMasterDetailForm.AskRender;
+begin
+  if FAskBoard = nil then
+    Exit;
+  AskRenderJobs;
+  (* the transcript's foot: only the rows after the last turn, i.e. none
+     (an empty chat has no turn to have asked anything, and its welcome
+     row is not one to patch) *)
+  if (FChatFlow <> nil) and (FTurns <> nil) and (FTurns.Count > 0) then
+    RenderChatFrom(FTurns.Count);
+end;
+
+procedure TMasterDetailForm.AskStreamed(const Run: string;
+  const Asks, Resolved: TArray<string>);
+var
+  I: Integer;
+  V: Integer;
+begin
+  if FAskBoard = nil then
+    Exit;
+  V := FAskBoard.Version;
+  for I := 0 to High(Asks) do
+    FAskBoard.AddTurnAsk(Run, Asks[I]);
+  for I := 0 to High(Resolved) do
+    FAskBoard.TurnResolved(Resolved[I]);
+  if FAskBoard.Version <> V then
+    AskRender;
+end;
+
+procedure TMasterDetailForm.AskAnswer(const Id: string; Choice: TAskChoice);
+{ POST /v1/permissions/<id>, off the UI thread; the card says it is on its
+  way, then what came of it (PasClaw.Client.Asks' AnswerDone) }
+var
+  Base, Token: string;
+  A: TAskItem;
+begin
+  if (FAskBoard = nil) or not FAskBoard.Find(Id, A) or
+    not FAskBoard.BeginAnswer(Id) then
+    Exit;
+  AskRender;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Err: string;
+      Status: Integer;
+    begin
+      Err := '';
+      Status := 0;
+      try
+        HttpText(Base, Token, '', 'POST', AskAnswerPath(Id), AskAnswerBody(Choice),
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          Err := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if FAskBoard = nil then
+            Exit;
+          FAskBoard.AnswerDone(Id, Choice, Status, Err);
+          AskRender;
+          { a job's call goes on (or not): its page says so }
+          if A.Job <> '' then
+            BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.AskResync;
+{ GET /v1/permissions: a background job's questions asked while the feed
+  was not there to say so, and those answered meanwhile (TAskBoard.Resync) }
+var
+  Base, Token: string;
+  Seq, Stamp: Integer;
+begin
+  if FAskBoard = nil then
+    Exit;
+  Inc(FAskResyncSeq);
+  Seq := FAskResyncSeq;
+  Stamp := FAskBoard.ResyncStamp;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      Text := '';
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/permissions', '', '',
+          'application/json', Status);
+      except
+        Status := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          V: Integer;
+        begin
+          if (FAskBoard = nil) or (Seq <> FAskResyncSeq) or not IsHttpOk(Status) then
+            Exit;
+          V := FAskBoard.Version;
+          if FAskBoard.Resync(Text, Stamp) and (FAskBoard.Version <> V) then
+            AskRenderJobs;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.ToolsCodeLangsLoad;
@@ -45773,6 +46168,8 @@ begin
       { kept across the rebuild, and put back at the foot below }
       if FThinkingRow <> nil then
         FThinkingRow.Parent := nil;
+      if FAskRow <> nil then
+        FAskRow.Parent := nil;
       Patch := (FromIndex >= 0) and (FromIndex >= FChatRenderedFirst) and
         (FromIndex <= FTurns.Count) and (FChatFlow.ChildrenCount > 0);
       if Patch then
@@ -45845,6 +46242,8 @@ begin
         if FChatFlow.Children[I] is TControl then
           ChatFlowHeight := ChatFlowHeight +
             TControl(FChatFlow.Children[I]).Height;
+      { the turn's questions, under its reply }
+      ChatFlowHeight := ChatFlowHeight + AskRowPlace;
       if ThinkingHere then
       begin
         EnsureThinkingRow;
@@ -49124,6 +49523,9 @@ begin
   FChatSpawnAgent := '';
   FChatBgNote := '';
   FChatBgNoteErr := False;
+  { this chat's last turn's question cards go with its next turn }
+  if FAskBoard <> nil then
+    FAskBoard.ClearRun(CurrentSession);
   FChatSpawnTimer.Enabled := True;
   { drawn once the turn is marked running, so it opens on the thinking row }
   FTurnStartTick := TThread.GetTickCount64;
@@ -49158,11 +49560,16 @@ begin
       WasAborted: Boolean;
       AskPending: string;
       AsksOpen, AsksCame: Integer;
+      CardPending: string;
+      CardAsks, CardResolved: TStringList;
     begin
       SessionId := CurrentSession;
       AskPending := '';
       AsksOpen := 0;
       AsksCame := 0;
+      CardPending := '';
+      CardAsks := TStringList.Create;
+      CardResolved := TStringList.Create;
       StreamToolDetails := TStringList.Create;
       WasAborted := False;
       try
@@ -49204,6 +49611,8 @@ begin
             OldToolCount: Integer;
             OldAsks: Integer;
             ToolJson: string;
+            NewAsks, NewResolved: TArray<string>;
+            RunKey: string;
           begin
             Abort := FChatAbort;
             if Abort then
@@ -49219,6 +49628,21 @@ begin
                 begin
                   SoundsCue('question', 'on_ask', '');
                 end);
+            { the same questions as cards under the reply, answered there }
+            AskScanChunk(CardPending, ChunkText, CardAsks, CardResolved);
+            if (CardAsks.Count > 0) or (CardResolved.Count > 0) then
+            begin
+              NewAsks := CardAsks.ToStringArray;
+              NewResolved := CardResolved.ToStringArray;
+              CardAsks.Clear;
+              CardResolved.Clear;
+              RunKey := SessionId;
+              TThread.Queue(nil,
+                procedure
+                begin
+                  AskStreamed(RunKey, NewAsks, NewResolved);
+                end);
+            end;
             OldToolCount := StreamToolDetails.Count;
             FThinkingReplaced := False;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
@@ -49298,6 +49722,8 @@ begin
       end;
       ToolDetailsText := RawToolDetailsToJson(StreamToolDetails);
       StreamToolDetails.Free;
+      CardAsks.Free;
+      CardResolved.Free;
 
       TThread.Queue(nil,
         procedure
@@ -49308,6 +49734,9 @@ begin
           { a stopped turn's stream has ended: its stop holds a little longer }
           if FChatAbort and (FComputer <> nil) and (FChatTurnSessionId <> '') then
             FComputer.TurnOver(FChatTurnSessionId);
+          { the gateway takes back a question its stream left open }
+          if FAskBoard <> nil then
+            FAskBoard.TurnEnded(SessionId, WasAborted or FChatAbort);
           FSending := False;
           FChatAbort := False;
           FChatSpawnOpen := False;
