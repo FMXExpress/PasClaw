@@ -492,6 +492,7 @@ type
     function Stopped(out Why: string): Boolean; override;
     function PersonInputSince(AgoMs: Int64): Boolean; override;
     procedure Aiming(const Req: TCURequest; X, Y: Integer); override;
+    procedure Acting(const Req: TCURequest); override;
     procedure Capturing(On: Boolean); override;
     function Annotate(const Req: TCURequest; out Msg: string): Boolean; override;
   end;
@@ -536,6 +537,17 @@ begin
   Ms := Owner.FHost.Aim(X, Y);
   if Ms > CUGlideMaxMs then Ms := CUGlideMaxMs;
   if Ms > 0 then Sleep(Ms + 20);
+end;
+
+(* Every acting step, pointer or not (typing, keys, a raise too): the
+   agent's screen_point marks go, as the docs say -- they were for the
+   person, before this. The question's preview is not the agent's and
+   stays its own. *)
+procedure TClientAsker.Acting(const Req: TCURequest);
+var
+  Msg: string;
+begin
+  Owner.FHost.Annotate(nil, 0, True, Msg);
 end;
 
 procedure TClientAsker.Capturing(On: Boolean);

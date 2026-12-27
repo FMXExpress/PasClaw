@@ -204,9 +204,14 @@ type
     function PersonInputSince(AgoMs: Int64): Boolean; virtual;
     (* The agent is about to move the pointer to the screen pixel X, Y and
        act there (a move, a click, a scroll). A client draws its own
-       pointer going there first, briefly (CUGlideMs), and takes the
-       agent's marks away: they were for the person, before this. *)
+       pointer going there first, briefly (CUGlideMs). The stop is looked
+       at again after it, before anything is pressed. *)
     procedure Aiming(const Req: TCURequest; X, Y: Integer); virtual;
+    (* Every acting step (a raise, a move, a click, a scroll, typing,
+       keys), alone or in a batch, once the person has said yes and before
+       anything is sent to the screen: a client takes the agent's marks
+       away here -- they were for the person, before this. *)
+    procedure Acting(const Req: TCURequest); virtual;
     (* A screenshot is being taken (On), or is done. A client whose own
        windows cannot be kept out of screenshots any other way hides them
        for that moment. *)
@@ -397,6 +402,10 @@ begin
 end;
 
 procedure TCUAsker.Aiming(const Req: TCURequest; X, Y: Integer);
+begin
+end;
+
+procedure TCUAsker.Acting(const Req: TCURequest);
 begin
 end;
 
@@ -1442,6 +1451,18 @@ begin
   Result := True;
 end;
 
+(* Esc Esc, the corner, the offer gone: looked at again right before any
+   input goes to the screen -- after the glide (Aiming waits for it) and
+   after the question -- so a stop that came in between is never followed
+   by the action. True with O.Refusal when stopped. *)
+function StopBeforeInput(Asker: TCUAsker; var O: TCUOutcome): Boolean;
+var
+  Why: string;
+begin
+  Result := Asker.Stopped(Why);
+  if Result then O.Refusal := Why;
+end;
+
 (* An acting step, once the takeover pause and the person have said yes:
    the floors that need the screen as it is NOW, then the action. Sets
    O.Done and O.Note (what was done, in words). *)
@@ -1452,6 +1473,8 @@ var
   I, Amount: Integer;
   Arrived: TScreenTri;
 begin
+  Asker.Acting(Req);
+  if StopBeforeInput(Asker, O) then Exit;
   case Req.Verb of
     cvRaise:
       begin
@@ -1476,6 +1499,7 @@ begin
     cvMove:
       begin
         Asker.Aiming(Req, Req.X, Req.Y);
+        if StopBeforeInput(Asker, O) then Exit;
         if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
         RememberPointer(B);
         O.Note := Format('Pointer moved to screen pixel (%d, %d).', [Req.X, Req.Y]);
@@ -1485,9 +1509,11 @@ begin
         if not EnsureWindow(B, Req, O) then Exit;
         { go there first, and look at what is under the pointer before pressing }
         Asker.Aiming(Req, Req.X, Req.Y);
+        if StopBeforeInput(Asker, O) then Exit;
         if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
         RememberPointer(B);
         if OwnWindowFloor(Req.Tool, B.UnderPointerProc, B.TitleUnderPointer, O.Refusal) then Exit;
+        if StopBeforeInput(Asker, O) then Exit;
         if not B.Click(Req.X, Req.Y, Req.Button, Req.Count, O.Err) then Exit;
         RememberPointer(B);
         if Req.Count = 2 then Done := 'Double-clicked' else Done := 'Clicked';
@@ -1498,6 +1524,7 @@ begin
       begin
         if not EnsureWindow(B, Req, O) then Exit;
         Asker.Aiming(Req, Req.X, Req.Y);
+        if StopBeforeInput(Asker, O) then Exit;
         if not B.Scroll(Req.X, Req.Y, Req.DX, Req.DY, O.Err) then Exit;
         RememberPointer(B);
         if Req.DY > 0 then begin Dir := 'down'; Amount := Req.DY; end
@@ -1514,6 +1541,7 @@ begin
           waited -- to PasClaw's own, if the answer was given on this screen }
         if CredentialFloor(Req.Tool, B, Req.Into, O.Refusal) then Exit;
         if KeyboardFloor(Req.Tool, B, O.Title, O.Refusal) then Exit;
+        if StopBeforeInput(Asker, O) then Exit;
         Asker.Injecting(True);
         try
           if not B.TypeText(Req.Text, O.Err) then Exit;
@@ -1548,6 +1576,12 @@ begin
             Exit;
           end;
           One[0] := Chords[I];
+          if StopBeforeInput(Asker, O) then
+          begin
+            RememberPointer(B);
+            if Done <> '' then O.Refusal := 'Pressed ' + Done + ', then stopped. ' + O.Refusal;
+            Exit;
+          end;
           Asker.Injecting(True);
           try
             if not B.PressKeys(One, O.Err) then Exit;
