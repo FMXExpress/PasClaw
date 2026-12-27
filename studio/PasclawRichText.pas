@@ -180,10 +180,10 @@ begin
             C := FCodeColor;
           end;
         ikLink, ikCite:
-          begin
-            Include(Style, TFontStyle.fsUnderline);
-            C := FLinkColor;
-          end;
+          (* the underline is drawn in Paint, so a link is marked where a
+             text layout ignores attributes (FMX's GDI+ one, seen under
+             Wine) as well as where it honours them *)
+          C := FLinkColor;
       end;
       if (Style = []) and (C = FColor) and (FSpans[I].Kind = ikText) then
         Continue;
@@ -210,11 +210,38 @@ begin
 end;
 
 procedure TRichPara.Paint;
+var
+  I, Stop: Integer;
+  R: TRectF;
+  Rects: TRegion;
+  Y: Single;
 begin
   Build(Width);
   FLayout.TopLeft := TPointF.Create(0, 0);
   FLayout.Opacity := AbsoluteOpacity;
   FLayout.RenderLayout(Canvas);
+  { each link and citation underlined in the link colour, line by line }
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Color := FLinkColor;
+  Canvas.Stroke.Thickness := 1;
+  for I := 0 to High(FSpans) do
+  begin
+    if (FSpans[I].Kind <> ikLink) and (FSpans[I].Kind <> ikCite) then
+      Continue;
+    if I < High(FSpans) then
+      Stop := FStarts[I + 1]
+    else
+      Stop := Length(FText);
+    if Stop <= FStarts[I] then
+      Continue;
+    Rects := FLayout.RegionForRange(TTextRange.Create(FStarts[I], Stop - FStarts[I]));
+    for R in Rects do
+    begin
+      Y := Round(R.Bottom - 2) + 0.5;
+      Canvas.DrawLine(TPointF.Create(R.Left, Y), TPointF.Create(R.Right, Y),
+        AbsoluteOpacity);
+    end;
+  end;
 end;
 
 function TRichPara.SpanAt(X, Y: Single): Integer;
