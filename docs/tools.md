@@ -31,6 +31,8 @@ PasClaw exposes a fixed set of tools to the model on every turn (plus MCP-bridge
 | `spawn_status` / `spawn_wait` / `spawn_cancel` | Manage background-subagent handles. |
 | `worktree_create` / `worktree_list` / `worktree_remove` | Git worktrees: a separate checkout per parallel task. `spawn*` take `worktree: "<branch>"` to run a subagent inside one. |
 | `advisor` | Ask a second model for a second opinion: it gets a condensed transcript of the conversation and the question, runs no tools, answers briefly. Listed only while an advisor model is set. See [Advisor](./advisor.md). |
+| `screen_*` | Computer use: screenshots of a real screen, and (with `computer_use.control`) the pointer and keyboard. Off by default. See [Computer use](./computer-use.md#the-tools). |
+| `screen_point` | Computer use on a computer that **Studio or the FMX Desktop offers**: draws marks over that real screen for the person there -- a box or circle round a rectangle, an arrow to a point, a short label -- and clicks nothing. See [`screen_point`](#screen_point-marks-on-the-persons-screen). |
 | `skill_<name>` | Pascal-side tools registered from `kind: shell` / `kind: prompt` skills. |
 | MCP-bridged | Every tool a configured MCP server exports — see [MCP servers](./mcp.md). |
 
@@ -402,6 +404,18 @@ Both use the same `PasClaw.Tools.OutputCache` store. Errors stay verbatim regard
 Rules: instruction overrides (`ignore previous instructions`), fake system prompts (`<|im_start|>`), concealment (`do not tell the user`), system-prompt exfiltration probes, curl-pipe-to-shell droppers (two-substring rule: `curl` alone never fires).
 
 On by default. `"promptware_enabled": false` opts out.
+
+## `screen_point`: marks on the person's screen
+
+Offered only while Studio or the FMX Desktop offers its computer (it is not offered for the gateway's own screen), with `computer_use.enabled`; it is read-only, so look-only is enough. It **asks nothing and does nothing** to the computer: Studio or the Desktop draws the marks on a click-through, always-on-top layer that never takes the keyboard or the mouse.
+
+| Argument | |
+|---|---|
+| `marks` | Up to 8 objects. `kind`: `box` or `circle` round `x`, `y`, `width`, `height`; `arrow` pointing at `x`, `y` (from `from_x`, `from_y`, else from up and to the left, turned round at the screen's edge); `label`: `text` at `x`, `y`. `text` on the others is a caption. Words: at most 80 characters. |
+| `seconds` | How long they stay: default 6, 1 to 30. They also go at the agent's next action (a click, a key...). |
+| `clear` | `true` takes the marks already drawn away (first, when `marks` are given too). Alone, it only clears. |
+
+Coordinates are pixels of the last screenshot, converted to screen pixels like a click's. The answer: "Drew 2 mark(s) on the screen for 6 s. The person sees them; they are not in your screenshots, and they go at your next action." The marks are kept out of screenshots (see [Computer use](./computer-use.md#what-the-person-sees-the-agents-pointer-marks-and-the-stops)). An older Studio or Desktop answers that it cannot draw marks on its screen.
 
 ## See also
 

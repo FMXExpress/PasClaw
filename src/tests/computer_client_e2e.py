@@ -374,12 +374,20 @@ def main():
 
         # 2. the client offers look and act
         c = Client(cbin, gport, "kims-pc", "act", home, cenv)
-        if not wait_for(lambda: len(screen_tools(gport)) == 10, 10):
-            fail("a client offering act did not bring ten tools: %r" % screen_tools(gport), c.out())
+        if not wait_for(lambda: len(screen_tools(gport)) == 11, 10):
+            fail("a client offering act did not bring eleven tools: %r" % screen_tools(gport), c.out())
         tools = json.loads(get(gport, "/v1/tools"))
         if 'kims-pc' not in json.dumps(tools):
             fail("the tools' descriptions do not name the client's computer")
-        ok("ten tools while the client offers look and act, described as \"kims-pc\"")
+        ok("eleven tools (screen_point too) while the client offers look and act, described as \"kims-pc\"")
+
+        # 2b. screen_point reaches the client; this stand-in has no overlay
+        #     (PasClaw.Client.Computer's own host), so it says it cannot draw
+        r = script(gport, [["screen_point", {"marks": [{"kind": "box", "x": 10, "y": 10,
+                                                         "width": 50, "height": 20}]}]])
+        if "cannot draw on its screen" not in r:
+            fail("screen_point did not reach the client, or was not refused there: " + r[:600], c.out())
+        ok("screen_point: sent to the client; a client with nothing to draw with says so")
 
         # 3. a screenshot of the client's screen, asked there, scaled, to the model
         r = script(gport, [["screen_capture", {}]])
@@ -703,7 +711,7 @@ def main():
             fail("the batch's first step did not type before the switch: %r" % typed, c.out())
         if "AFTER THE SWITCH" in typed:
             fail("the batch went on typing after control was switched off: %r" % typed)
-        look = ["screen_capture", "screen_read", "screen_wait", "screen_windows"]
+        look = ["screen_capture", "screen_point", "screen_read", "screen_wait", "screen_windows"]
         if not wait_for(lambda: screen_tools(gport) == look, 10):
             fail("after the switch the offer is not look only: %r" % screen_tools(gport), c.out())
         ok("control switched off mid-batch: the step after it was not done, and the offer is look only")
@@ -748,9 +756,9 @@ def main():
             fail("the tools stayed after the client went: %r" % screen_tools(gport))
         ok("the client gone: no screen_* tool")
         c2 = Client(cbin, gport, "viewer", "look", home, cenv)
-        look = ["screen_capture", "screen_read", "screen_wait", "screen_windows"]
+        look = ["screen_capture", "screen_point", "screen_read", "screen_wait", "screen_windows"]
         if not wait_for(lambda: screen_tools(gport) == look, 10):
-            fail("look only did not offer exactly the four that look: %r" % screen_tools(gport), c2.out())
+            fail("look only did not offer exactly the four that look and screen_point: %r" % screen_tools(gport), c2.out())
         r = script(gport, [["screen_windows", {}]])
         if "cu-target" not in r:
             fail("look only: the window list is not the client's: " + r[:400])

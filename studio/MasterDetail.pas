@@ -4149,7 +4149,8 @@ begin
          computer while Studio sends something unrelated, which goes on. *)
       if (Conv <> '') and (FRuns <> nil) and FRuns.StopBySession(Conv) then
         UpdateComposerState;
-      SetStatus('stopped: Esc pressed twice while PasClaw was using this computer');
+      { Esc Esc, or the pointer pushed into a screen corner (StopReason) }
+      SetStatus('stopped: ' + FComputer.StopReason + ' while PasClaw was using this computer');
     end;
   ApplyComputer;
 end;

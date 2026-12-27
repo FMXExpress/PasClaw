@@ -53,6 +53,7 @@ uses
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,
   PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Overlay,
   PasClaw.Desktop.Events,
   PasClaw.Desktop.Computer,
   PasClaw.ComputerUse.Act,
@@ -116,7 +117,7 @@ type
     Pointer: TScreenPoint;
     Focus, Under: string;
     Password: TScreenTri;
-    Captures, Clicks, Types, Keys, Raises: Integer;
+    Captures, Clicks, Types, Keys, Raises, Moves, Scrolls: Integer;
     LastClick: TScreenPoint;
     LastTyped: string;
     LastRegion: TScreenRect;
@@ -191,7 +192,7 @@ begin
 end;
 
 function TFakeScreen.MoveTo(X, Y: Integer; out Err: string): Boolean;
-begin Err := ''; Pointer.X := X; Pointer.Y := Y; Result := True; end;
+begin Err := ''; Inc(Moves); Pointer.X := X; Pointer.Y := Y; Result := True; end;
 
 function TFakeScreen.Click(X, Y, Button, Count: Integer; out Err: string): Boolean;
 begin
@@ -199,7 +200,7 @@ begin
 end;
 
 function TFakeScreen.Scroll(X, Y, DX, DY: Integer; out Err: string): Boolean;
-begin Err := ''; Pointer.X := X; Pointer.Y := Y; Result := True; end;
+begin Err := ''; Inc(Scrolls); Pointer.X := X; Pointer.Y := Y; Result := True; end;
 
 function TFakeScreen.TypeText(const Text: string; out Err: string): Boolean;
 begin Note('type' + Mark); Err := ''; Inc(Types); LastTyped := Text; Result := True; end;
@@ -259,15 +260,59 @@ type
     { Esc Esc, pressed once this many keys have gone out (0 = never) }
     Screen: TFakeScreen;
     StopAfterKeys: Integer;
+    (* Esc Esc (or the corner) while the agent's pointer glides (StopOnAim),
+       or just after the person said yes (StopOnAllow); StopNow: it was. *)
+    StopOnAim, StopOnAllow, StopNow: Boolean;
     function Allow(const Req: TCURequest; const What: string;
       out WasAsked: Boolean; out Refusal: string): Boolean; override;
     procedure Injecting(On: Boolean); override;
     function Stopped(out Why: string): Boolean; override;
+  public
+    { the overlay's side: what the client would draw }
+    Aims, CapOn, CapOff, Annotates: Integer;
+    AimX, AimY: Integer;
+    CapturingNow: Boolean;
+    LastReq: TCURequest;
+    Actings: Integer;
+    procedure Aiming(const Req: TCURequest; X, Y: Integer); override;
+    procedure Acting(const Req: TCURequest); override;
+    procedure Capturing(On: Boolean); override;
+    function Annotate(const Req: TCURequest; out Msg: string): Boolean; override;
   end;
+
+procedure TClientPerson.Aiming(const Req: TCURequest; X, Y: Integer);
+begin
+  Inc(Aims);
+  AimX := X;
+  AimY := Y;
+  Note('aim');
+  if StopOnAim then StopNow := True;
+end;
+
+procedure TClientPerson.Acting(const Req: TCURequest);
+begin
+  Inc(Actings);
+  Note('act');
+end;
+
+procedure TClientPerson.Capturing(On: Boolean);
+begin
+  CapturingNow := On;
+  if On then Inc(CapOn) else Inc(CapOff);
+end;
+
+function TClientPerson.Annotate(const Req: TCURequest; out Msg: string): Boolean;
+begin
+  Inc(Annotates);
+  LastReq := Req;
+  Msg := '';
+  Result := True;
+end;
 
 function TClientPerson.Stopped(out Why: string): Boolean;
 begin
-  Result := (StopAfterKeys > 0) and (Screen <> nil) and (Screen.Keys >= StopAfterKeys);
+  Result := StopNow or
+    ((StopAfterKeys > 0) and (Screen <> nil) and (Screen.Keys >= StopAfterKeys));
   if Result then Why := 'Stopped: the person at this computer pressed Esc twice to stop the agent.'
   else Why := '';
 end;
@@ -288,7 +333,9 @@ begin
   Refusal := '';
   Result := Yes;
   if not Yes then
-    Refusal := 'Refused: the person at this computer said no.';
+    Refusal := 'Refused: the person at this computer said no.'
+  else if StopOnAllow then
+    StopNow := True;
 end;
 
 { ---- the stand-in Studio ---- }
@@ -523,6 +570,100 @@ end;
 
 { ---- the tests ---- }
 
+(* screen_point and the overlay's hooks, at a client: the marks travel in
+   the client's screen pixels, through the last screenshot's scale; the
+   agent's pointer is aimed before a click; a screenshot is bracketed so
+   the overlay can keep itself out of it; the takeover pause can be off. *)
+procedure TestPointAndOverlay(S: TFakeScreen; P: TClientPerson);
+var
+  C: TFakeStudio;
+  R: string;
+  Clicks: Integer;
+begin
+  Setup(False);
+  AppCfg.ComputerUse.MaxImageEdge := 500;
+  P.Yes := True;
+  C := TFakeStudio.Create(2, 'desk-pc', S, P);
+  try
+    Check(Described('screen_point') <> '', 'screen_point is offered on a client''s computer');
+    P.CapOn := 0; P.CapOff := 0;
+    R := Call('screen_capture', '{}');
+    CheckHas(R, 'Image size: 500x250', 'a scaled screenshot first');
+    CheckEqInt(P.CapOn, 1, 'the capture told the overlay it was coming');
+    CheckEqInt(P.CapOff, 1, 'and that it was done');
+    Check(not P.CapturingNow, 'not left "capturing"');
+
+    P.Annotates := 0;
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":100,"y":50,"width":50,"height":25,' +
+      '"text":"the Save button"},{"kind":"arrow","x":10,"y":20},{"kind":"label","x":5,"y":5,' +
+      '"text":"here"}],"seconds":4}');
+    CheckHas(R, 'Drew 3 mark(s) on the screen for 4 s', 'drawn: ' + R);
+    CheckHas(R, 'On "desk-pc"', 'on the client');
+    CheckHas(C.LastRequest, '"do":"annotate"', 'sent as an annotate request');
+    CheckEqInt(P.Annotates, 1, 'the client drew once');
+    CheckEqInt(Length(P.LastReq.Marks), 3, 'three marks');
+    CheckEqInt(P.LastReq.Marks[0].X, 201, 'the box''s corner in screen pixels (x)');
+    CheckEqInt(P.LastReq.Marks[0].Y, 101, 'the box''s corner in screen pixels (y)');
+    CheckEqInt(P.LastReq.Marks[0].W, 99, 'its width through the same scale');
+    CheckEqInt(P.LastReq.Marks[0].H, 49, 'its height through the same scale');
+    Check(P.LastReq.Marks[0].Text = 'the Save button', 'its caption');
+    Check(P.LastReq.Marks[1].Kind = mkArrow, 'an arrow');
+    CheckEqInt(P.LastReq.Marks[1].X, 21, 'its point in screen pixels');
+    Check(not P.LastReq.Marks[1].HasFrom, 'with no start given');
+    CheckEqInt(P.LastReq.MarkSecs, 4, 'the seconds travel');
+
+    R := Call('screen_point', '{"marks":[{"kind":"label","x":5,"y":5}]}');
+    CheckHas(R, 'a label needs "text"', 'a label with no words is refused: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"target","x":5,"y":5}]}');
+    CheckHas(R, 'is one of box, circle, arrow', 'a preview is not the model''s to draw: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":5,"y":5}]}');
+    CheckHas(R, 'needs "width" and "height"', 'a box with no size is refused: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":600,"y":5,"width":5,"height":5}]}');
+    CheckHas(R, 'outside the last screenshot', 'a mark off the picture is refused: ' + R);
+    R := Call('screen_point', '{}');
+    CheckHas(R, 'no marks', 'nothing to draw is refused: ' + R);
+    CheckEqInt(P.Annotates, 1, 'none of those reached the client');
+    R := Call('screen_point', '{"clear":true}');
+    CheckHas(R, 'Cleared the marks', 'clear: ' + R);
+    Check(P.LastReq.MarkClear and (Length(P.LastReq.Marks) = 0), 'sent as a clear');
+
+    { the agent's pointer goes to the point before the click }
+    Sleep(AppCfg.ComputerUse.QuietMs + 80);
+    P.Aims := 0;
+    Clicks := S.Clicks;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'Clicked', 'the click: ' + R);
+    CheckEqInt(P.Aims, 1, 'aimed once');
+    CheckEqInt(P.AimX, 501, 'at the click''s screen pixel (x)');
+    CheckEqInt(P.AimY, 251, 'at the click''s screen pixel (y)');
+    CheckEqInt(S.Clicks, Clicks + 1, 'and clicked');
+    CheckHas(C.LastRequest, '"pointer":true', 'the pointer setting travels');
+    CheckHas(C.LastRequest, '"corner_stop":true', 'and the corner stop''s');
+
+    { takeover off: the person's hand on the mouse does not pause it }
+    AppCfg.ComputerUse.Takeover := False;
+    AppCfg.ComputerUse.Pointer := False;
+    S.Pointer.X := 900; S.Pointer.Y := 400;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'Clicked', 'takeover off: clicked though the pointer moved: ' + R);
+    CheckHas(C.LastRequest, '"takeover":false', 'the setting travels');
+    CheckHas(C.LastRequest, '"pointer":false', 'and the pointer''s');
+    AppCfg.ComputerUse.Takeover := True;
+    AppCfg.ComputerUse.Pointer := True;
+    S.Pointer.X := 100; S.Pointer.Y := 100;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'the person took over, so the agent is paused', 'on again: paused: ' + R);
+    CheckHas(R, 'Take a new screenshot', 'told to look again first');
+  finally
+    C.Free;
+  end;
+  { the gateway's own screen has nothing to draw with: not offered }
+  Setup(True);
+  Check(Described('screen_point') = '', 'screen_point is not offered on the gateway''s own screen');
+  Setup(False);
+  WriteLn('  ok: screen_point at a client, the pointer aimed before a click, captures bracketed, takeover off');
+end;
+
 procedure TestOffered(S: TFakeScreen; P: TClientPerson);
 var
   C: TFakeStudio;
@@ -531,7 +672,7 @@ begin
   CheckEqInt(ToolCount, 0, 'no client, computer use off: no screen tool at all');
   C := TFakeStudio.Create(1, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 4, 'a client that offers look: the four that look');
+    CheckEqInt(ToolCount, 5, 'a client that offers look: the four that look, and screen_point');
     Check(Described('screen_do') = '', 'look only: no screen_do');
     CheckHas(Described('screen_capture'), '"Kim''s laptop"', 'the description names the client''s computer');
     CheckHas(Described('screen_capture'), 'not the computer PasClaw itself runs on', 'and says it is not the gateway''s');
@@ -542,7 +683,7 @@ begin
   CheckEqInt(ToolCount, 0, 'the client gone: no screen tool again');
   C := TFakeStudio.Create(2, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 10, 'a client that offers act: all ten');
+    CheckEqInt(ToolCount, 11, 'a client that offers act: all ten, and screen_point');
   finally
     C.Free;
   end;
@@ -704,13 +845,13 @@ begin
   A := TFakeStudio.Create(2, 'first', S, P);
   L := TFakeStudio.Create(1, 'second', S, P);
   try
-    CheckEqInt(ToolCount, 4, 'the most recent offer wins: look only');
+    CheckEqInt(ToolCount, 5, 'the most recent offer wins: look only');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"second"', 'the capture went to the newest');
     CheckEqInt(A.RequestCount, 0, 'not to the older one');
     L.Free;
     L := nil;
-    CheckEqInt(ToolCount, 10, 'the newest gone: the older one, with act');
+    CheckEqInt(ToolCount, 11, 'the newest gone: the older one, with act');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"first"', 'now the capture goes to it');
   finally
@@ -733,7 +874,7 @@ begin
       earlier listing still refuses }
     Setup(True);   { the gateway's own computer use on, with control }
     Check(Reg.Find('screen_capture', T), 'listed');
-    CheckEqInt(ToolCount, 4, 'a client is preferred over the gateway''s own screen, at its level');
+    CheckEqInt(ToolCount, 5, 'a client is preferred over the gateway''s own screen, at its level');
     R := Reg.RunTool('screen_capture', '{}', Err);
     CheckHas(R, '"viewer"', 'and the capture goes to the client, not the gateway''s screen');
   finally
@@ -975,11 +1116,11 @@ begin
     GTrail := '';
     Body := CUPerformJSON(S, 'type', 'screen_type', '{"text":"hello","quiet_ms":0}', P,
       JoinPath(GetHome, 'inject-type.png'));
-    CheckStr(Trim(GTrail), 'ask- on type+ off', 'typing: asked with the keyboard free, marked only around the typing (' + Body + ')');
+    CheckStr(Trim(GTrail), 'ask- act on type+ off', 'typing: asked with the keyboard free, marked only around the typing (' + Body + ')');
     GTrail := '';
     Body := CUPerformJSON(S, 'key', 'screen_key', '{"keys":"ctrl+s tab","quiet_ms":0}', P,
       JoinPath(GetHome, 'inject-key.png'));
-    CheckStr(Trim(GTrail), 'ask- on keys+ off on keys+ off', 'keys: asked with the keyboard free, marked around each chord (' + Body + ')');
+    CheckStr(Trim(GTrail), 'ask- act on keys+ off on keys+ off', 'keys: asked with the keyboard free, marked around each chord (' + Body + ')');
     P.Yes := False;
     GTrail := '';
     CUPerformJSON(S, 'type', 'screen_type', '{"text":"no","quiet_ms":0}', P, JoinPath(GetHome, 'inject-no.png'));
@@ -989,6 +1130,112 @@ begin
     GTracing := False;
   end;
   WriteLn('  ok: the keyboard is the agent''s only while keys go out, not while the person is asked');
+end;
+
+(* A stop that comes while the agent's pointer glides to the point (Esc
+   Esc, the corner), or after the person said yes and before anything is
+   sent: nothing is moved, clicked, scrolled, typed, pressed or raised --
+   alone or as a step of a batch. And every acting step, the pointer's or
+   not, first tells the client it acts (Acting: the agent's marks go). *)
+procedure TestStopDuringGlide(S: TFakeScreen; P: TClientPerson);
+const
+  ActVerbs: array[0..3] of string = ('type', 'key', 'raise', 'move');
+  ActArgs: array[0..3] of string = ('{"text":"x","quiet_ms":0}', '{"keys":"enter","quiet_ms":0}',
+    '{"window":"77","quiet_ms":0}', '{"x":5,"y":5,"quiet_ms":0}');
+var
+  I: Integer;
+  Body: string;
+  Moves, Clicks, Scrolls, Types, Keys, Raises, Actings: Integer;
+
+  procedure Snap;
+  begin
+    Moves := S.Moves; Clicks := S.Clicks; Scrolls := S.Scrolls;
+    Types := S.Types; Keys := S.Keys; Raises := S.Raises;
+    P.StopNow := False;
+  end;
+
+  procedure Nothing(const What: string);
+  begin
+    CheckHas(Body, 'pressed Esc twice', What + ': stopped: ' + Body);
+    CheckEqInt(S.Moves, Moves, What + ': the pointer not moved');
+    CheckEqInt(S.Clicks, Clicks, What + ': nothing clicked');
+    CheckEqInt(S.Scrolls, Scrolls, What + ': nothing scrolled');
+    CheckEqInt(S.Types, Types, What + ': nothing typed');
+    CheckEqInt(S.Keys, Keys, What + ': no key pressed');
+    CheckEqInt(S.Raises, Raises, What + ': no window raised');
+  end;
+
+begin
+  P.Yes := True; P.Screen := S; P.StopAfterKeys := 0;
+  S.Focus := 'Notes'; S.Under := 'Notes'; S.Password := stUnknown;
+  try
+    P.StopOnAim := True;
+    Snap;
+    Body := CUPerformJSON(S, 'move', 'screen_move', '{"x":40,"y":30,"quiet_ms":0}', P,
+      JoinPath(GetHome, 'glide-move.png'));
+    Nothing('a move stopped during its glide');
+    Snap;
+    Body := CUPerformJSON(S, 'click', 'screen_click', '{"x":40,"y":30,"quiet_ms":0}', P,
+      JoinPath(GetHome, 'glide-click.png'));
+    Nothing('a click stopped during its glide');
+    Snap;
+    Body := CUPerformJSON(S, 'scroll', 'screen_scroll', '{"x":40,"y":30,"dy":3,"quiet_ms":0}', P,
+      JoinPath(GetHome, 'glide-scroll.png'));
+    Nothing('a scroll stopped during its glide');
+    Snap;
+    Body := CUPerformJSON(S, 'batch', 'screen_do', '{"quiet_ms":0,"steps":[' +
+      '{"do":"click","x":40,"y":30},{"do":"key","keys":"enter"}]}', P,
+      JoinPath(GetHome, 'glide-batch.png'));
+    CheckHas(StringReplace(Body, ' ', '', [rfReplaceAll]), '"steps_done":0', 'a batch whose click is stopped during its glide does none: ' + Body);
+    Nothing('a batch step stopped during its glide');
+    P.StopOnAim := False;
+
+    P.StopOnAllow := True;
+    Snap;
+    Body := CUPerformJSON(S, 'type', 'screen_type', '{"text":"hello","quiet_ms":0}', P,
+      JoinPath(GetHome, 'stop-type.png'));
+    Nothing('typing stopped after the yes');
+    Snap;
+    Body := CUPerformJSON(S, 'key', 'screen_key', '{"keys":"ctrl+s","quiet_ms":0}', P,
+      JoinPath(GetHome, 'stop-key.png'));
+    Nothing('keys stopped after the yes');
+    Snap;
+    Body := CUPerformJSON(S, 'raise', 'screen_raise', '{"window":"77","quiet_ms":0}', P,
+      JoinPath(GetHome, 'stop-raise.png'));
+    Nothing('a raise stopped after the yes');
+    Snap;
+    Body := CUPerformJSON(S, 'batch', 'screen_do', '{"quiet_ms":0,"steps":[' +
+      '{"do":"key","keys":"a"},{"do":"type","text":"b"}]}', P,
+      JoinPath(GetHome, 'stop-batch.png'));
+    CheckHas(StringReplace(Body, ' ', '', [rfReplaceAll]), '"steps_done":0', 'a batch stopped after the yes does none: ' + Body);
+    Nothing('a batch stopped after the yes');
+    P.StopOnAllow := False;
+
+    { every acting step tells the client first: the marks go for typing too }
+    Snap;
+    for I := 0 to High(ActVerbs) do
+    begin
+      Actings := P.Actings;
+      CUPerformJSON(S, ActVerbs[I], 'screen_' + ActVerbs[I], ActArgs[I], P,
+        JoinPath(GetHome, 'acting.png'));
+      CheckEqInt(P.Actings, Actings + 1, 'one Acting for ' + ActVerbs[I]);
+    end;
+    GTracing := True;
+    GTrail := '';
+    CUPerformJSON(S, 'type', 'screen_type', '{"text":"hi","quiet_ms":0}', P,
+      JoinPath(GetHome, 'acting-order.png'));
+    CheckStr(Trim(GTrail), 'ask- act on type+ off', 'the marks go after the yes and before the keys');
+    GTracing := False;
+    Actings := P.Actings;
+    CUPerformJSON(S, 'batch', 'screen_do', '{"quiet_ms":0,"steps":[' +
+      '{"do":"key","keys":"a"},{"do":"pause","ms":10},{"do":"type","text":"b"}]}', P,
+      JoinPath(GetHome, 'acting-batch.png'));
+    CheckEqInt(P.Actings, Actings + 2, 'a batch: one Acting per acting step, none for a pause');
+  finally
+    P.StopOnAim := False; P.StopOnAllow := False; P.StopNow := False;
+    GTracing := False;
+  end;
+  WriteLn('  ok: a stop during the glide or after the yes: nothing is sent, alone or in a batch; every act clears the marks first');
 end;
 
 (* Esc Esc: which of the client's running chats stop with the computer.
@@ -1041,12 +1288,15 @@ begin
     TestOffered(S, P);
     TestCaptureAndClick(S, P);
     S.Free; S := TFakeScreen.Create(1000, 500);
+    TestPointAndOverlay(S, P);
+    S.Free; S := TFakeScreen.Create(1000, 500);
     TestFloors(S, P);
     TestLookOnlyRefusal(S, P);
     TestLookOnlyAct(S, P);
     CheckEqInt(Local.Captures, 0, 'the gateway''s own screen was never captured while a client offered');
     TestSilentAndGone(S, P);
     TestInjectingOnlyAroundKeys(S, P);
+    TestStopDuringGlide(S, P);
     S.Free; S := TFakeScreen.Create(1000, 500);
     TestBatchOnClient(S, P);
     S.Free; S := TFakeScreen.Create(1000, 500);

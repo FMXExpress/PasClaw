@@ -5,7 +5,7 @@
 const
   SS_SECTION_COUNT = 13;
   SS_GROUP_COUNT = 50;
-  SS_FIELD_COUNT = 201;
+  SS_FIELD_COUNT = 204;
   SS_OPT_COUNT = 84;
 
   SS_SECTIONS: array[0..SS_SECTION_COUNT - 1] of TSsSectionDef = (
@@ -946,10 +946,17 @@ const
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 24; Path: 'computer_use.takeover'; Kind: sfBool;
+     Caption: 'Pause when you use the mouse or keyboard';
+     Desc: 'If you move the mouse or press a key while the agent works, its next action waits until you have stopped, and it is told to look again first. Off, it goes on whatever you do.';
+     Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 24; Path: 'computer_use.quiet_ms'; Kind: sfNum;
      Caption: 'Wait after you move the mouse';
      Desc: 'When you take over the pointer, the agent waits this long after it stops before acting again.';
-     Def: '3000'; MinV: '0'; MaxV: '60000'; Units: 'ms'; Live: 0;
+     Def: '1500'; MinV: '0'; MaxV: '60000'; Units: 'ms'; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
@@ -977,6 +984,21 @@ const
     (Group: 24; Path: 'computer_use.attach_images'; Kind: sfBool;
      Caption: 'Send screenshots as images';
      Desc: 'Off, the agent only gets the screenshot''s file path and size.';
+     Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 24; Path: 'computer_use.pointer'; Kind: sfBool;
+     Caption: 'Show the agent''s pointer';
+     Desc: 'On a computer that Studio or the desktop app offers, draw the agent''s own blue pointer going to each place just before it clicks or types there. It is never in the agent''s ' +
+      'screenshots.';
+     Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
+     Where: swGeneric; Note: '';
+     Target: ''; Button: ''; Card: '';
+     Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
+    (Group: 24; Path: 'computer_use.corner_stop'; Kind: sfBool;
+     Caption: 'Stop by pushing the mouse into a corner';
+     Desc: 'On a computer that Studio or the desktop app offers, pushing the pointer into any corner of a screen and holding it there stops the agent at once. Esc twice always stops it.';
      Def: 'true'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
      Where: swGeneric; Note: '';
      Target: ''; Button: ''; Card: '';
@@ -1630,24 +1652,24 @@ const
     (Field: 108; Value: 'important'; Caption: 'Important: only what the rules below ask about'),
     (Field: 108; Value: 'always'; Caption: 'Always: every action that changes something'),
     (Field: 108; Value: 'never'; Caption: 'Never: do not ask (for unattended use)'),
-    (Field: 119; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
-    (Field: 119; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
-    (Field: 119; Value: 'brave'; Caption: 'Brave'),
-    (Field: 119; Value: 'tavily'; Caption: 'Tavily'),
-    (Field: 119; Value: 'searxng'; Caption: 'SearXNG'),
-    (Field: 119; Value: 'perplexity'; Caption: 'Perplexity'),
-    (Field: 119; Value: 'gemini'; Caption: 'Gemini grounding'),
-    (Field: 142; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
-    (Field: 142; Value: 'local'; Caption: 'Local model only'),
-    (Field: 142; Value: 'llm'; Caption: 'The chat model'),
-    (Field: 142; Value: 'off'; Caption: 'Off'),
-    (Field: 154; Value: 'debug'; Caption: 'Debug'),
-    (Field: 154; Value: 'info'; Caption: 'Info'),
-    (Field: 154; Value: 'warn'; Caption: 'Warnings'),
-    (Field: 154; Value: 'error'; Caption: 'Errors'),
-    (Field: 154; Value: 'silent'; Caption: 'Silent'),
-    (Field: 158; Value: 'off'; Caption: 'Off: run their own loop'),
-    (Field: 158; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
-    (Field: 158; Value: 'on'; Caption: 'On: always'),
-    (Field: 177; Value: 'http/json'; Caption: 'http/json')
+    (Field: 122; Value: ''; Caption: 'Automatic: a key in the environment, else DuckDuckGo'),
+    (Field: 122; Value: 'duckduckgo'; Caption: 'DuckDuckGo'),
+    (Field: 122; Value: 'brave'; Caption: 'Brave'),
+    (Field: 122; Value: 'tavily'; Caption: 'Tavily'),
+    (Field: 122; Value: 'searxng'; Caption: 'SearXNG'),
+    (Field: 122; Value: 'perplexity'; Caption: 'Perplexity'),
+    (Field: 122; Value: 'gemini'; Caption: 'Gemini grounding'),
+    (Field: 145; Value: 'auto'; Caption: 'Automatic: local if provisioned, else the chat model'),
+    (Field: 145; Value: 'local'; Caption: 'Local model only'),
+    (Field: 145; Value: 'llm'; Caption: 'The chat model'),
+    (Field: 145; Value: 'off'; Caption: 'Off'),
+    (Field: 157; Value: 'debug'; Caption: 'Debug'),
+    (Field: 157; Value: 'info'; Caption: 'Info'),
+    (Field: 157; Value: 'warn'; Caption: 'Warnings'),
+    (Field: 157; Value: 'error'; Caption: 'Errors'),
+    (Field: 157; Value: 'silent'; Caption: 'Silent'),
+    (Field: 161; Value: 'off'; Caption: 'Off: run their own loop'),
+    (Field: 161; Value: 'auto'; Caption: 'Auto: when a gateway is running'),
+    (Field: 161; Value: 'on'; Caption: 'On: always'),
+    (Field: 180; Value: 'http/json'; Caption: 'http/json')
   );

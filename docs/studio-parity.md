@@ -427,7 +427,27 @@ windows: whose a window is goes by the process that made it
 which is what refuses it where a window's process cannot be told
 (`make test-computer-use` checks both). While the red "PasClaw is using this
 computer" strip shows, the bar moves up out of its way (Windows), and goes
-back when the strip has gone.
+back when the strip has gone. The bar is kept out of PasClaw's own
+screenshots (`CURegisterOwnWindow` in `PasClaw.Client.Overlay`:
+`WDA_EXCLUDEFROMCAPTURE` on Windows 10 2004 and later, hidden for the
+moment of a capture before that), as are the strip and the agent's pointer
+and marks.
+
+**The agent's pointer, marks and stops (Studio and the FMX Desktop).** One
+implementation for both clients, `PasClaw.Client.Overlay` (Win32, no FMX),
+owned by the strip: the agent's own click-through blue pointer gliding to
+each point just before it acts, `screen_point`'s marks, the question's
+preview of the exact spot a click lands, the pause on a mouse button or the
+wheel of the person's (a low-level mouse hook, `LLMHF_INJECTED`), and the
+corner stop (the pointer pushed into a corner of any screen and held 0.3 s
+stops the turn as Esc Esc does), each shown as "Stopped (...)" on the strip,
+by the pointer, in Studio's status line and in the Desktop's notice. Its
+settings (`computer_use.pointer`, `takeover`, `corner_stop`, `quiet_ms`) are
+in Studio's Settings from the schema and in the Desktop's **This computer**
+panel (`PasClaw.Client.OverlaySettings`). The web UI has nothing to draw: it
+does not offer a computer. Not yet compiled with Delphi nor run on Windows
+(see
+[Computer use](./computer-use.md#what-the-person-sees-the-agents-pointer-marks-and-the-stops)).
 
 The text rules -- the reply's tool lines cut to one line, the running tool,
 the status line, docking and keeping the bar on a screen, the bar's width
@@ -881,11 +901,14 @@ fields. Now the web has 201, and Studio has a control for all of them.
 | Tools & sandbox | Permissions | `permissions_ask_timeout_sec` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.enabled` | schema (bool) |
 | Tools & sandbox | Computer use | `computer_use.control` | schema (bool) |
+| Tools & sandbox | Computer use | `computer_use.takeover` | schema (bool) |
 | Tools & sandbox | Computer use | `computer_use.quiet_ms` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.takeover_px` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.max_image_edge` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.keep_images` | schema (num) |
 | Tools & sandbox | Computer use | `computer_use.attach_images` | schema (bool) |
+| Tools & sandbox | Computer use | `computer_use.pointer` | schema (bool) |
+| Tools & sandbox | Computer use | `computer_use.corner_stop` | schema (bool) |
 | Tools & sandbox | Web | `web_fetch_enabled` | schema (bool) |
 | Tools & sandbox | Web | `web_search.provider` | schema (select) |
 | Tools & sandbox | Web | `web_search.api_key` | schema (secret) |

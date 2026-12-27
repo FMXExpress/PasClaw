@@ -236,6 +236,7 @@
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.Shell.Filters.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ComputerUse.pas"/>
+        <DCCReference Include="..\pkg\tools\PasClaw.ComputerUse.Overlay.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.ExecuteCode.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.CodeLang.pas"/>
