@@ -9,6 +9,8 @@ uses
   PasclawAccessibilityMac in 'PasclawAccessibilityMac.pas',
   PasclawAccessibilityLinux in 'PasclawAccessibilityLinux.pas',
   PasclawText in 'PasclawText.pas',
+  PasclawInline in 'PasclawInline.pas',
+  PasclawRichText in 'PasclawRichText.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas',

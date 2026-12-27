@@ -1212,6 +1212,14 @@ test-studio-text: | $(BUILDDIR)
 	$(TEST_FPC) -Fustudio src/tests/studio_text_tests.pas -o$(BUILDDIR)/studio_text_tests
 	@$(BUILDDIR)/studio_text_tests
 
+# A reply's inline Markdown in Studio (studio/PasclawInline.pas): code,
+# links, citations, bare URLs, emphasis, the image gate, hostile input.
+.PHONY: test-studio-inline
+test-studio-inline: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) -Fustudio src/tests/studio_inline_tests.pas -o$(BUILDDIR)/studio_inline_tests
+	@$(BUILDDIR)/studio_inline_tests
+
 # The same against the real binary and a fake Gemini: a key that refuses
 # grounding gets its answer and then sends without it; a per-minute limit's
 # wait is honoured; a daily cap's is not retried.
@@ -3192,6 +3200,7 @@ test: $(BIN)
 
 TEST_TARGETS += test-file-times
 TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
+TEST_TARGETS += test-studio-inline
 
 test-all: $(TEST_TARGETS)
 
