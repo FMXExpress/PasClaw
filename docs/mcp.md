@@ -56,6 +56,7 @@ The **MCP** tab adds, edits and removes servers; **Settings › MCP servers** ed
 - **Directory**, under the servers: the pasclaw.dev MCP directory, searchable, each server with its page on the site (**View**) and **Add**, which opens the form filled from its record. The gateway reads the directory once and keeps it for 6 hours, on disk too, so the page opens at once and offline; **Refresh** reads it again. When it can't be read, the last list is shown (or the bundled servers, with none) and the page says so.
 - **Refresh tools** on a started server connects it again and lists its tools afresh. The gateway keeps each server's tools list for 12 hours rather than ask on every start (Replicate's runs to thousands); a server that changed its tools within that time is refreshed here.
 - **Remove** asks first.
+- **Try**, beside each tool in a server's list, calls it through the gateway's own [`/v1/mcp/rpc`](#http-mcp-endpoint) with the arguments you give (they start as the schema's required fields) and draws the server's whole result the way a chat's tool card does: text, JSON as a tree, images inline, embedded resources, resource links as links, `structuredContent`; a result with `isError` is marked as the tool's error. `/v1/mcp/rpc` serves only read-only tools unless the gateway runs with `--mcp-allow-write`, and every tool another MCP server gives counts as not read-only, so without it Try shows that refusal and what to do about it (a chat can use the tool either way). Tested by `make test-webui-mcp-try-e2e`.
 
 Every MCP change applies while the gateway runs, with no restart, once no turn is running. A change made while a chat (or a subagent, a cron job, an `ask_agent` turn) is running waits, and the last turn to end applies it, so a turn never sees a server's tools change under it. Nothing polls `config.json`. The gateway takes up a change when a client tells it:
 
@@ -148,6 +149,8 @@ Not implemented. A written specification exists (SEP-2640, `io.modelcontextproto
 
 Every tool a configured (and enabled) MCP server exports becomes available to the model on every turn, prefixed by the server name so collisions don't shadow each other. For an MCP server named `filesystem` that exports a `read_file` tool, the model sees `filesystem.read_file`.
 
+What the model reads of a tool's result: every text block as the server sent it, and for each other block a line that says what it was, so it is never silently dropped: `[image: image/png, 3.1 KB; not shown as text]` (audio the same), an embedded resource as `[resource: <uri>]` followed by its text (a binary one by its URI, type and size), a resource link as `[link: <name> <uri>] <description>`. The picture itself does not go to the model (only [computer use](./computer-use.md)'s screenshots do). A result with `isError: true` is the call's **error**, its text the message, as any failed call is; it used to come back as an ordinary answer, so the model and a [workflow](./workflows.md) step read "the backend is down" as data. Workflows and the gateway's `/mcp` keep the server's whole result object as well (`structuredContent`, every block).
+
 At startup the tools come from the list each server sent last time (`$PASCLAW_HOME/mcp-cache/<server>.json`), so the model has them on its first turn while the servers connect in the background. A call to a server that is still connecting waits for the connect to finish (at most its 30 s connect timeout) and then runs; if the connect failed, the call reports why.
 
 ### Built-in long tail
@@ -223,6 +226,8 @@ curl http://127.0.0.1:8088/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
 ```
 
+A tool another MCP server gives (`server__tool`, served here under `--mcp-allow-write`) answers with that server's own `tools/call` result, passed on as it came: every block of `content` in order and unchanged (`text`, `image`, `audio`, `resource`, `resource_link`), `structuredContent`, `isError` and `_meta`; a caller that declared the 2026-07-28 revision also gets `resultType`. One limit: an image's or audio clip's `data`, or an embedded resource's `blob`, of more than 4 MiB of base64 (about 3 MB), or past 16 MiB of them in one result, is left out, its block replaced by a text block that says what was left out and why, for example `[image (image/png, 3.8 MB) left out: larger than the 3.0 MB this route passes on for one block]`, with `_meta: {"pasclaw/omitted": {"type", "mimeType", "uri", "bytes"}}`. Text is never cut. A call that failed before the server answered (it is unreachable, or answered a JSON-RPC error) is a tool error (`isError`, `[error] …`), as before. PasClaw's own tools answer with their text as one text block, as before.
+
 Each saved [workflow](./workflows.md) is served here as its own tool, `wf_<id>`, with the workflow's inputs as its schema — read-only when every step is, so a workflow that writes needs `--mcp-allow-write` like any other mutating tool. A workflow saved or approved while the gateway runs is in the next `tools/list`. Its steps meet the gateway's permission rules; an `ask` rule is refused, there being no operator on an MCP call to ask.
 
 ### Allowlist + read-only mode
@@ -230,6 +235,23 @@ Each saved [workflow](./workflows.md) is served here as its own tool, `wf_<id>`,
 The gateway can be locked down for exposed MCP. By default the inbound MCP server refuses mutating tools (`fs_write`, `fs_edit_hashline`, `shell_exec`, `execute_code`, `memory_write`); `--mcp-allow-write` opts in to them. There is no per-tool allowlist flag — the allowlist is the read-only / read-write split.
 
 `memory_write` is the one worth thinking about separately. `memory_search` has always let another agent **read** PasClaw's memory; `memory_write` lets it **contribute**, so a decision recorded in Cursor is in context the next time PasClaw runs. Each written fact stores its declared origin (`written:<source>`) for audit. That origin is a label, not an authentication — a client can claim any value — so treat an exposed writable MCP surface as trusted-caller-only.
+
+A `tools/call` for a tool the endpoint does not serve is the JSON-RPC error `-32601`. Its message starts `tool not exposed: <name>`, as it always has, and now says why; `error.data` gives the reason for a client to act on:
+
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32601,
+  "message":"tool not exposed: github__create_issue (it is not read-only, and this MCP server serves read-only tools only; the gateway serves the others when started with --mcp-allow-write (pasclaw mcp stdio: --allow-write))",
+  "data":{"reason":"not_read_only","tool":"github__create_issue"}}}
+```
+
+| `reason` | Why |
+|---|---|
+| `not_read_only` | The tool is not read-only and the server runs read-only. Every tool another MCP server gives counts as not read-only (PasClaw cannot know what it does), so `server__tool` needs `--mcp-allow-write` (`pasclaw mcp stdio --allow-write`). |
+| `unknown` | No tool of that name. |
+| `needs_operator` | A [standing agent](./agents.md)'s tool, which asks the operator before each use; an MCP caller has nobody to ask. |
+| `not_listed` | The operator's MCP allow-list leaves it out. |
+
+The web UI's MCP tab (**Try**) and Studio show the `not_read_only` refusal as what to do. The policy itself is unchanged.
 
 ```sh
 pasclaw gateway --mcp-port 9090                       # spawn a second MCP-only listener on port 9090
