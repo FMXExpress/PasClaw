@@ -575,6 +575,74 @@ begin
   end;
 end;
 
+procedure TestFlatTurnsMergeIntoRich;
+(* A PUT of a rich session keeps the stored transcript and appends the
+   turns the client added after it (a Gemini Live turn), and only those:
+   a turn both know is not copied in again, and a view that matches
+   nothing adds nothing. *)
+var
+  Stored, Flat, Got, Added: TMessageArray;
+begin
+  SetLength(Stored, 5);
+  Stored[0] := MakeMessage(mrSystem, 'you are an agent');
+  Stored[1] := MakeMessage(mrUser, 'list the files');
+  Stored[2] := MakeMessage(mrAssistant, '');
+  SetLength(Stored[2].ToolCalls, 1);
+  Stored[2].ToolCalls[0].Id := 'call_1';
+  Stored[2].ToolCalls[0].Func.Name := 'shell_exec';
+  Stored[3] := MakeMessage(mrTool, 'a.txt');
+  Stored[3].ToolCallId := 'call_1';
+  Stored[4] := MakeMessage(mrAssistant, 'There is a.txt.');
+
+  { the client's view of the same chat: nothing new }
+  SetLength(Flat, 2);
+  Flat[0] := MakeMessage(mrUser, 'list the files');
+  Flat[1] := MakeMessage(mrAssistant, 'Ran shell_exec. There is a.txt.');
+  Got := MergeFlatTurnsIntoRich(Stored, Flat, Added);
+  AssertTrue(Length(Added) = 0, 'a view of the stored turns adds nothing');
+  AssertTrue(Length(Got) = 5, 'a view of the stored turns keeps the transcript as it is');
+
+  { a spoken turn after it is appended, the tool turns kept }
+  SetLength(Flat, 4);
+  Flat[2] := MakeMessage(mrUser, 'what is in it?');
+  Flat[3] := MakeMessage(mrAssistant, 'It says hello.');
+  Got := MergeFlatTurnsIntoRich(Stored, Flat, Added);
+  AssertTrue(Length(Added) = 2, 'the new turn is added');
+  AssertTrue(Length(Got) = 7, 'the new turn goes after the stored ones');
+  AssertTrue((Got[3].Role = mrTool) and (Got[3].ToolCallId = 'call_1'), 'the tool turn is kept');
+  AssertTrue(Length(Got[2].ToolCalls) = 1, 'the tool call is kept');
+  AssertTrue((Got[5].Role = mrUser) and (Got[5].Content = 'what is in it?'), 'the spoken question is added');
+  AssertTrue((Got[6].Role = mrAssistant) and (Got[6].Content = 'It says hello.'), 'the spoken answer is added');
+
+  { saved again with the spoken turn now stored: nothing is doubled }
+  Got := MergeFlatTurnsIntoRich(Got, Flat, Added);
+  AssertTrue((Length(Added) = 0) and (Length(Got) = 7), 'a turn already stored is not added again');
+
+  { a spoken turn put before the question of a turn that was running
+    (Studio's aside rows), saved once that turn ended: it goes in before
+    that turn, which keeps its tool work, and nothing is doubled }
+  SetLength(Flat, 4);
+  Flat[0] := MakeMessage(mrUser, 'a spoken question');
+  Flat[1] := MakeMessage(mrAssistant, 'a spoken answer');
+  Flat[2] := MakeMessage(mrUser, 'list the files');
+  Flat[3] := MakeMessage(mrAssistant, 'There is a.txt.');
+  Got := MergeFlatTurnsIntoRich(Stored, Flat, Added);
+  AssertTrue(Length(Added) = 2, 'the aside turn is added');
+  AssertTrue((Length(Got) = 7) and (Got[0].Role = mrSystem), 'the system prompt stays first');
+  AssertTrue((Got[1].Content = 'a spoken question') and (Got[2].Content = 'a spoken answer'),
+    'the aside turn goes before the turn it was said during');
+  AssertTrue((Got[3].Content = 'list the files') and (Length(Got[4].ToolCalls) = 1) and
+    (Got[5].Role = mrTool) and (Got[6].Content = 'There is a.txt.'),
+    'the running turn keeps its tool work after the aside turn');
+
+  { a view that matches no stored turn adds nothing }
+  SetLength(Flat, 2);
+  Flat[0] := MakeMessage(mrUser, 'something else entirely');
+  Flat[1] := MakeMessage(mrAssistant, 'ok');
+  Got := MergeFlatTurnsIntoRich(Stored, Flat, Added);
+  AssertTrue((Length(Added) = 0) and (Length(Got) = 5), 'a view that does not line up adds nothing');
+end;
+
 begin
   if not HomeLooksIsolated then
   begin
@@ -594,5 +662,6 @@ begin
   TestToolDetailStalenessGuard;
   TestTranscriptMessageCarriesToolWork;
   TestAttachmentTitle;
+  TestFlatTurnsMergeIntoRich;
   WriteLn('session_endpoint_tests: OK');
 end.

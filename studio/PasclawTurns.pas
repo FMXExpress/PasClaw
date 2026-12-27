@@ -157,6 +157,37 @@ type
   TLiveEnd = (liveEndOpen, liveEndRun, liveEndRefetch, liveEndNew);
 
 function LiveEndPlace(const SessionId: string; SameView, Running: Boolean): TLiveEnd;
+
+type
+  (* The saves of the open chat a Gemini Live turn makes (PUT
+     /v1/sessions/<id>, or POST /v1/sessions for a chat not saved yet),
+     one at a time per chat: a chat's save asked for while its last one is
+     still on its way waits for it, so they reach the gateway in order and
+     a new chat is made once, and goes then, with the newest body asked
+     for (an older one waiting is replaced). The saves of different chats
+     do not wait for each other: a turn said in chat B while A's save is
+     on its way is saved at once. A chat is keyed by LiveSaveKey. *)
+  TLiveSaves = class
+  private
+    FBusy: TList<string>;
+    FWaiting: TDictionary<string, string>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { True: send Body now (the chat is now busy). False: it is kept, to
+      go once the chat's save on its way ends. }
+    function Start(const Key, Body: string): Boolean;
+    (* The save of Key's chat ended; NewKey is the chat's key now (its new
+       id after a POST made it; '' or Key when it is the same). True with
+       the body to send next, the chat busy under NewKey; False: the chat
+       is idle. *)
+    function Finish(const Key, NewKey: string; out Body: string): Boolean;
+    function Busy(const Key: string): Boolean;
+  end;
+
+{ A chat's key for TLiveSaves: its session id, or while it has none the
+  generation of the chat on screen (a new chat, not saved yet) }
+function LiveSaveKey(const SessionId: string; ChatGen: Integer): string;
 { Rows before the last user turn (the question of the turn in flight); at
   the end when there is none. The index of the first row put in, or -1. }
 function InsertAside(var Turns: TArray<TChatTurn>;
@@ -563,6 +594,63 @@ var
 begin
   for R in FRuns do
     R.Abort := True;
+end;
+
+{ TLiveSaves }
+
+constructor TLiveSaves.Create;
+begin
+  inherited Create;
+  FBusy := TList<string>.Create;
+  FWaiting := TDictionary<string, string>.Create;
+end;
+
+destructor TLiveSaves.Destroy;
+begin
+  FWaiting.Free;
+  FBusy.Free;
+  inherited Destroy;
+end;
+
+function TLiveSaves.Busy(const Key: string): Boolean;
+begin
+  Result := FBusy.IndexOf(Key) >= 0;
+end;
+
+function TLiveSaves.Start(const Key, Body: string): Boolean;
+begin
+  if Busy(Key) then
+  begin
+    FWaiting.AddOrSetValue(Key, Body);
+    Exit(False);
+  end;
+  FBusy.Add(Key);
+  Result := True;
+end;
+
+function TLiveSaves.Finish(const Key, NewKey: string; out Body: string): Boolean;
+var
+  Next: string;
+begin
+  Body := '';
+  FBusy.Remove(Key);
+  Next := NewKey;
+  if Next = '' then
+    Next := Key;
+  Result := FWaiting.TryGetValue(Key, Body);
+  if Result then
+  begin
+    FWaiting.Remove(Key);
+    FBusy.Add(Next);
+  end;
+end;
+
+function LiveSaveKey(const SessionId: string; ChatGen: Integer): string;
+begin
+  if SessionId <> '' then
+    Result := SessionId
+  else
+    Result := '#new:' + IntToStr(ChatGen);
 end;
 
 end.

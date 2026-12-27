@@ -218,7 +218,7 @@ type
     FLiveUIdx, FLiveAIdx: Integer;
     FLivePaintFrom: Integer;
     FLivePaintAt: UInt64;
-    FLiveSaving, FLiveSaveAgain: Boolean;
+    FLiveSaves: TLiveSaves;     { the Live saves, one at a time per chat }
     { turns that ended while a typed message was being answered: added
       when it is done (FLiveFlushTimer), user and reply in turn }
     FLivePending: TArray<string>;
@@ -1947,6 +1947,7 @@ type
     procedure VoiceLiveCommit(const User, Reply: string);
     procedure VoiceLivePaint;
     procedure VoiceLiveSave;
+    procedure VoiceLiveSaveSend(const Sid: string; Gen: Integer; const Key, Body: string);
     procedure VoiceLiveSaveTurns(const Sid: string; const Turns: TArray<TChatTurn>);
     procedure VoiceLiveAppendSaved(const Sid: string; const Rows: TArray<TChatTurn>);
     procedure VoiceLiveFlush(Sender: TObject);
@@ -4068,6 +4069,7 @@ begin
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
   FRuns := TChatRuns.Create(FTurns);
+  FLiveSaves := TLiveSaves.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
   FWorkflowNodeAwait := TDictionary<string, string>.Create;
   FWorkflowRunNodeOk := TDictionary<string, Boolean>.Create;
@@ -4220,6 +4222,7 @@ begin
   FRuns.AbortAll;
   if FRuns.Count = 0 then
     FreeAndNil(FRuns);
+    FreeAndNil(FLiveSaves);
   FIdleQueue.Free;
   FAttachments.Free;
   FThinkNoModels.Free;
@@ -50376,24 +50379,26 @@ end;
 
 procedure TMasterDetailForm.VoiceLiveSave;
 (* The open chat, saved as a typed turn's is (PUT /v1/sessions/<id>, a new
-   chat made by POST /v1/sessions): one save at a time, the next one after
-   it with whatever the chat holds then. *)
+   chat made by POST /v1/sessions): one save at a time per chat, the next
+   one after it with what the chat held when it was asked for
+   (TLiveSaves). Another chat's save does not wait for this one, and is
+   not lost to it. *)
 var
-  Base, Token, Sid, Body: string;
-  Gen: Integer;
+  Key, Body: string;
 begin
-  if FLiveSaving then
-  begin
-    FLiveSaveAgain := True;
-    Exit;
-  end;
-  FLiveSaving := True;
-  FLiveSaveAgain := False;
+  Key := LiveSaveKey(FActiveSessionId, FChatGen);
+  Body := BuildSessionPayload(SnapshotTurns);
+  if FLiveSaves.Start(Key, Body) then
+    VoiceLiveSaveSend(FActiveSessionId, FChatGen, Key, Body);
+end;
+
+procedure TMasterDetailForm.VoiceLiveSaveSend(const Sid: string; Gen: Integer;
+  const Key, Body: string);
+var
+  Base, Token: string;
+begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
-  Sid := FActiveSessionId;
-  Gen := FChatGen;
-  Body := BuildSessionPayload(SnapshotTurns);
   TTask.Run(
     procedure
     var
@@ -50421,13 +50426,20 @@ begin
       end;
       TThread.Queue(nil,
         procedure
+        var
+          Next, NextSid, NextKey: string;
         begin
-          FLiveSaving := False;
           if (Gen = FChatGen) and (NewId <> '') and (FActiveSessionId <> NewId) then
             FActiveSessionId := NewId;
+          { this chat's save asked for meanwhile, under the id it has now
+            (the one it was sent with when none was given) }
+          NextSid := NewId;
+          if NextSid = '' then
+            NextSid := Sid;
+          NextKey := LiveSaveKey(NextSid, Gen);
+          if (FLiveSaves <> nil) and FLiveSaves.Finish(Key, NextKey, Next) then
+            VoiceLiveSaveSend(NextSid, Gen, NextKey, Next);
           LoadSessions;
-          if FLiveSaveAgain and (Gen = FChatGen) then
-            VoiceLiveSave;
         end);
     end);
 end;

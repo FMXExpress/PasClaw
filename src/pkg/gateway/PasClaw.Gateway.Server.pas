@@ -8066,7 +8066,9 @@ var
   Arr: TJsonArray;
   i, Stopped: Integer;
   LogTotal, Offset, Limit: Integer;
-  LogMsgs: TMessageArray;
+  LogMsgs, AddedMsgs, NewMsgs: TMessageArray;
+  PutBody, PutTitle, PutModel: string;
+  WasLogged: Boolean;
 begin
   Id := Copy(Doc, Length('/v1/sessions/') + 1, MaxInt);
 
@@ -8162,15 +8164,35 @@ begin
          for, and nothing about the rich messages makes the body worthless:
          the two carry different things. Keep the stored transcript, take the
          parts the web UI genuinely owns -- tool_details, the card bodies it
-         renders on reload -- and drop its message array on the floor. No
-         loss, no 409, no fork.
+         renders on reload -- and, from its message array, only the turns
+         the gateway never saw (MergeFlatTurnsIntoRich below). No loss, no
+         409, no fork.
 
          New and plain sessions fall through to the full overwrite, which is
          the path that was always correct for them. *)
       if S.MetaExists and SessionHasRichTurns(S.Messages) then
       begin
         try
-          MergeToolDetailFromBody(S, ReadRequestBody(ARequest));
+          PutBody := ReadRequestBody(ARequest);
+          (* A turn the client added that the gateway never saw (a Gemini
+             Live turn, spoken in the browser or Studio) is merged into
+             the stored transcript where the client has it, as plain
+             messages, instead of being dropped with the rest of the
+             flattened view (MergeFlatTurnsIntoRich). *)
+          AddedMsgs := MergeFlatTurnsIntoRich(S.Messages,
+            ChatBodyToMessages(PutBody, PutTitle, PutModel), NewMsgs);
+          if Length(NewMsgs) > 0 then
+          begin
+            WasLogged := S.Meta.LoggedCount >= Length(S.Messages);
+            S.Messages := AddedMsgs;
+            { the record is append-only: the new turns go at its end }
+            if WasLogged then
+              S.Meta.LoggedCount := Length(S.Messages) - Length(NewMsgs) +
+                AppendSessionLog(S.Meta.Id, NewMsgs);
+            LogInfo('sessions: %s -- %d message(s) a client added kept with the agent''s transcript',
+                    [Id, Length(NewMsgs)]);
+          end;
+          MergeToolDetailFromBody(S, PutBody);
         except
           on E: EArgumentException do
           begin

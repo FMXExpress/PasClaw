@@ -432,6 +432,41 @@ begin
   CheckEq(IntToStr(SetLastAssistantTools(T, '{}')), '0', 'tools to the reply');
 end;
 
+procedure TestLiveSaves;
+(* Codex P2 on #813: the Live saves waited on one flag for the whole form,
+   tied to the chat that set it, so chat B's save asked for while chat A's
+   was on its way was dropped when A's ended. Now per chat. *)
+var
+  Q: TLiveSaves;
+  Body: string;
+begin
+  WriteLn('Live saves, one at a time per chat');
+  Q := TLiveSaves.Create;
+  try
+    Check(Q.Start('A', 'a1'), 'A''s save goes');
+    Check(Q.Start('B', 'b1'), 'B''s save goes while A''s is on its way');
+    Check(not Q.Start('A', 'a2'), 'A''s next save waits for A''s');
+    Check(not Q.Start('A', 'a3'), 'and a newer one replaces it');
+    Check(not Q.Start('B', 'b2'), 'B''s next save waits for B''s');
+    Check(Q.Finish('A', 'A', Body) and (Body = 'a3'), 'A''s ends: its newest waiting save goes');
+    Check(Q.Busy('A'), 'A is busy with it');
+    Check(Q.Finish('B', '', Body) and (Body = 'b2'), 'B''s ends: B''s waiting save goes, not lost');
+    Check(not Q.Finish('A', 'A', Body) and not Q.Busy('A'), 'A''s last ends: A idle');
+    Check(not Q.Finish('B', 'B', Body) and not Q.Busy('B'), 'B''s last ends: B idle');
+    { a new chat, made by its first save: the next one goes under its id }
+    CheckEq(LiveSaveKey('', 7), '#new:7', 'a chat not saved yet is keyed by its generation');
+    CheckEq(LiveSaveKey('s1', 7), 's1', 'a saved chat by its id');
+    Check(Q.Start('#new:7', 'n1'), 'the new chat''s first save goes');
+    Check(not Q.Start('#new:7', 'n2'), 'its next waits, so it is not made twice');
+    Check(Q.Finish('#new:7', 's9', Body) and (Body = 'n2'), 'made: the waiting save goes');
+    Check(Q.Busy('s9') and not Q.Busy('#new:7'), 'under the id it was given');
+    Check(not Q.Start('s9', 'n3'), 'and a save of it under that id waits for it');
+    Check(Q.Finish('s9', 's9', Body) and (Body = 'n3'), 'then goes');
+  finally
+    Q.Free;
+  end;
+end;
+
 begin
   TestOldBug;
   TestTwoChats(True);
@@ -442,6 +477,7 @@ begin
   TestAdoptAndResume;
   TestHelpers;
   TestLiveAside;
+  TestLiveSaves;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');
