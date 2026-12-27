@@ -351,6 +351,8 @@
         <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="PasclawWorkflowEdit.pas"/>
         <DCCReference Include="PasclawSearchUpdate.pas"/>
+        <DCCReference Include="PasclawMcpForm.pas"/>
+        <DCCReference Include="PasclawPresets.pas"/>
         <DCCReference Include="MasterDetail.pas">
             <Form>MasterDetailForm</Form>
             <FormType>fmx</FormType>

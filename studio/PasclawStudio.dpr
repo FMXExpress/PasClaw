@@ -13,6 +13,8 @@ uses
   PasclawRichText in 'PasclawRichText.pas',
   PasclawWorkflowEdit in 'PasclawWorkflowEdit.pas',
   PasclawSearchUpdate in 'PasclawSearchUpdate.pas',
+  PasclawMcpForm in 'PasclawMcpForm.pas',
+  PasclawPresets in 'PasclawPresets.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas',

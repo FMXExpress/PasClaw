@@ -825,6 +825,25 @@ begin
   L[2].Apply := 'restart';
   CheckEq(McpRestartNames(L), 'b and c', 'two');
 
+  { sign-in and live apply }
+  S := McpSrv('notion', 'https://mcp.notion.com/mcp', '', 'failed', '', True);
+  S.NeedsAuth := True;
+  CheckEq(McpServerLine(S, 0, True), 'Needs a sign-in: open it and use Sign in', 'sign-in line');
+  Check(Pos('use Sign in below', McpServerNote(S, True)) > 0, 'sign-in note');
+  S.SignIn := 'pending';
+  CheckEq(McpServerLine(S, 0, True), 'Waiting for the sign-in to finish', 'pending line');
+  SetLength(L, 2);
+  L[0] := S;
+  L[1] := McpSrv('b', 'npx', '', 'ready', 'pending', True);
+  Check(McpAnyConnecting(L), 'a sign-in waiting is looked at again');
+  CheckEq(McpSummary(L, 3, True), '2 servers' + META_SEP + '1 ready' + META_SEP +
+    '1 to sign in to' + META_SEP + '3 tools' + META_SEP + '1 not applied yet',
+    'a sign-in is not a failure; pending counted');
+  Check(Pos('applied when no chat is running', McpServerNote(L[1], True)) > 0, 'pending note');
+  L[1].Removed := True;
+  CheckEq(McpServerNote(L[1], True), 'Removed from config.json. It stops when no chat is running.', 'removed, pending');
+  CheckEq(McpRestartNames(L), '', 'pending is not a restart');
+
   CheckEq(McpEnvToLines('A=1; B=2;;C=' + SECRET_MASK + ';'), 'A=1'#10'B=2'#10'C=' + SECRET_MASK, 'one a line, blanks out');
   CheckEq(McpEnvFromLines('A=1'#13#10#13#10' B=2 '#10'C=3;D=4'#13#10), 'A=1;B=2;C=3;D=4', 'lines back, CRLF and ";" both split');
   CheckEq(McpEnvFromLines(''), '', 'none');
@@ -872,7 +891,7 @@ begin
   CheckEq(McpCatalogEnv('http', 'X', ''), '', 'a URL with no header format');
   CheckEq(McpCatalogEnv('stdio', '', ''), '', 'no variable');
   CheckEq(McpCatalogEnv('stdio', 'BAD-NAME', ''), '', 'not a variable name');
-  CheckEq(McpCatalogNote(True, 'notion', 'X'), 'Needs pasclaw mcp auth notion once it is added.', 'OAuth first');
+  CheckEq(McpCatalogNote(True, 'notion', 'X'), 'Signs in with OAuth: once it is added, open it and use Sign in.', 'OAuth first');
   CheckEq(McpCatalogNote(False, 'gh', 'GITHUB_TOKEN'), 'Reads its token from $GITHUB_TOKEN on the gateway.', 'a token');
   CheckEq(McpCatalogNote(False, 'fs', ''), '', 'nothing needed');
 end;
