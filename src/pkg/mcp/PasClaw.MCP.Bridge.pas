@@ -166,7 +166,8 @@ uses
   PasClaw.Logger,
   PasClaw.MCP.Cache,
   PasClaw.MCP.Compact,
-  PasClaw.MCP.Disclosure;
+  PasClaw.MCP.Disclosure,
+  PasClaw.MCP.Server;    { MCPRawToolCall: installed below }
 
 const
   { The loader's connect timeout, and so how long a tool call waits for
@@ -1353,7 +1354,29 @@ begin
   end;
 end;
 
+(* PasClaw.MCP.Server's MCPRawToolCall: a server__tool's own tools/call
+   result, for the gateway's /mcp to pass on whole. T is one when its
+   HandlerObj is a TMCPToolDispatch's, as OwnsTool reads it. *)
+function BridgeRawToolCall(const T: TTool; const ArgsJSON: string;
+  out ResultJSON, ErrMsg: string): Boolean;
+var
+  M: TMethod;
+  D: TMCPToolDispatch;
+  Text: string;
+begin
+  ResultJSON := '';
+  ErrMsg := '';
+  M := TMethod(T.HandlerObj);
+  Result := (M.Code <> nil) and (M.Data <> nil) and
+            (TObject(M.Data) is TMCPToolDispatch);
+  if not Result then Exit;
+  D := TMCPToolDispatch(M.Data);
+  { False with ResultJSON set is an isError result: passed on as it is }
+  D.FState.CallToolStructured(D.FToolName, ArgsJSON, Text, ResultJSON, ErrMsg);
+end;
+
 initialization
+  MCPRawToolCall := BridgeRawToolCall;
   GStates := TList.Create;
   GStatesLock := TCriticalSection.Create;
   GLateLoaders := TList.Create;
