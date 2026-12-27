@@ -561,7 +561,8 @@ type
     FAttachUploader: TTrayUploader;
     FAttachNextId: Integer;
     FAttachPasteN: Integer;
-    FAttachSendPending: Boolean;
+    { a Send waiting for uploads, and the chat it was pressed in }
+    FAttachPending: TTrayPending;
     { New app and Projects: one sheet at a time over the chat (the web's
       rc-sheets), made the first time it opens. }
     FAppSheetHost: TLayout;
@@ -1947,6 +1948,7 @@ type
     procedure VoiceLivePaint;
     procedure VoiceLiveSave;
     procedure VoiceLiveSaveTurns(const Sid: string; const Turns: TArray<TChatTurn>);
+    procedure VoiceLiveAppendSaved(const Sid: string; const Rows: TArray<TChatTurn>);
     procedure VoiceLiveFlush(Sender: TObject);
     procedure VoiceLiveDrop;
     (* The composer's reply-audio button: its menu (Click), a mode picked
@@ -43519,6 +43521,8 @@ begin
   FPromptMemo.Lines.Clear;
   if FAttachments <> nil then
     FAttachments.Clear;
+  { the composer starts empty, so a Send waiting for uploads has gone too }
+  FAttachPending := TrayPendingNone;
   if FQueuedPrompts <> nil then
     FQueuedPrompts.Clear;
   RenderAttachments;
@@ -44833,6 +44837,9 @@ var
   Sweep: TThreadProcedure;
 begin
   HasAttachments := (FAttachments <> nil) and (FAttachments.Count > 0);
+  { no files left (sent, cleared, another workspace): no Send waits on them }
+  if not HasAttachments then
+    FAttachPending := TrayPendingNone;
   if FAttachmentLabel <> nil then
   begin
     FAttachmentLabel.Visible := HasAttachments;
@@ -44991,19 +44998,29 @@ begin
   RenderAttachments;
   if not Ok then
     SetStatus(It.Name + ': ' + It.Err);
-  if FAttachSendPending and not FSending then
-    case TraySendState(FAttachments.ToArray) of
-      traySendNow:
-        begin
-          FAttachSendPending := False;
-          SendClick(FSendButton);
-        end;
-      traySendRefuse:
-        begin
-          FAttachSendPending := False;
-          SetStatus(TraySendNote(FAttachments.ToArray));
-        end;
-    end;
+  case TrayPendingNext(FAttachPending, FActiveSessionId, FChatGen,
+    TraySendState(FAttachments.ToArray)) of
+    trayPendingMoved:
+      begin
+        { pressed in another chat: sent nowhere, as the web does; the
+          composer stays, to be sent here }
+        FAttachPending := TrayPendingNone;
+        if (Trim(FPromptMemo.Lines.Text) <> '') or (FAttachments.Count > 0) then
+          ComposerNotice(TRAY_MOVED_NOTE);
+        UpdateComposerState;
+      end;
+    trayPendingSend:
+      if not FSending then
+      begin
+        FAttachPending := TrayPendingNone;
+        SendClick(FSendButton);
+      end;
+    trayPendingRefused:
+      begin
+        FAttachPending := TrayPendingNone;
+        SetStatus(TraySendNote(FAttachments.ToArray));
+      end;
+  end;
 end;
 
 procedure TMasterDetailForm.ChatFilesDragOver(Sender: TObject;
@@ -45309,7 +45326,7 @@ begin
     else if HasAttachments and TrayBusy(FAttachments.ToArray) then
     begin
       StatusColor := UI_ACCENT;
-      if FAttachSendPending then
+      if FAttachPending.Armed then
         StatusText := TraySendNote(FAttachments.ToArray)
       else
         StatusText := Format('Uploading %d file(s)', [TrayUploading(FAttachments.ToArray)]);
@@ -50239,7 +50256,8 @@ var
   Gen: Integer;
   Sid: string;
   Owner: TArray<TChatTurn>;
-  N: Integer;
+  Rows: TArray<TChatTurn>;
+  N, Row: Integer;
 begin
   if FLiveTurnGen < 0 then
     VoiceLiveTurn('', '');
@@ -50252,24 +50270,36 @@ begin
     Exit;
   if Gen <> FChatGen then
   begin
-    { said in a chat that is no longer open: saved there, as it was then }
-    N := Length(Owner);
+    (* Said in a chat that is no longer open (PasclawTurns' LiveEndPlace).
+       A turn running there takes the rows into its own copy (or the view,
+       if the chat is on screen again) and saves them when it ends; a saved
+       chat is read again and the rows added after what it holds now; only
+       a chat never saved is made from the snapshot taken when Live began. *)
+    N := 0;
+    SetLength(Rows, 2);
     if User <> '' then
     begin
-      SetLength(Owner, N + 1);
-      Owner[N].Role := 'user';
-      Owner[N].Text := User;
-      Owner[N].ToolDetails := '';
+      Rows[N] := ChatTurn('user', User);
       Inc(N);
     end;
     if Reply <> '' then
     begin
-      SetLength(Owner, N + 1);
-      Owner[N].Role := 'assistant';
-      Owner[N].Text := Reply;
-      Owner[N].ToolDetails := '';
+      Rows[N] := ChatTurn('assistant', Reply);
+      Inc(N);
     end;
-    VoiceLiveSaveTurns(Sid, Owner);
+    SetLength(Rows, N);
+    case LiveEndPlace(Sid, False, FRuns.Running(Sid)) of
+      liveEndRun:
+        begin
+          Row := FRuns.AddAside(FRuns.BySession(Sid), Rows);
+          if Row >= 0 then
+            RenderChatFrom(Row);
+        end;
+      liveEndRefetch:
+        VoiceLiveAppendSaved(Sid, Rows);
+    else
+      VoiceLiveSaveTurns('', AppendRows(Owner, Rows));
+    end;
     FLiveUIdx := -1;
     FLiveAIdx := -1;
     Exit;
@@ -50417,22 +50447,74 @@ begin
       NewSid: string;
     begin
       NewSid := Sid;
+      Code := 0;
       try
+        { a saved chat is PUT, never made again: a 409 (a turn holding it)
+          must not fork it into a second chat }
         if NewSid <> '' then
-        begin
           HttpText(Base, Token, NewSid, 'PUT', '/v1/sessions/' + UrlEncode(NewSid),
-            Body, 'application/json', 'application/json', Code);
-          if Code = 409 then
-            NewSid := '';
-        end;
-        if NewSid = '' then
+            Body, 'application/json', 'application/json', Code)
+        else
           HttpText(Base, Token, '', 'POST', '/v1/sessions', Body,
             'application/json', 'application/json', Code);
       except
+        Code := 0;
       end;
       TThread.Queue(nil,
         procedure
         begin
+          if not IsHttpOk(Code) then
+            ComposerNotice('A live turn said in another chat could not be saved there.');
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveAppendSaved(const Sid: string;
+  const Rows: TArray<TChatTurn>);
+(* A Live turn's rows for a saved chat that is not open and has no turn
+   running: its turns as the gateway holds them now, then the rows, PUT
+   back. Not the snapshot from when the Live turn began, which a turn sent
+   there since would have outdated. *)
+var
+  Base, Token, S: string;
+  Said: TArray<TChatTurn>;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  { locals, for the thread to hold }
+  S := Sid;
+  Said := Copy(Rows, 0, Length(Rows));
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text: string;
+      Saved: TArray<TChatTurn>;
+    begin
+      Code := 0;
+      try
+        Text := HttpText(Base, Token, S, 'GET', '/v1/sessions/' + UrlEncode(S),
+          '', '', 'application/json', Code);
+        if IsHttpOk(Code) then
+        begin
+          Saved := ParseSessionTurns(Text);
+          HttpText(Base, Token, S, 'PUT', '/v1/sessions/' + UrlEncode(S),
+            BuildSessionPayload(AppendRows(Saved, Said)), 'application/json',
+            'application/json', Code);
+        end;
+      except
+        Code := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if not IsHttpOk(Code) then
+            ComposerNotice('A live turn said in another chat could not be saved there.')
+          { opened again meanwhile, idle: shown as saved, so its next Send
+            carries the rows }
+          else if (FActiveSessionId = S) and not FSending and (FLiveTurnGen < 0) then
+            LoadSession(S);
           LoadSessions;
         end);
     end);
@@ -51468,11 +51550,12 @@ begin
   (* Files still going up: the message waits for them (the web's ready()),
      and goes by itself once the last one is there (AttachUploadDone). One
      that failed holds it until it is removed. *)
-  FAttachSendPending := False;
+  FAttachPending := TrayPendingNone;
   if (FAttachments <> nil) and (FAttachments.Count > 0) and
     (TraySendState(FAttachments.ToArray) <> traySendNow) then
   begin
-    FAttachSendPending := TraySendState(FAttachments.ToArray) = traySendWait;
+    if TraySendState(FAttachments.ToArray) = traySendWait then
+      FAttachPending := TrayPendingArm(FActiveSessionId, FChatGen);
     SetStatus(TraySendNote(FAttachments.ToArray));
     UpdateComposerState;
     Exit;
@@ -51837,6 +51920,22 @@ begin
     Tools := ToolDetailsText;
   end;
   E := FRuns.Finish(Run, ReplyText, Tools);
+  (* A Live turn's rows were put in this chat while the turn ran: the
+     turn's own save sent what it was given at the start, so the chat is
+     saved again with them -- unless a queued message goes next, whose turn
+     sends (and saves) them. A failed turn's reply is not kept: the rows go
+     after what the gateway holds. *)
+  if Run.AsideSave and (Run.Queue.Count = 0) and (Run.SessionId <> '') then
+  begin
+    if ErrorText <> '' then
+      VoiceLiveAppendSaved(Run.SessionId, Run.AsideRows)
+    else if E.Shown then
+      VoiceLiveSaveTurns(Run.SessionId, SnapshotTurns)
+    else
+      VoiceLiveSaveTurns(Run.SessionId, Run.Turns);
+  end;
+  Run.AsideSave := False;
+  Run.AsideRows := nil;
   if E.Shown then
   begin
     FChatSpawnTimer.Enabled := False;

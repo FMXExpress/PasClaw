@@ -240,6 +240,28 @@ begin
     'percent-encoded UTF-8: ' + TrayUploadPath('desktop-a b', 'r' + #$C3#$A9 + 'sum' + #$C3#$A9 + ' 1.pdf'));
 end;
 
+procedure TestPending;
+var
+  P: TTrayPending;
+begin
+  WriteLn('a Send waiting for uploads, and the chat it was pressed in');
+  P := TrayPendingNone;
+  Check(TrayPendingNext(P, 'A', 1, traySendNow) = trayPendingHold, 'nothing armed: nothing goes');
+  P := TrayPendingArm('A', 1);
+  Check(TrayPendingNext(P, 'A', 1, traySendWait) = trayPendingHold, 'still uploading: waits');
+  Check(TrayPendingNext(P, 'A', 1, traySendNow) = trayPendingSend, 'all in, same chat: sends');
+  Check(TrayPendingNext(P, 'A', 1, traySendRefuse) = trayPendingRefused, 'one failed: refused');
+  Check(TrayPendingNext(P, 'B', 2, traySendNow) = trayPendingMoved, 'another chat opened: not sent');
+  Check(TrayPendingNext(P, 'A', 3, traySendNow) = trayPendingMoved,
+    'left and opened again: not sent (the web compares the turns too)');
+  Check(TrayPendingNext(P, 'B', 1, traySendNow) = trayPendingMoved, 'another id, same generation: not sent');
+  P := TrayPendingArm('', 4);
+  Check(TrayPendingNext(P, 'C', 4, traySendNow) = trayPendingSend,
+    'a new chat that got its id meanwhile is the same chat');
+  Check(TrayPendingNext(P, '', 5, traySendNow) = trayPendingMoved, 'New chat pressed: not sent');
+  Check(Pos('Press Send to send it here', TRAY_MOVED_NOTE) > 0, 'the web''s notice');
+end;
+
 procedure TestProjects;
 var
   Field, Count: Integer;
@@ -574,6 +596,7 @@ var
   Base, Token: string;
 begin
   TestTray;
+  TestPending;
   TestProjects;
   Base := GetEnvironmentVariable('STUDIO_FILES_GW');
   Token := GetEnvironmentVariable('STUDIO_FILES_TOKEN');

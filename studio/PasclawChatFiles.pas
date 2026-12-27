@@ -87,6 +87,33 @@ function TraySendState(const Items: array of TTrayItem): TTraySend;
 { Why Send did not go, for the status line; '' for traySendNow. }
 function TraySendNote(const Items: array of TTrayItem): string;
 
+(* A Send that waits for its uploads belongs to the chat it was pressed in,
+   as the web's submit does (it notes activeSessionId and the turns, awaits
+   ready(), and sends nothing if another conversation was opened
+   meanwhile; the composer stays, with a notice). Gen is the form's chat
+   generation (FChatGen), raised by every chat switch; a new chat given its
+   id in the meantime is still the same chat. *)
+type
+  TTrayPending = record
+    Armed: Boolean;
+    SessionId: string;
+    Gen: Integer;
+  end;
+  TTrayPendingGo = (
+    trayPendingHold,      { nothing armed, or still uploading }
+    trayPendingSend,      { the uploads are in: Send now }
+    trayPendingRefused,   { one failed: not sent, its chip says why }
+    trayPendingMoved);    { another chat is open: not sent }
+
+const
+  TRAY_MOVED_NOTE = 'Not sent: another conversation was opened while the ' +
+    'files were uploading. Press Send to send it here.';
+
+function TrayPendingArm(const SessionId: string; Gen: Integer): TTrayPending;
+function TrayPendingNone: TTrayPending;
+function TrayPendingNext(const P: TTrayPending; const SessionId: string;
+  Gen: Integer; State: TTraySend): TTrayPendingGo;
+
 { The outgoing message: the attachment blocks, then what was typed. }
 function TrayCompose(const Items: array of TTrayItem; const Typed: string): string;
 
@@ -308,6 +335,37 @@ begin
     Result := traySendWait
   else
     Result := traySendNow;
+end;
+
+function TrayPendingArm(const SessionId: string; Gen: Integer): TTrayPending;
+begin
+  Result.Armed := True;
+  Result.SessionId := SessionId;
+  Result.Gen := Gen;
+end;
+
+function TrayPendingNone: TTrayPending;
+begin
+  Result.Armed := False;
+  Result.SessionId := '';
+  Result.Gen := 0;
+end;
+
+function TrayPendingNext(const P: TTrayPending; const SessionId: string;
+  Gen: Integer; State: TTraySend): TTrayPendingGo;
+begin
+  if not P.Armed then
+    Exit(trayPendingHold);
+  if (Gen <> P.Gen) or ((P.SessionId <> '') and (SessionId <> P.SessionId)) then
+    Exit(trayPendingMoved);
+  case State of
+    traySendNow:
+      Result := trayPendingSend;
+    traySendRefuse:
+      Result := trayPendingRefused;
+  else
+    Result := trayPendingHold;
+  end;
 end;
 
 function TraySendNote(const Items: array of TTrayItem): string;

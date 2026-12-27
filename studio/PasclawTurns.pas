@@ -77,6 +77,10 @@ type
     BgNote: string;
     BgNoteErr: Boolean;
     BgNoteUntil: TDateTime;
+    { rows said aside (a Gemini Live turn) were put in this chat while the
+      turn ran: the chat is saved again once it ends (AddAside) }
+    AsideSave: Boolean;
+    AsideRows: TArray<TChatTurn>;  { those rows, for a turn that failed }
     { what the turn was sent with: a queued message goes the same way when
       its chat is not on screen }
     Base, Token, SystemPrompt, Model, Mode, Temperature, MaxTokens,
@@ -130,8 +134,37 @@ type
     procedure Release(Run: TChatRun);
     { closing Studio: every turn is told to stop }
     procedure AbortAll;
+    (* Rows said aside in the run's chat while its turn runs (a Gemini Live
+       turn begun there before this one was sent): put before the turn's
+       own question, in the view if the chat is on screen, else in the
+       run's copy, and AsideSave set. The view's first row changed, or -1
+       (not on screen, or nothing added). *)
+    function AddAside(Run: TChatRun; const Rows: array of TChatTurn): Integer;
     property Shown: TChatRun read FShown;
   end;
+
+  (* Where a Gemini Live turn that has ended is kept:
+       liveEndOpen    - the chat it began in is still open (the same view):
+                        its rows go on screen and the chat is saved;
+       liveEndRun     - that chat has a turn running (on screen again or
+                        not): its rows go into that run (AddAside), and the
+                        chat is saved when the turn ends;
+       liveEndRefetch - a saved chat, not open, nothing running: its saved
+                        turns are read again and the rows added after them
+                        (never the snapshot from when the Live turn began,
+                        which a turn since would have outdated);
+       liveEndNew     - a new chat never saved: made with the rows. *)
+  TLiveEnd = (liveEndOpen, liveEndRun, liveEndRefetch, liveEndNew);
+
+function LiveEndPlace(const SessionId: string; SameView, Running: Boolean): TLiveEnd;
+{ Rows before the last user turn (the question of the turn in flight); at
+  the end when there is none. The index of the first row put in, or -1. }
+function InsertAside(var Turns: TArray<TChatTurn>;
+  const Rows: array of TChatTurn): Integer;
+function InsertAsideIn(List: TChatTurnList; const Rows: array of TChatTurn): Integer;
+{ Turns, then Rows }
+function AppendRows(const Turns: TArray<TChatTurn>;
+  const Rows: array of TChatTurn): TArray<TChatTurn>;
 
 { The chat's last reply given its text (or its tool events); a chat with
   none gets one. The index changed. }
@@ -220,6 +253,77 @@ begin
       List[I] := T;
       Exit(I);
     end;
+end;
+
+function LiveEndPlace(const SessionId: string; SameView, Running: Boolean): TLiveEnd;
+begin
+  if SameView then
+    Result := liveEndOpen
+  else if SessionId = '' then
+    Result := liveEndNew
+  else if Running then
+    Result := liveEndRun
+  else
+    Result := liveEndRefetch;
+end;
+
+function LastUserAt(const Turns: TArray<TChatTurn>): Integer;
+var
+  I: Integer;
+begin
+  for I := High(Turns) downto 0 do
+    if SameText(Turns[I].Role, 'user') then
+      Exit(I);
+  Result := Length(Turns);
+end;
+
+function InsertAside(var Turns: TArray<TChatTurn>;
+  const Rows: array of TChatTurn): Integer;
+var
+  At, I, N: Integer;
+begin
+  Result := -1;
+  N := Length(Rows);
+  if N = 0 then
+    Exit;
+  At := LastUserAt(Turns);
+  SetLength(Turns, Length(Turns) + N);
+  for I := High(Turns) downto At + N do
+    Turns[I] := Turns[I - N];
+  for I := 0 to N - 1 do
+    Turns[At + I] := Rows[I];
+  Result := At;
+end;
+
+function InsertAsideIn(List: TChatTurnList; const Rows: array of TChatTurn): Integer;
+var
+  At, I: Integer;
+begin
+  Result := -1;
+  if Length(Rows) = 0 then
+    Exit;
+  At := List.Count;
+  for I := List.Count - 1 downto 0 do
+    if SameText(List[I].Role, 'user') then
+    begin
+      At := I;
+      Break;
+    end;
+  for I := 0 to High(Rows) do
+    List.Insert(At + I, Rows[I]);
+  Result := At;
+end;
+
+function AppendRows(const Turns: TArray<TChatTurn>;
+  const Rows: array of TChatTurn): TArray<TChatTurn>;
+var
+  I, N: Integer;
+begin
+  Result := Copy(Turns, 0, Length(Turns));
+  N := Length(Result);
+  SetLength(Result, N + Length(Rows));
+  for I := 0 to High(Rows) do
+    Result[N + I] := Rows[I];
 end;
 
 { TChatRun }
@@ -438,6 +542,19 @@ begin
   if Run = FShown then
     FShown := nil;
   FRuns.Remove(Run);
+end;
+
+function TChatRuns.AddAside(Run: TChatRun; const Rows: array of TChatTurn): Integer;
+begin
+  Result := -1;
+  if (Run = nil) or Run.Discard or Run.Done or (Length(Rows) = 0) then
+    Exit;
+  Run.AsideSave := True;
+  Run.AsideRows := AppendRows(Run.AsideRows, Rows);
+  if Run = FShown then
+    Result := InsertAsideIn(FView, Rows)
+  else
+    InsertAside(Run.Turns, Rows);
 end;
 
 procedure TChatRuns.AbortAll;

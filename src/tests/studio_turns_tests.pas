@@ -348,6 +348,76 @@ begin
   end;
 end;
 
+procedure TestLiveAside;
+(* A Gemini Live turn begun in chat A ends after A was left: where its
+   rows go, and that a turn running in A carries them. *)
+var
+  View: TChatTurnList;
+  Runs: TChatRuns;
+  R: TChatRun;
+  T: TArray<TChatTurn>;
+  Rows: array of TChatTurn;
+  E: TRunEnd;
+begin
+  WriteLn('a Live turn ending in a chat that is not open');
+  Check(LiveEndPlace('A', True, True) = liveEndOpen, 'the same view: on screen');
+  Check(LiveEndPlace('', False, False) = liveEndNew, 'a new chat never saved: made');
+  Check(LiveEndPlace('A', False, True) = liveEndRun, 'a turn runs in A: into that run');
+  Check(LiveEndPlace('A', False, False) = liveEndRefetch,
+    'A idle and not open: its saved turns read again, not the old snapshot');
+  SetLength(Rows, 2);
+  Rows[0] := ChatTurn('user', 'said');
+  Rows[1] := ChatTurn('assistant', 'answered');
+  { the helpers }
+  T := nil;
+  CheckEq(IntToStr(InsertAside(T, Rows)), '0', 'no turns: the rows alone');
+  SetLength(T, 0);
+  T := [ChatTurn('user', 'a1'), ChatTurn('assistant', 'A one'),
+    ChatTurn('user', 'a2'), ChatTurn('assistant', '')];
+  CheckEq(IntToStr(InsertAside(T, Rows)), '2', 'before the turn in flight');
+  CheckEq(T[2].Text + '|' + T[3].Text + '|' + T[4].Text + '|' + T[5].Role,
+    'said|answered|a2|assistant', 'the turn''s question and reply stay last');
+  T := AppendRows([ChatTurn('user', 'x'), ChatTurn('assistant', 'X')], Rows);
+  CheckEq(IntToStr(Length(T)) + ' ' + LastOf(T), '4 assistant:answered',
+    'refetched turns, then the rows');
+  View := TChatTurnList.Create;
+  Runs := TChatRuns.Create(View);
+  try
+    { A's turn runs off screen }
+    Show(View, [ChatTurn('user', 'a1'), ChatTurn('assistant', 'A one')]);
+    Asked(View, 'a2');
+    R := Runs.Start('A');
+    Runs.Leave;
+    Show(View, [ChatTurn('user', 'b1'), ChatTurn('assistant', 'B one')]);
+    CheckEq(IntToStr(Runs.AddAside(R, Rows)), '-1', 'off screen: no row of the view');
+    Check(R.AsideSave, 'the chat is to be saved again when its turn ends');
+    CheckEq(IntToStr(Length(R.AsideRows)) + ' ' + LastOf(R.AsideRows), '2 assistant:answered',
+      'and the rows kept by themselves, for a turn that fails');
+    CheckEq(IntToStr(View.Count), '2', 'B on screen untouched');
+    Runs.SetText(R, 'A two');
+    E := Runs.Finish(R, 'A two', '');
+    Check(not E.Shown, 'A''s turn ended off screen');
+    CheckEq(IntToStr(Length(R.Turns)), '6', 'A''s copy: its turns, the Live rows, the turn');
+    CheckEq(R.Turns[2].Text + '|' + R.Turns[3].Text + '|' + R.Turns[4].Text +
+      '|' + R.Turns[5].Text, 'said|answered|a2|A two',
+      'the Live rows kept, and the reply still goes to the turn''s own row');
+    Runs.Release(R);
+    { A on screen again with a turn running: the rows go into the view }
+    Show(View, [ChatTurn('user', 'a1'), ChatTurn('assistant', 'A one')]);
+    Asked(View, 'a3');
+    R := Runs.Start('A');
+    CheckEq(IntToStr(Runs.AddAside(R, Rows)), '2', 'on screen: the view''s row 2');
+    Runs.SetText(R, 'A three');
+    CheckEq(View[2].Text + '|' + View[4].Text + '|' + LastText(View),
+      'said|a3|assistant:A three', 'the view: rows, then the turn streaming');
+    R.Discard := True;
+    CheckEq(IntToStr(Runs.AddAside(R, Rows)), '-1', 'a deleted chat takes none');
+  finally
+    Runs.Free;
+    View.Free;
+  end;
+end;
+
 procedure TestHelpers;
 var
   T: TArray<TChatTurn>;
@@ -371,6 +441,7 @@ begin
   TestDeleted;
   TestAdoptAndResume;
   TestHelpers;
+  TestLiveAside;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');
