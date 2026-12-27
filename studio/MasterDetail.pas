@@ -22,6 +22,9 @@ uses
   PasclawSearchUpdate,   { search inside messages; Settings' updates }
   PasclawMcpForm,   { the MCP tab's tool form and result blocks, without FMX }
   PasclawPresets,   { prompt presets in the ini, and base64 }
+  PasclawChatFiles,   { the composer's files: text inlined, the rest uploaded }
+  PasclawProjects,    { New app and Projects from the chat }
+  PasclawClipFiles,   { Explorer's copied files, for the composer's paste }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
@@ -137,10 +140,8 @@ type
     PinnedAt: Int64;
   end;
 
-  TChatAttachment = record
-    Name: string;
-    Content: string;
-  end;
+  { A file in the composer before Send: PasclawChatFiles's tray item. }
+  TChatAttachment = TTrayItem;
 
   { One part of the next turn's context, as POST /v1/context counts it. }
   TContextPart = record
@@ -525,6 +526,30 @@ type
     FAppsOrigin: string;
     FAppsOriginKnown: Boolean;
     FAppPollTimer: TTimer;
+    { The composer's uploads, the next attachment's id and pasted file's
+      number, and a Send that waits for the uploads to finish. }
+    FAttachUploader: TTrayUploader;
+    FAttachNextId: Integer;
+    FAttachPasteN: Integer;
+    FAttachSendPending: Boolean;
+    { New app and Projects: one sheet at a time over the chat (the web's
+      rc-sheets), made the first time it opens. }
+    FAppSheetHost: TLayout;
+    FAppSheet: TRectangle;
+    FAppSheetMode: Integer;
+    FAppSheetTitle: TLabel;
+    FAppSheetNewBtn: TButton;
+    FAppSheetSub: TLabel;
+    FNewAppBox: TLayout;
+    FNewAppName: TEdit;
+    FNewAppIdea: TMemo;
+    FNewAppErr: TLabel;
+    FNewAppGo: TButton;
+    FProjectsBox: TVertScrollBox;
+    FProjectsNote: TLabel;
+    FProjectsSeq: Integer;
+    FAppProjectsButton: TButton;
+    FAppNewButton: TButton;
     { The Background tab: every chat's background jobs, the one open. }
     FBgList: TListBox;
     FBgJobs: TBgJobs;
@@ -1712,6 +1737,35 @@ type
     procedure AppRunClick(Sender: TObject);
     procedure AppPollTick(Sender: TObject);
     procedure AppPaneRefresh(Reload: Boolean);
+    { the composer's files: picked, dropped, pasted; their uploads }
+    procedure AddAttachFiles(const Files: array of string);
+    procedure AddAttachItem(const It: TChatAttachment; NeedsUpload: Boolean);
+    function AttachPaste: Boolean;
+    procedure AttachUploadProgress(Id, Percent: Integer);
+    procedure AttachUploadDone(Id: Integer; Ok: Boolean; const Path, Err: string);
+    procedure AttachSweep;
+    procedure ChatFilesDragOver(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF; var Operation: TDragOperation);
+    procedure ChatFilesDragDrop(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF);
+    { New app and Projects }
+    procedure AppSheetOpen(Mode: Integer);
+    procedure AppSheetClose;
+    procedure AppSheetBuild;
+    procedure AppSheetPlace;
+    procedure AppSheetHostResize(Sender: TObject);
+    procedure AppSheetCloseClick(Sender: TObject);
+    procedure AppSheetNewClick(Sender: TObject);
+    procedure AppSheetProjectsClick(Sender: TObject);
+    procedure NewAppGoClick(Sender: TObject);
+    procedure NewAppChange(Sender: TObject);
+    procedure NewAppIdeaKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
+      Shift: TShiftState);
+    procedure ProjectsLoad;
+    procedure ProjectRowClick(Sender: TObject);
+    procedure OpenProject(const Slug, NewIdea: string);
+    function ProjectChatBody(const Base, Token, SessionId: string;
+      const Turns: TArray<TChatTurn>; const Body: string): string;
     procedure AppShowUrl(const Url: string; Force: Boolean);
     procedure AppHideBrowser;
     procedure AppSyncBrowser;
@@ -2343,6 +2397,7 @@ uses
   {$IFDEF MSWINDOWS}
   FMX.Platform.Win,   { FormToHWND: the hotkey's bar brings this window forward }
   {$ENDIF}
+  FMX.Surfaces,   { TBitmapSurface: a picture pasted into the composer }
   PasClaw.Client.Api;   { the gateway's config, for Local models' "Use for chats" }
 
 {$R *.fmx}
@@ -3907,6 +3962,9 @@ begin
     normally once it exists. }
   ReadIconButtonsPreference;
   FAttachments := TList<TChatAttachment>.Create;
+  FAttachUploader := TTrayUploader.Create;
+  FAttachUploader.OnProgress := AttachUploadProgress;
+  FAttachUploader.OnDone := AttachUploadDone;
   FQueuedPrompts := TQueue<string>.Create;
   FEndpointBodyMemos := TDictionary<string, TMemo>.Create;
   FEndpointEdits := TDictionary<string, TEdit>.Create;
@@ -4072,6 +4130,7 @@ begin
   end;
   SaveLocalSettings;
   FQueuedPrompts.Free;
+  FAttachUploader.Free;
   FAttachments.Free;
   FThinkNoModels.Free;
   FTurns.Free;
@@ -8420,6 +8479,9 @@ begin
   ChatMain := TLayout.Create(Self);
   ChatMain.Parent := Tab;
   ChatMain.Align := TAlignLayout.Client;
+  { New app and Projects open over the conversation, under its toolbar }
+  FAppSheetHost := ChatMain;
+  ChatMain.OnResize := AppSheetHostResize;
   BuildChatDetails(Tab);
 
   TopLine := TLayout.Create(Self);
@@ -8575,6 +8637,25 @@ begin
   AppRow.Parent := FAppPane;
   AppRow.Align := TAlignLayout.Top;
   AppRow.Height := ROW_BAR;
+
+  { the web App pane head's New app and Projects, at its right end }
+  FAppNewButton := TButton.Create(Self);
+  FAppNewButton.Parent := AppRow;
+  FAppNewButton.Align := TAlignLayout.Right;
+  FAppNewButton.Width := BTN_W_M;
+  FAppNewButton.OnClick := AppSheetNewClick;
+  SetControlMargins(FAppNewButton, GAP_S, 0, 0, 0);
+  SetIconButton(FAppNewButton, 'addtoolbutton',
+    'New app: name it, say what it should do, and the agent builds it', 'New app');
+
+  FAppProjectsButton := TButton.Create(Self);
+  FAppProjectsButton.Parent := AppRow;
+  FAppProjectsButton.Align := TAlignLayout.Right;
+  FAppProjectsButton.Width := BTN_W_M;
+  FAppProjectsButton.OnClick := AppSheetProjectsClick;
+  SetControlMargins(FAppProjectsButton, GAP_S, 0, 0, 0);
+  SetIconButton(FAppProjectsButton, 'listtoolbutton',
+    'Projects: open another project''s conversation', 'Projects');
 
   FAppReloadButton := TButton.Create(Self);
   FAppReloadButton.Parent := AppRow;
@@ -8985,6 +9066,19 @@ begin
   FPromptMemo.OnApplyStyleLookup := ClearStyleFrame;
   FPromptMemo.OnEnter := PromptMemoEnter;
   FPromptMemo.OnExit := PromptMemoExit;
+  (* Files dropped on the composer or the conversation attach, as the web's
+     chat takes a drop anywhere on it; text dragged inside the box stays
+     the memo's own (ChatFilesDragOver takes only a drag carrying files). *)
+  FPromptMemo.OnDragOver := ChatFilesDragOver;
+  FPromptMemo.OnDragDrop := ChatFilesDragDrop;
+  FComposerLayout.OnDragOver := ChatFilesDragOver;
+  FComposerLayout.OnDragDrop := ChatFilesDragDrop;
+  FAttachmentStrip.OnDragOver := ChatFilesDragOver;
+  FAttachmentStrip.OnDragDrop := ChatFilesDragDrop;
+  FChatScroll.OnDragOver := ChatFilesDragOver;
+  FChatScroll.OnDragDrop := ChatFilesDragDrop;
+  FChatFlow.OnDragOver := ChatFilesDragOver;
+  FChatFlow.OnDragDrop := ChatFilesDragDrop;
 
   FSlashPopup := TPopup.Create(Self);
   FSlashPopup.Parent := Composer;
@@ -23976,8 +24070,9 @@ begin
       CountText := IntToStr(FSideCronCount);
     Row(SIDE_NAV_CRON, GLYPH_CLOCK, 'Scheduled jobs', 'Cron', CountText,
       'Scheduled jobs: skills that run on their own, on a schedule. Opens the Cron tab.');
-    Row(SIDE_NAV_PROJECTS, GLYPH_FOLDER, 'Projects', 'Teams', '',
-      'Projects: the boards the agent teams work on. Opens the Teams tab.');
+    Row(SIDE_NAV_PROJECTS, GLYPH_FOLDER, 'Projects', '', '',
+      'Projects: open a project''s conversation and its app (the boards are ' +
+      'on the Teams tab)');
   end;
 
   { a hairline under the block, as the web's }
@@ -24034,7 +24129,8 @@ begin
       if SelectTabByText('Cron') then
         CronRefreshClick(nil);
     SIDE_NAV_PROJECTS:
-      SelectTabByText('Teams');
+      { the web's Projects entry: the project picker over the chat }
+      AppSheetOpen(2);
   end;
   if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Drawer) then
     SetSidebarVisible(False, False);
@@ -24952,6 +25048,554 @@ begin
           AppPaneRefresh(True);
         end);
     end);
+end;
+
+{ ---- New app and Projects (the web chat's rc-sheets) ----
+  One sheet at a time, over the conversation under its toolbar: New app
+  makes a project (POST /v1/projects), opens its conversation (desktop-
+  <slug>, the desktops' name for it) with its app beside it, and sends the
+  idea as the first message -- the agent builds the app with the project
+  tool while the pane shows it being written. Projects lists them; a row
+  opens that project's conversation and its app. Opened from the App
+  pane's head and the sessions column's Projects entry. }
+
+const
+  APP_SHEET_NEW = 1;
+  APP_SHEET_PROJECTS = 2;
+
+procedure TMasterDetailForm.AppSheetBuild;
+var
+  Head, Row: TLayout;
+  Btn: TButton;
+
+  function AddCap(Host: TFmxObject; const Text: string): TLabel;
+  begin
+    Result := TLabel.Create(Self);
+    Result.Parent := Host;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Height := ROW_TEXT - 2;
+    Result.Text := Text;
+    StyleLabel(Result, UI_CHROME_TEXT, TXT_BODY, False);
+    SetControlMargins(Result, 0, GAP_S, 0, 2);
+  end;
+
+begin
+  if (FAppSheet <> nil) or (FAppSheetHost = nil) then
+    Exit;
+  FAppSheet := TRectangle.Create(Self);
+  FAppSheet.Parent := FAppSheetHost;
+  FAppSheet.Position.Y := 100000;   { under the toolbar and the shell line }
+  FAppSheet.Align := TAlignLayout.Top;
+  FAppSheet.Visible := False;
+  StyleChromeRect(FAppSheet, UI_PANEL, UI_BORDER, 10, False);
+  SetControlPadding(FAppSheet, 14, 10, 10, 12);
+  SetControlMargins(FAppSheet, 10, GAP_S, 10, GAP_XS);
+
+  Head := TLayout.Create(Self);
+  Head.Parent := FAppSheet;
+  StackTop(Head);
+  Head.Align := TAlignLayout.Top;
+  Head.Height := 30;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Head;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := 60;
+  Btn.OnClick := AppSheetCloseClick;
+  SetIconButton(Btn, 'closetoolbutton', 'Close (Esc)', 'Close');
+
+  FAppSheetNewBtn := TButton.Create(Self);
+  FAppSheetNewBtn.Parent := Head;
+  FAppSheetNewBtn.Align := TAlignLayout.Right;
+  FAppSheetNewBtn.Width := BTN_W_M;
+  FAppSheetNewBtn.Hint := 'New app: name it, say what it should do, and the agent builds it';
+  FAppSheetNewBtn.ShowHint := True;
+  FAppSheetNewBtn.TagString := 'noicon';
+  FAppSheetNewBtn.OnClick := AppSheetNewClick;
+  SetIconLabel(FAppSheetNewBtn, 'addiconbutton', 'New app');
+  SetControlMargins(FAppSheetNewBtn, GAP_S, 0, GAP_S, 0);
+
+  FAppSheetTitle := TLabel.Create(Self);
+  FAppSheetTitle.Parent := Head;
+  FAppSheetTitle.Align := TAlignLayout.Client;
+  FAppSheetTitle.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FAppSheetTitle, UI_TEXT, TXT_TITLE, True);
+
+  { ---- New app ---- }
+  FNewAppBox := TLayout.Create(Self);
+  FNewAppBox.Parent := FAppSheet;
+  FNewAppBox.Align := TAlignLayout.Client;
+
+  FAppSheetSub := TLabel.Create(Self);
+  FAppSheetSub.Parent := FNewAppBox;
+  StackTop(FAppSheetSub);
+  FAppSheetSub.Align := TAlignLayout.Top;
+  FAppSheetSub.Height := 34;
+  FAppSheetSub.WordWrap := True;
+  FAppSheetSub.TextSettings.VertAlign := TTextAlign.Leading;
+  FAppSheetSub.Text := NewAppSubText;
+  StyleLabel(FAppSheetSub, UI_MUTED, TXT_BODY, False);
+
+  AddCap(FNewAppBox, 'Name');
+  FNewAppName := TEdit.Create(Self);
+  FNewAppName.Parent := FNewAppBox;
+  StackTop(FNewAppName);
+  FNewAppName.Align := TAlignLayout.Top;
+  FNewAppName.Height := H_INPUT + 2;
+  FNewAppName.MaxLength := NewAppNameMax;
+  FNewAppName.TextPrompt := 'Packing list';
+  FNewAppName.OnChangeTracking := NewAppChange;
+  FNewAppName.OnKeyDown := NewAppIdeaKeyDown;
+
+  AddCap(FNewAppBox, 'What should it do?');
+  FNewAppIdea := TMemo.Create(Self);
+  FNewAppIdea.Parent := FNewAppBox;
+  StackTop(FNewAppIdea);
+  FNewAppIdea.Align := TAlignLayout.Top;
+  FNewAppIdea.Height := 78;
+  FNewAppIdea.WordWrap := True;
+  FNewAppIdea.TextPrompt := 'A checklist for trips, grouped by bag, that remembers what I ticked.';
+  FNewAppIdea.OnChangeTracking := NewAppChange;
+  FNewAppIdea.OnKeyDown := NewAppIdeaKeyDown;
+
+  FNewAppErr := TLabel.Create(Self);
+  FNewAppErr.Parent := FNewAppBox;
+  StackTop(FNewAppErr);
+  FNewAppErr.Align := TAlignLayout.Top;
+  FNewAppErr.Height := ROW_TEXT;
+  FNewAppErr.WordWrap := True;
+  StyleLabel(FNewAppErr, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FNewAppErr, 0, GAP_XS, 0, 0);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := FNewAppBox;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := 32;
+
+  FNewAppGo := TButton.Create(Self);
+  FNewAppGo.Parent := Row;
+  FNewAppGo.Align := TAlignLayout.Right;
+  FNewAppGo.Text := 'Create and build';
+  FNewAppGo.Width := ButtonFitW(BTN_W_M, Ceil(MeasuredWidth(FNewAppGo.Text, 12.5, True)), 28);
+  FNewAppGo.Hint := 'Make the project, open its conversation and send what it should do (Ctrl+Enter)';
+  FNewAppGo.ShowHint := True;
+  FNewAppGo.OnClick := NewAppGoClick;
+  StyleButton(FNewAppGo, True);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Text := 'Cancel';
+  Btn.Width := ButtonFitW(BTN_W_S, Ceil(MeasuredWidth(Btn.Text, 12)), 28);
+  Btn.OnClick := AppSheetCloseClick;
+  SetControlMargins(Btn, 0, 0, GAP_S, 0);
+  StyleButton(Btn, False);
+
+  { ---- Projects ---- }
+  FProjectsNote := TLabel.Create(Self);
+  FProjectsNote.Parent := FAppSheet;
+  StackTop(FProjectsNote);
+  FProjectsNote.Align := TAlignLayout.Top;
+  FProjectsNote.Height := ROW_TEXT;
+  FProjectsNote.Visible := False;
+  StyleLabel(FProjectsNote, UI_MUTED, TXT_BODY, False);
+
+  FProjectsBox := TVertScrollBox.Create(Self);
+  FProjectsBox.Parent := FAppSheet;
+  FProjectsBox.Align := TAlignLayout.Client;
+  FProjectsBox.ShowScrollBars := True;
+  FProjectsBox.Visible := False;
+  SetControlMargins(FProjectsBox, 0, GAP_XS, 0, 0);
+end;
+
+procedure TMasterDetailForm.AppSheetPlace;
+var
+  W, M: Single;
+  Rows: Integer;
+begin
+  if (FAppSheet = nil) or (FAppSheetHost = nil) or not FAppSheet.Visible then
+    Exit;
+  { the chat's reading measure, centred, as the web's sheet sits in its
+    column; the whole width less the gutters on a narrow window }
+  W := FAppSheetHost.Width;
+  M := Max(10.0, (W - 620) / 2);
+  FAppSheet.Margins.Left := M;
+  FAppSheet.Margins.Right := M;
+  if FAppSheetMode = APP_SHEET_NEW then
+  begin
+    if W - 2 * M < 460 then
+      FAppSheetSub.Height := 52
+    else
+      FAppSheetSub.Height := 34;
+    FAppSheet.Height := 30 + FAppSheetSub.Height + 2 * (ROW_TEXT + GAP_S) +
+      H_INPUT + 2 + 78 + ROW_TEXT + GAP_XS + 32 + 30;
+  end
+  else
+  begin
+    Rows := 0;
+    if FProjectsBox <> nil then
+      Rows := FProjectsBox.Content.ChildrenCount;
+    FAppSheet.Height := Min(360.0, 30 + ROW_TEXT + 26 + Max(1, Rows) * 50.0);
+    if (FAppSheetHost.Height > 0) and (FAppSheet.Height > FAppSheetHost.Height * 0.6) then
+      FAppSheet.Height := Max(160.0, FAppSheetHost.Height * 0.6);
+  end;
+end;
+
+procedure TMasterDetailForm.AppSheetHostResize(Sender: TObject);
+begin
+  AppSheetPlace;
+end;
+
+procedure TMasterDetailForm.AppSheetOpen(Mode: Integer);
+begin
+  SelectTabByText('Chat');
+  AppSheetBuild;
+  if FAppSheet = nil then
+    Exit;
+  { the same button again puts it away, as the web's does }
+  if FAppSheet.Visible and (FAppSheetMode = Mode) then
+  begin
+    AppSheetClose;
+    Exit;
+  end;
+  FAppSheetMode := Mode;
+  FNewAppBox.Visible := Mode = APP_SHEET_NEW;
+  FProjectsNote.Visible := Mode = APP_SHEET_PROJECTS;
+  FProjectsBox.Visible := Mode = APP_SHEET_PROJECTS;
+  FAppSheetNewBtn.Visible := Mode = APP_SHEET_PROJECTS;
+  if Mode = APP_SHEET_NEW then
+    FAppSheetTitle.Text := 'New app'
+  else
+    FAppSheetTitle.Text := 'Projects';
+  FAppSheet.Visible := True;
+  AppSheetPlace;
+  if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Drawer) then
+    SetSidebarVisible(False, False);
+  if Mode = APP_SHEET_NEW then
+  begin
+    FNewAppErr.Text := '';
+    FNewAppGo.Enabled := True;
+    FNewAppName.SetFocus;
+  end
+  else
+    ProjectsLoad;
+end;
+
+procedure TMasterDetailForm.AppSheetClose;
+begin
+  if FAppSheet <> nil then
+    FAppSheet.Visible := False;
+  FAppSheetMode := 0;
+end;
+
+procedure TMasterDetailForm.AppSheetCloseClick(Sender: TObject);
+begin
+  AppSheetClose;
+end;
+
+procedure TMasterDetailForm.AppSheetNewClick(Sender: TObject);
+begin
+  AppSheetOpen(APP_SHEET_NEW);
+end;
+
+procedure TMasterDetailForm.AppSheetProjectsClick(Sender: TObject);
+begin
+  AppSheetOpen(APP_SHEET_PROJECTS);
+end;
+
+procedure TMasterDetailForm.NewAppChange(Sender: TObject);
+begin
+  if (FNewAppErr <> nil) and (FNewAppErr.Text <> '') then
+    FNewAppErr.Text := '';
+end;
+
+procedure TMasterDetailForm.NewAppIdeaKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkEscape then
+  begin
+    Key := 0;
+    AppSheetClose;
+  end
+  else if (Key = vkReturn) and ((ssCtrl in Shift) or (ssCommand in Shift) or
+    (Sender = FNewAppName)) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender = FNewAppName then
+      FNewAppIdea.SetFocus
+    else
+      NewAppGoClick(FNewAppGo);
+  end;
+end;
+
+procedure TMasterDetailForm.NewAppGoClick(Sender: TObject);
+var
+  Base, Body, Idea, Token: string;
+  Field: Integer;
+  Why: string;
+begin
+  Why := NewAppCheck(FNewAppName.Text, FNewAppIdea.Lines.Text, Field);
+  if Why = '' then
+    if FSending then
+      Why := 'A turn is running: stop it or let it finish, then make the app.';
+  if Why <> '' then
+  begin
+    FNewAppErr.Text := Why;
+    if Field = 1 then
+      FNewAppName.SetFocus
+    else if Field = 2 then
+      FNewAppIdea.SetFocus;
+    Exit;
+  end;
+  Idea := Trim(FNewAppIdea.Lines.Text);
+  Body := NewAppBody(FNewAppName.Text, Idea);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FNewAppGo.Enabled := False;
+  FNewAppErr.Text := '';
+  SetStatus('making the project' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      Failure: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      Failure := '';
+      try
+        Text := HttpText(Base, Token, '', 'POST', '/v1/projects', Body,
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          Failure := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Slug, Err: string;
+        begin
+          if FNewAppGo = nil then
+            Exit;
+          FNewAppGo.Enabled := True;
+          if not NewAppCreated(Status, Text, Slug, Err) then
+          begin
+            if Failure <> '' then
+              Err := Failure;
+            FNewAppErr.Text := Err;
+            SetStatus('New app: ' + Err);
+            Exit;
+          end;
+          FNewAppName.Text := '';
+          FNewAppIdea.Lines.Clear;
+          OpenProject(Slug, Idea);
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ProjectsLoad;
+var
+  Base, Token: string;
+  Seq: Integer;
+begin
+  if FProjectsBox = nil then
+    Exit;
+  Inc(FProjectsSeq);
+  Seq := FProjectsSeq;
+  while FProjectsBox.Content.ChildrenCount > 0 do
+    FProjectsBox.Content.Children[0].Free;
+  FProjectsNote.Text := ProjectsLoadingText;
+  FProjectsNote.Visible := True;
+  AppSheetPlace;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/projects', '', '',
+          'application/json', Status);
+      except
+        Text := '';
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Card: TRectangle;
+          Current: string;
+          I: Integer;
+          Kind, Sub, Title: TLabel;
+          Rows: TStudioProjects;
+        begin
+          if (Seq <> FProjectsSeq) or (FProjectsBox = nil) then
+            Exit;
+          if not IsHttpOk(Status) or not ParseProjects(Text, Rows) then
+          begin
+            FProjectsNote.Text := ProjectsFailedText;
+            AppSheetPlace;
+            Exit;
+          end;
+          if Length(Rows) = 0 then
+          begin
+            FProjectsNote.Text := ProjectsEmptyText;
+            AppSheetPlace;
+            Exit;
+          end;
+          FProjectsNote.Text := Format('%d project(s) -- one opens its conversation and its app',
+            [Length(Rows)]);
+          Current := ChatProject;
+          for I := 0 to High(Rows) do
+          begin
+            Card := TRectangle.Create(FProjectsBox);
+            Card.Parent := FProjectsBox;
+            Card.Position.Y := I * 100;
+            Card.Align := TAlignLayout.Top;
+            Card.Height := 46;
+            if Rows[I].Name = Current then
+              StyleChromeRect(Card, UI_ACCENT_DIM, UI_ACCENT, 6, True)
+            else
+              StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+            Card.Cursor := crHandPoint;
+            Card.TagString := Rows[I].Name;
+            Card.Hint := 'Open ' + ProjectRowTitle(Rows[I]) + '''s conversation';
+            Card.ShowHint := True;
+            Card.OnClick := ProjectRowClick;
+            SetControlMargins(Card, 0, 0, GAP_XS, 4);
+            SetControlPadding(Card, 10, 4, 10, 4);
+
+            Kind := TLabel.Create(Card);
+            Kind.Parent := Card;
+            Kind.Align := TAlignLayout.Right;
+            Kind.HitTest := False;
+            Kind.Text := ProjectRowKind(Rows[I]);
+            Kind.Width := Ceil(MeasuredWidth(Kind.Text, TXT_CAPTION)) + 12;
+            Kind.TextSettings.HorzAlign := TTextAlign.Trailing;
+            StyleQuietLabel(Kind, TXT_CAPTION, False);
+
+            Title := TLabel.Create(Card);
+            Title.Parent := Card;
+            Title.Align := TAlignLayout.Top;
+            Title.Height := 19;
+            Title.HitTest := False;
+            Title.Text := ProjectRowTitle(Rows[I]);
+            StyleLabel(Title, UI_TEXT, TXT_BODY, True);
+            ClipLabel(Title);
+
+            Sub := TLabel.Create(Card);
+            Sub.Parent := Card;
+            Sub.Align := TAlignLayout.Client;
+            Sub.HitTest := False;
+            Sub.Text := ProjectRowSub(Rows[I]);
+            StyleQuietLabel(Sub, TXT_CAPTION, False);
+            ClipLabel(Sub);
+          end;
+          AppSheetPlace;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ProjectRowClick(Sender: TObject);
+begin
+  if (Sender is TFmxObject) and (TFmxObject(Sender).TagString <> '') then
+    OpenProject(TFmxObject(Sender).TagString, '');
+end;
+
+procedure TMasterDetailForm.OpenProject(const Slug, NewIdea: string);
+(* A project's own conversation, desktop-<slug> -- the one the desktops keep
+   for it -- with its app beside it. A project just made has none stored
+   yet: it opens empty here and the idea goes as its first message. *)
+var
+  Sid: string;
+  Idea: string;
+  Go: TThreadProcedure;
+begin
+  if Slug = '' then
+    Exit;
+  Sid := ProjectSessionId(Slug);
+  Idea := NewIdea;
+  { Not from here: this runs inside a click on a row the sheet's close
+    would leave to be freed by the list it belongs to. }
+  Go :=
+    procedure
+    begin
+      AppSheetClose;
+      SelectTabByText('Chat');
+      if Idea <> '' then
+      begin
+        if FSpeaking then
+          SpeechStop;
+        SoundsCancel;
+        Inc(FChatGen);
+        SaveChatParams(FActiveSessionId);
+        FActiveSessionId := Sid;
+        LoadChatParams(Sid);
+        FTurns.Clear;
+        FChatWindowTurns := 0;
+        RenderSessionList;
+        RenderChat;
+        ChatContextRefresh;
+      end
+      else
+        LoadSession(Sid);
+      FAppVisible := True;
+      RenderAppButton;
+      AppPaneRefresh(True);
+      ApplyResponsiveLayout;
+      if Idea <> '' then
+      begin
+        { the idea is the conversation's first message: the agent builds
+          from it; the composer's own draft and files stay where they are }
+        SendAside(Idea);
+        SetStatus('building ' + Slug + TEXT_ELLIPSIS);
+      end
+      else
+        SetStatus('opened project ' + Slug);
+    end;
+  TThread.ForceQueue(nil, Go);
+end;
+
+function TMasterDetailForm.ProjectChatBody(const Base, Token, SessionId: string;
+  const Turns: TArray<TChatTurn>; const Body: string): string;
+(* On the turn's thread: the questions still on screen (less the one being
+   sent) against those the gateway holds, read now -- so a Retry or an Edit
+   whose last attempt failed or was stopped is still known to replace what
+   it replaces -- and the body in the project turn's shape
+   (PasclawProjects.ProjectTurnBody). *)
+var
+  Have: Boolean;
+  I, N: Integer;
+  Kept, Stored: TArray<string>;
+  Status: Integer;
+  Text: string;
+begin
+  SetLength(Kept, Length(Turns));
+  N := 0;
+  for I := 0 to High(Turns) do
+    if SameText(Turns[I].Role, 'user') then
+    begin
+      Kept[N] := Turns[I].Text;
+      Inc(N);
+    end;
+  if N > 0 then
+    Dec(N);
+  SetLength(Kept, N);
+  Have := False;
+  try
+    Text := HttpText(Base, Token, SessionId, 'GET', '/v1/sessions/' +
+      UrlEncode(SessionId) + '?if_absent=empty', '', '', 'application/json', Status);
+    Have := IsHttpOk(Status) and SessionUserTexts(Text, Stored);
+  except
+    Have := False;
+  end;
+  Result := ProjectTurnBody(Body, SessionId, Kept, Stored, Have);
 end;
 
 procedure TMasterDetailForm.BuildBackgroundPanel(AParent: TFmxObject);
@@ -43284,9 +43928,12 @@ begin
       Turns: TArray<TChatTurn>;
     begin
       try
+        { a project's conversation (desktop-<slug>) before its first turn
+          reads as empty, as the web opens it }
         Text := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/sessions/' + UrlEncode(SessionId), '', '', 'application/json',
-          Status);
+          '/v1/sessions/' + UrlEncode(SessionId) +
+          IfThen(ProjectOfSession(SessionId) <> '', '?if_absent=empty', ''), '', '',
+          'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('session HTTP %d: %s', [Status, Text]);
         Turns := ParseSessionTurns(Text);
@@ -43611,52 +44258,67 @@ begin
 end;
 
 procedure TMasterDetailForm.AddAttachment(const Name, Content: string);
-const
-  ATTACH_MAX_CHARS = 256 * 1024;
+{ Text as an attachment (a Vault entry, a long paste): it goes with the
+  message, cut at the web's inline limit (PasclawChatFiles). }
 var
-  Attachment: TChatAttachment;
+  N: string;
 begin
   if Content = '' then
     Exit;
-  if Name <> '' then
-    Attachment.Name := Name
-  else
-    Attachment.Name := 'attachment-' + (FAttachments.Count + 1).ToString + '.txt';
-  Attachment.Content := Content;
-  if Length(Attachment.Content) > ATTACH_MAX_CHARS then
-    Attachment.Content := Copy(Attachment.Content, 1, ATTACH_MAX_CHARS) +
-      sLineBreak + '...(truncated)';
-  FAttachments.Add(Attachment);
+  N := Name;
+  if N = '' then
+    N := 'attachment-' + (FAttachments.Count + 1).ToString + '.txt';
+  Inc(FAttachNextId);
+  AddAttachItem(TrayFromText(FAttachNextId, N, Content), False);
+end;
+
+procedure TMasterDetailForm.AddAttachItem(const It: TChatAttachment;
+  NeedsUpload: Boolean);
+{ An item into the tray; one that is not text starts its upload at once,
+  on the uploader's thread (POST /v1/uploads with the bearer token), into
+  the open chat's folder -- "chat" for a chat with no id yet, as the web's. }
+begin
+  FAttachments.Add(It);
+  if NeedsUpload then
+    FAttachUploader.Start(It.Id, GatewayBaseUrl, FTokenEdit.Text,
+      TrayUploadSession(FActiveSessionId), It.Name, It.FileName, It.TempFile);
   RenderAttachments;
 end;
 
-function TMasterDetailForm.AttachmentSummary: string;
+procedure TMasterDetailForm.AddAttachFiles(const Files: array of string);
+{ Picked, dropped or pasted files: each read here (a text file whole up to
+  1 MB, anything else only its first 8 KB) and inlined, uploaded or
+  refused by the web's rule (TrayFromFile); a folder is no file to send. }
 var
-  I: Integer;
-  Names: TStringBuilder;
+  Failed, I, Up: Integer;
+  It: TChatAttachment;
+  NeedsUpload: Boolean;
 begin
-  if FAttachments.Count = 0 then
-    Exit('');
-  Names := TStringBuilder.Create;
-  try
-    for I := 0 to FAttachments.Count - 1 do
-    begin
-      if I > 0 then
-        Names.Append(', ');
-      if I >= 3 then
-      begin
-        Names.Append('+').Append((FAttachments.Count - I).ToString).Append(' more');
-        Break;
-      end;
-      Names.Append(FAttachments[I].Name);
-    end;
-    Result := FAttachments.Count.ToString + ' attachment';
-    if FAttachments.Count <> 1 then
-      Result := Result + 's';
-    Result := Result + ': ' + Names.ToString;
-  finally
-    Names.Free;
+  Failed := 0;
+  Up := 0;
+  for I := 0 to High(Files) do
+  begin
+    if (Files[I] = '') or TDirectory.Exists(Files[I]) then
+      Continue;
+    Inc(FAttachNextId);
+    It := TrayFromFile(FAttachNextId, Files[I], '', NeedsUpload);
+    if It.State = atError then
+      Inc(Failed);
+    if NeedsUpload then
+      Inc(Up);
+    AddAttachItem(It, NeedsUpload);
   end;
+  if Failed > 0 then
+    SetStatus(Format('%d file(s) could not be attached -- see the chips', [Failed]))
+  else if Up > 0 then
+    SetStatus(Format('uploading %d file(s) to the workspace', [Up]))
+  else
+    SetStatus(Format('attached %d file(s)', [Length(Files)]));
+end;
+
+function TMasterDetailForm.AttachmentSummary: string;
+begin
+  Result := TraySummary(FAttachments.ToArray);
 end;
 
 procedure TMasterDetailForm.RenderAttachments;
@@ -43669,6 +44331,7 @@ var
   NameText: string;
   RemoveButton: TButton;
   TitleLabel: TLabel;
+  Sweep: TThreadProcedure;
 begin
   HasAttachments := (FAttachments <> nil) and (FAttachments.Count > 0);
   if FAttachmentLabel <> nil then
@@ -43707,32 +44370,50 @@ begin
         Chip.Width := Min(260, Max(152, Length(NameText) * 7 + 96));
         SetControlMargins(Chip, 0, 3, GAP_S, 3);
         SetControlPadding(Chip, 10, 5, GAP_S, 5);
-        StyleChromeRect(Chip, UI_ACCENT_DIM, UI_ACCENT, 6, False);
+        { the web's chips: a failed one in the warning ink, one going up
+          dimmer until it is there }
+        if Attachment.State = atError then
+          StyleChromeRect(Chip, UI_PANEL, UI_WARN, 6, False)
+        else
+          StyleChromeRect(Chip, UI_ACCENT_DIM, UI_ACCENT, 6, False);
+        if Attachment.State = atUploading then
+          Chip.Opacity := 0.75;
+        Chip.Hint := TrayHint(Attachment);
+        Chip.ShowHint := True;
+        Chip.OnDragOver := ChatFilesDragOver;
+        Chip.OnDragDrop := ChatFilesDragDrop;
 
         RemoveButton := TButton.Create(Chip);
         RemoveButton.Parent := Chip;
         RemoveButton.Align := TAlignLayout.Right;
         RemoveButton.Width := 26;
         RemoveButton.Text := 'X';
-        RemoveButton.TagString := I.ToString;
+        { by id: an upload's answer can land while the strip is redrawn }
+        RemoveButton.TagString := Attachment.Id.ToString;
         RemoveButton.OnClick := AttachmentRemoveClick;
         SetControlMargins(RemoveButton, GAP_S, 1, 0, 1);
         StyleButton(RemoveButton, False);
+        RemoveButton.Hint := 'Remove ' + Attachment.Name;
+        RemoveButton.ShowHint := True;
 
         TitleLabel := TLabel.Create(Chip);
         TitleLabel.Parent := Chip;
         TitleLabel.Align := TAlignLayout.Top;
         TitleLabel.Height := 16;
         TitleLabel.HitTest := False;
-        TitleLabel.Text := Format('%d  %s', [I + 1, NameText]);
+        TitleLabel.Text := NameText;
         StyleLabel(TitleLabel, UI_TEXT, TXT_BODY, True);
 
         DetailLabel := TLabel.Create(Chip);
         DetailLabel.Parent := Chip;
         DetailLabel.Align := TAlignLayout.Client;
         DetailLabel.HitTest := False;
-        DetailLabel.Text := FormatBytes(Length(Attachment.Content));
-        StyleLabel(DetailLabel, UI_MUTED, TXT_CAPTION, False);
+        DetailLabel.Text := TraySub(Attachment);
+        DetailLabel.TextSettings.Trimming := TTextTrimming.Character;
+        if Attachment.State = atError then
+          StyleLabel(DetailLabel, UI_WARN, TXT_CAPTION, False)
+        else
+          StyleLabel(DetailLabel, UI_MUTED, TXT_CAPTION, False);
       end;
     end
     else
@@ -43743,6 +44424,230 @@ begin
     FClearAttachmentsButton.Enabled := HasAttachments;
   UpdateClearAttachmentsButton;
   UpdateComposerState;
+  (* An upload whose chip went (removed, the tray cleared, a new chat) is
+     stopped -- once the event that changed the tray is over: a send that
+     sets the composer's files aside and puts them back (SendAside) is not
+     a removal. *)
+  if FAttachUploader <> nil then
+  begin
+    Sweep :=
+      procedure
+      begin
+        AttachSweep;
+      end;
+    TThread.ForceQueue(nil, Sweep);
+  end;
+end;
+
+procedure TMasterDetailForm.AttachSweep;
+var
+  Ids: TArray<Integer>;
+  I, N: Integer;
+begin
+  if (FAttachUploader = nil) or (FAttachments = nil) then
+    Exit;
+  SetLength(Ids, FAttachments.Count);
+  N := 0;
+  for I := 0 to FAttachments.Count - 1 do
+    if FAttachments[I].State = atUploading then
+    begin
+      Ids[N] := FAttachments[I].Id;
+      Inc(N);
+    end;
+  SetLength(Ids, N);
+  FAttachUploader.KeepOnly(Ids);
+end;
+
+procedure TMasterDetailForm.AttachUploadProgress(Id, Percent: Integer);
+var
+  I: Integer;
+  It: TChatAttachment;
+begin
+  I := TrayIndexOf(FAttachments.ToArray, Id);
+  if I < 0 then
+    Exit;
+  It := FAttachments[I];
+  if (It.State <> atUploading) or (It.Percent = Percent) then
+    Exit;
+  It.Percent := Percent;
+  FAttachments[I] := It;
+  RenderAttachments;
+end;
+
+procedure TMasterDetailForm.AttachUploadDone(Id: Integer; Ok: Boolean;
+  const Path, Err: string);
+{ An upload's answer: its chip is ready (the message will name its path)
+  or says why it failed. A Send that waited for the uploads goes now, or
+  is refused while one failed, as the web's ready() decides. }
+var
+  I: Integer;
+  It: TChatAttachment;
+begin
+  I := TrayIndexOf(FAttachments.ToArray, Id);
+  if I < 0 then
+    Exit;
+  It := FAttachments[I];
+  TrayUploadDone(It, Ok, Path, Err);
+  FAttachments[I] := It;
+  RenderAttachments;
+  if not Ok then
+    SetStatus(It.Name + ': ' + It.Err);
+  if FAttachSendPending and not FSending then
+    case TraySendState(FAttachments.ToArray) of
+      traySendNow:
+        begin
+          FAttachSendPending := False;
+          SendClick(FSendButton);
+        end;
+      traySendRefuse:
+        begin
+          FAttachSendPending := False;
+          SetStatus(TraySendNote(FAttachments.ToArray));
+        end;
+    end;
+end;
+
+procedure TMasterDetailForm.ChatFilesDragOver(Sender: TObject;
+  const Data: TDragObject; const Point: TPointF; var Operation: TDragOperation);
+begin
+  if Length(Data.Files) > 0 then
+    Operation := TDragOperation.Copy;
+end;
+
+procedure TMasterDetailForm.ChatFilesDragDrop(Sender: TObject;
+  const Data: TDragObject; const Point: TPointF);
+begin
+  if Length(Data.Files) = 0 then
+    Exit;
+  SelectTabByText('Chat');
+  AddAttachFiles(Data.Files);
+end;
+
+function TMasterDetailForm.AttachPaste: Boolean;
+(* Ctrl+V in the composer, as the web's paste: files copied in Explorer
+   attach; a picture (a screenshot) becomes pasted-<n>.png, uploaded like
+   any other file; a text longer than 1500 characters becomes
+   pasted-<n>.txt rather than a wall in the box. Anything else is the
+   memo's own paste (False). *)
+var
+  Clip: IFMXClipboardService;
+  Files: TArray<string>;
+  Value: TValue;
+  Surface: TBitmapSurface;
+  Bmp: TBitmap;
+  Tmp, Txt: string;
+  It: TChatAttachment;
+  NeedsUpload: Boolean;
+begin
+  Result := False;
+  Files := ClipboardFileNames;
+  if Length(Files) > 0 then
+  begin
+    AddAttachFiles(Files);
+    Exit(True);
+  end;
+  if not TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clip)) then
+    Exit;
+  try
+    Value := Clip.GetClipboard;
+  except
+    Exit;
+  end;
+  if Value.IsType<TBitmapSurface> then
+  begin
+    Surface := Value.AsType<TBitmapSurface>;
+    try
+      Inc(FAttachPasteN);
+      Tmp := TPath.Combine(TPath.GetTempPath, 'pasclaw-paste-' +
+        TGUID.NewGuid.ToString.Replace('{', '').Replace('}', '') + '.png');
+      Bmp := TBitmap.Create;
+      try
+        Bmp.Assign(Surface);
+        Bmp.SaveToFile(Tmp);
+      finally
+        Bmp.Free;
+      end;
+    finally
+      Surface.Free;
+    end;
+    Inc(FAttachNextId);
+    It := TrayFromFile(FAttachNextId, Tmp, PastedName(FAttachPasteN, 'png'), NeedsUpload);
+    It.TempFile := True;
+    AddAttachItem(It, NeedsUpload);
+    SetStatus('pasted a picture: uploading ' + It.Name);
+    Exit(True);
+  end;
+  if Value.IsType<string> then
+  begin
+    Txt := Value.AsString;
+    if PasteTextIsFile(Txt) then
+    begin
+      Inc(FAttachPasteN);
+      Inc(FAttachNextId);
+      AddAttachItem(TrayFromText(FAttachNextId, PastedName(FAttachPasteN, 'txt'), Txt), False);
+      SetStatus(Format('a long paste (%d characters) is attached as a file', [Length(Txt)]));
+      Exit(True);
+    end;
+  end;
+end;
+
+function TMasterDetailForm.ComposePrompt(const TypedPrompt: string): string;
+{ The message the web writes: each attachment's block (a text file inline
+  in a fence, an uploaded one by its workspace path), then what was typed. }
+begin
+  if (FAttachments = nil) or (FAttachments.Count = 0) then
+    Exit(TypedPrompt);
+  Result := TrayCompose(FAttachments.ToArray, TypedPrompt);
+end;
+
+procedure TMasterDetailForm.AttachFilesClick(Sender: TObject);
+var
+  Dialog: TOpenDialog;
+begin
+  Dialog := TOpenDialog.Create(Self);
+  try
+    Dialog.Title := 'Attach files';
+    { any file, as the web takes: text goes with the message, the rest is
+      uploaded into the workspace }
+    Dialog.Filter := 'All files|*.*|Text and code files|*.txt;*.md;*.pas;*.json;*.yaml;*.yml;*.csv;*.html;*.js;*.ts;*.py;*.sql;*.sh|Images|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp';
+    Dialog.Options := Dialog.Options + [TOpenOption.ofAllowMultiSelect,
+      TOpenOption.ofFileMustExist];
+    if not Dialog.Execute then
+      Exit;
+    AddAttachFiles(Dialog.Files.ToStringArray);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.AttachmentRemoveClick(Sender: TObject);
+var
+  Id, Index: Integer;
+  It: TChatAttachment;
+  Again: TThreadProcedure;
+begin
+  if not (Sender is TButton) then
+    Exit;
+  Id := StrToIntDef(TButton(Sender).TagString, -1);
+  Index := TrayIndexOf(FAttachments.ToArray, Id);
+  if Index < 0 then
+    Exit;
+  It := FAttachments[Index];
+  FAttachments.Delete(Index);
+  if It.State = atUploading then
+    FAttachUploader.Cancel(It.Id)     { it removes a pasted picture's copy itself }
+  else if It.TempFile and (It.FileName <> '') then
+    DeleteFile(It.FileName);
+  SetStatus('attachment removed');
+  { Redrawn once this click is over: the redraw frees the chip, and this
+    button with it. }
+  Again :=
+    procedure
+    begin
+      RenderAttachments;
+    end;
+  TThread.ForceQueue(nil, Again);
 end;
 
 procedure TMasterDetailForm.RenderQueue;
@@ -43897,6 +44802,19 @@ begin
       StatusColor := UI_WARN;
       StatusText := Format('%d queued', [QueueCount]);
     end
+    else if HasAttachments and TrayFailed(FAttachments.ToArray) then
+    begin
+      StatusColor := UI_WARN;
+      StatusText := 'An attachment failed';
+    end
+    else if HasAttachments and TrayBusy(FAttachments.ToArray) then
+    begin
+      StatusColor := UI_ACCENT;
+      if FAttachSendPending then
+        StatusText := TraySendNote(FAttachments.ToArray)
+      else
+        StatusText := Format('Uploading %d file(s)', [TrayUploading(FAttachments.ToArray)]);
+    end
     else if HasAttachments then
     begin
       StatusColor := UI_ACCENT;
@@ -43936,6 +44854,13 @@ begin
     UpdateComposerState;
     Exit;
   end;
+  { queued with a file still going up (or failed), it would go without it }
+  if (FAttachments <> nil) and (FAttachments.Count > 0) and
+    (TraySendState(FAttachments.ToArray) <> traySendNow) then
+  begin
+    SetStatus(TraySendNote(FAttachments.ToArray));
+    Exit;
+  end;
 
   Prompt := ComposePrompt(Prompt);
   FPromptMemo.Lines.Clear;
@@ -43946,90 +44871,6 @@ begin
   FQueuedPrompts.Enqueue(Prompt);
   RenderQueue;
   SetStatus(Format('queued %d message(s)', [FQueuedPrompts.Count]));
-end;
-
-function TMasterDetailForm.ComposePrompt(const TypedPrompt: string): string;
-var
-  Attachment: TChatAttachment;
-  Text: TStringBuilder;
-begin
-  if (FAttachments = nil) or (FAttachments.Count = 0) then
-    Exit(TypedPrompt);
-
-  Text := TStringBuilder.Create;
-  try
-    for Attachment in FAttachments do
-    begin
-      Text.AppendLine('Attached file: ' + Attachment.Name);
-      Text.AppendLine('```');
-      Text.AppendLine(Attachment.Content);
-      Text.AppendLine('```');
-      Text.AppendLine;
-    end;
-    if TypedPrompt <> '' then
-      Text.Append(TypedPrompt);
-    Result := Text.ToString;
-  finally
-    Text.Free;
-  end;
-end;
-
-procedure TMasterDetailForm.AttachFilesClick(Sender: TObject);
-const
-  ATTACH_MAX_BYTES = 4 * 1024 * 1024;
-var
-  Added: Integer;
-  Dialog: TOpenDialog;
-  FilePath: string;
-  Skipped: Integer;
-begin
-  Dialog := TOpenDialog.Create(Self);
-  try
-    Dialog.Filter := 'Text and code files|*.txt;*.md;*.markdown;*.pas;*.pp;*.inc;*.dpr;*.lpr;*.json;*.yaml;*.yml;*.toml;*.ini;*.csv;*.html;*.htm;*.css;*.js;*.ts;*.py;*.rb;*.php;*.sql;*.sh;*.bat;*.ps1|All files|*.*';
-    Dialog.Options := Dialog.Options + [TOpenOption.ofAllowMultiSelect,
-      TOpenOption.ofFileMustExist];
-    if not Dialog.Execute then
-      Exit;
-
-    Added := 0;
-    Skipped := 0;
-    for FilePath in Dialog.Files do
-    begin
-      if TFile.GetSize(FilePath) > ATTACH_MAX_BYTES then
-      begin
-        Inc(Skipped);
-        Continue;
-      end;
-      try
-        AddAttachment(ExtractFileName(FilePath),
-          TFile.ReadAllText(FilePath, TEncoding.UTF8));
-        Inc(Added);
-      except
-        Inc(Skipped);
-      end;
-    end;
-  finally
-    Dialog.Free;
-  end;
-
-  if Skipped > 0 then
-    SetStatus(Format('attached %d file(s), skipped %d', [Added, Skipped]))
-  else
-    SetStatus(Format('attached %d file(s)', [Added]));
-end;
-
-procedure TMasterDetailForm.AttachmentRemoveClick(Sender: TObject);
-var
-  Index: Integer;
-begin
-  if not (Sender is TButton) then
-    Exit;
-  Index := StrToIntDef(TButton(Sender).TagString, -1);
-  if (Index < 0) or (Index >= FAttachments.Count) then
-    Exit;
-  FAttachments.Delete(Index);
-  RenderAttachments;
-  SetStatus('attachment removed');
 end;
 
 procedure TMasterDetailForm.ClearAttachmentsClick(Sender: TObject);
@@ -49477,6 +50318,18 @@ begin
     UpdateComposerState;
     Exit;
   end;
+  (* Files still going up: the message waits for them (the web's ready()),
+     and goes by itself once the last one is there (AttachUploadDone). One
+     that failed holds it until it is removed. *)
+  FAttachSendPending := False;
+  if (FAttachments <> nil) and (FAttachments.Count > 0) and
+    (TraySendState(FAttachments.ToArray) <> traySendNow) then
+  begin
+    FAttachSendPending := TraySendState(FAttachments.ToArray) = traySendWait;
+    SetStatus(TraySendNote(FAttachments.ToArray));
+    UpdateComposerState;
+    Exit;
+  end;
   if ((FAttachments = nil) or (FAttachments.Count = 0)) and
     HandleSlashCommand(Prompt) then
   begin
@@ -49599,6 +50452,9 @@ begin
 
         ChatBody := BuildChatPayload(Turns, SystemPrompt, Model, Mode,
           Temperature, MaxTokens, Thinking, True);
+        { a project's conversation goes the way the desktop sends its turn }
+        if ProjectOfSession(SessionId) <> '' then
+          ChatBody := ProjectChatBody(Base, Token, SessionId, Turns, ChatBody);
         SseBuffer := '';
         SawSse := False;
         ResponseText := HttpTextStreaming(Base, Token, SessionId, 'POST',
@@ -49853,6 +50709,16 @@ begin
       EnqueuePrompt
     else
       SendClick(FSendButton);
+    Exit;
+  end;
+
+  { a paste of files, a picture or a long text attaches (AttachPaste);
+    anything else is the memo's own paste }
+  if (((Key = vkV) and ((ssCtrl in Shift) or (ssCommand in Shift))) or
+     ((Key = vkInsert) and (ssShift in Shift))) and AttachPaste then
+  begin
+    Key := 0;
+    KeyChar := #0;
   end;
 end;
 

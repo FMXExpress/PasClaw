@@ -1072,6 +1072,27 @@ test-local-engine: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/local_engine_tests.pas -o$(BUILDDIR)/local_engine_tests
 	@$(BUILDDIR)/local_engine_tests
 
+# Studio's composer files and its New app / Projects (studio/
+# PasclawChatFiles.pas, studio/PasclawProjects.pas): the tray's rules, the
+# project turn's body, and end to end against a gateway with a token -- the
+# upload Studio makes (POST /v1/uploads with the bearer, off the calling
+# thread, with progress), refused without the token, a non-ASCII name, a
+# cancel; New app's project and the list that shows it.
+.PHONY: test-studio-chat-files
+test-studio-chat-files: $(BIN) | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) -Fustudio src/tests/studio_chat_files_tests.pas -o$(BUILDDIR)/studio_chat_files_tests
+	@rm -rf $(BUILDDIR)/studio-files-home && mkdir -p $(BUILDDIR)/studio-files-home
+	@PASCLAW_HOME=$(abspath $(BUILDDIR))/studio-files-home PASCLAW_GATEWAY_TOKEN=studio-files-token \
+		$(BIN) gateway --port 8961 --no-mcp >$(BUILDDIR)/studio-files-gateway.log 2>&1 & \
+		echo $$! > $(BUILDDIR)/studio-files.pid
+	@i=0; until curl -sf -o /dev/null http://127.0.0.1:8961/v1/health || [ $$i -ge 40 ]; do \
+		i=$$((i+1)); sleep 0.25; done
+	@STUDIO_FILES_GW=http://127.0.0.1:8961 STUDIO_FILES_TOKEN=studio-files-token \
+		$(BUILDDIR)/studio_chat_files_tests; \
+		rc=$$?; kill `cat $(BUILDDIR)/studio-files.pid` 2>/dev/null || true; \
+		rm -f $(BUILDDIR)/studio-files.pid; exit $$rc
+
 # Local models (docs/local-models.md): the catalog, chat formats, Hugging
 # Face URLs and shards, the DLL folder check, memory, the window cut, the
 # relay envelope, the config switch, SHA-256, the host with the echo engine,
@@ -3254,6 +3275,7 @@ test: $(BIN)
 TEST_TARGETS += test-file-times
 TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
 TEST_TARGETS += test-studio-inline
+TEST_TARGETS += test-studio-chat-files
 
 test-all: $(TEST_TARGETS)
 
