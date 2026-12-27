@@ -6991,7 +6991,16 @@ begin
   PublishRaw('{"type":"permission_request","ask":' + P.ToJSON + '}');
   { In the chat: the whole arguments, so the card can show what the call
     would do (a workflow's every step), not a preview. }
-  if Assigned(Notify) then Notify('pasclaw-ask ' + P.ToJSON(64000));
+  if Assigned(Notify) then
+  begin
+    Notify('pasclaw-ask ' + P.ToJSON(64000));
+    (* An empty comment right after it: the stream is quiet until the
+       answer, and a client reading through WinHTTP (Studio; seen under
+       Wine) hands over a chunk only once the next chunk's size line has
+       come, so without this the question would never reach it. Clients
+       skip a comment; make test-ask-before-e2e checks it is there. *)
+    Notify('');
+  end;
   LimitMs := FCfg.PermissionsAskTimeoutSec * 1000;
   try
     (* In short slices, so a turn stopped mid-question -- its stream
@@ -9974,7 +9983,14 @@ begin
         for i := 0 to Batch.Count - 1 do
           Writer.WriteSSE('data: ' + Batch[i] + #10#10);
         if Batch.Count > 0 then
-          Idle := 0
+        begin
+          (* An empty comment after the batch: a reader on WinHTTP (Studio)
+             hands over a chunk only once the next one starts, so the last
+             event -- a job's question -- would otherwise wait for the
+             ping. EventSource skips comments. *)
+          Writer.WriteSSE(':'#10#10);
+          Idle := 0;
+        end
         else
         begin
           Inc(Idle);
