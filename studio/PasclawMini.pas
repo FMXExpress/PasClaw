@@ -32,7 +32,9 @@ unit PasclawMini;
   here, and going back and forth keeps the conversation.
 
   Its title is STUDIO_MINI_BAR_TITLE, which PasClaw.ComputerUse.Act counts
-  as PasClaw's own window: the agent cannot click or type in it. On
+  as PasClaw's own window: the agent cannot click or type in it. It is
+  kept out of PasClaw's screenshots (PasClaw.Client.Overlay's
+  CURegisterOwnWindow). On
   Windows it also moves up out of the way of the "PasClaw is using this
   computer" strip while that shows.
 
@@ -239,7 +241,8 @@ implementation
 
 {$IFDEF MSWINDOWS}
 uses
-  Winapi.Windows, FMX.Platform.Win;
+  Winapi.Windows, FMX.Platform.Win,
+  PasClaw.Client.Overlay;   { kept out of PasClaw's own screenshots }
 {$ENDIF}
 
 const
@@ -1186,7 +1189,13 @@ begin
   FTimer.Enabled := True;
   {$IFDEF MSWINDOWS}
   if Handle <> nil then
+  begin
+    (* not screen content: the model never sees the bar in a screenshot
+       (left out by Windows 10 2004 and later, hidden for the moment of
+       a capture before that) *)
+    CURegisterOwnWindow(WindowHandleToPlatform(Handle).Wnd, True);
     SetForegroundWindow(WindowHandleToPlatform(Handle).Wnd);
+  end;
   {$ENDIF}
   Activate;
   FMemo.SetFocus;

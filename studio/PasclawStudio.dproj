@@ -336,9 +336,11 @@
         <DCCReference Include="..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.Screen.pas"/>
+        <DCCReference Include="..\src\pkg\tools\PasClaw.ComputerUse.Overlay.pas"/>
         <DCCReference Include="..\src\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Api.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Computer.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Overlay.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.ComputerStrip.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Host.pas"/>

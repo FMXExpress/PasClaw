@@ -342,8 +342,12 @@
         <DCCReference Include="..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.Screen.pas"/>
+        <DCCReference Include="..\src\pkg\tools\PasClaw.ComputerUse.Overlay.pas"/>
         <DCCReference Include="..\src\pkg\tools\PasClaw.ComputerUse.Act.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Computer.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Overlay.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.SettingsSchema.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.OverlaySettings.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.ComputerStrip.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Desk.pas"/>
         <DCCReference Include="retro\FMX.RetroWindows.pas"/>

@@ -117,6 +117,10 @@ const
   CUToolDo      = 'screen_do';
   CUToolWait    = 'screen_wait';
   CUToolRead    = 'screen_read';
+  (* Point instead of click: marks drawn over a client's screen for the
+     person there. Offered only on a client's computer (Studio, the FMX
+     Desktop), which has the overlay to draw them on. *)
+  CUToolPoint   = 'screen_point';
 
   CUCapturesDirName = 'screen-captures';   { under the PasClaw home }
   CUCapturesKept    = 12;                  { older screenshots are deleted }
@@ -179,6 +183,7 @@ uses
   PasClaw.Tools.ToolLoop,         { DispatchAskOperator, CurrentDispatchSessionKey }
   PasClaw.Providers.ToolImage,    { the marker that makes a saved PNG an image for the model }
   PasClaw.ComputerUse.Act,        { the floors, the takeover pause, the action }
+  PasClaw.ComputerUse.Overlay,    { screen_point's marks }
   PasClaw.Desktop.Computer;       { a client's computer: the round trip }
 
 function ParseKeyChords(const S: string; out Chords: TScreenChordArray;
@@ -516,6 +521,9 @@ begin
   Req.QuietMs := T.CU.QuietMs;
   Req.TakeoverPx := T.CU.TakeoverPx;
   Req.MaxEdge := T.CU.MaxImageEdge;
+  Req.NoTakeover := not T.CU.Takeover;
+  Req.NoPointer := not T.CU.Pointer;
+  Req.NoCornerStop := not T.CU.CornerStop;
   if not T.Client then
     Exit(CUPerform(T.B, Req, GAsker, OutFile));
 
@@ -541,6 +549,14 @@ begin
   (* A Studio from before batches, window targeting, screen_wait and
      screen_read answers a verb it does not have with these words. Said
      in a way the model can act on. *)
+  if (not Result.Done) and (Req.Verb = cvAnnotate) and
+     (Copy(Result.Err, 1, Length(OldClientSays)) = OldClientSays) then
+  begin
+    Result.Err := 'The PasClaw Studio or Desktop on "' + T.Name + '" is an older version ' +
+      'that cannot draw marks on its screen. Say where things are in words instead, or ' +
+      'ask the person to update it.';
+    Exit;
+  end;
   if (not Result.Done) and (Copy(Result.Err, 1, Length(OldClientSays)) = OldClientSays) then
   begin
     Result.Err := 'The PasClaw Studio on "' + T.Name + '" is an older version that cannot ' +
@@ -1694,6 +1710,120 @@ begin
   end;
 end;
 
+{ ---- screen_point ---- }
+
+(* A point of the model's, in pixels of its last screenshot, as a screen
+   pixel; ErrMsg names the mark. *)
+function MarkPoint(const T: TCUTarget; A: TJsonObject; const KX, KY: string;
+  Index: Integer; out SX, SY: Integer; out ErrMsg: string): Boolean;
+var
+  Err: string;
+begin
+  ErrMsg := '';
+  if not (A.Has(KX) and A.Has(KY)) then
+  begin
+    ErrMsg := Format('screen_point: mark %d needs "%s" and "%s".', [Index, KX, KY]);
+    Exit(False);
+  end;
+  Result := ToScreen(T, Integer(A.GetInt(KX, 0)), Integer(A.GetInt(KY, 0)), SX, SY, Err);
+  if not Result then ErrMsg := Format('screen_point: mark %d: ', [Index]) + Err;
+end;
+
+function Tool_Point(const ArgsJSON: string; out ErrMsg: string): string;
+var
+  T: TCUTarget;
+  A, S: TJsonObject;
+  Arr: TJsonArray;
+  Req: TCURequest;
+  O: TCUOutcome;
+  M: TCUMark;
+  i, X2, Y2, W, H: Integer;
+  Msg: string;
+begin
+  Result := '';
+  ErrMsg := '';
+  if not TargetFor(CUToolPoint, False, T, Result) then Exit;
+  Req := NewRequest(cvAnnotate, CUToolPoint, ArgsJSON);
+  A := ParseArgs(ArgsJSON);
+  try
+    Req.MarkClear := A.GetBool('clear', False);
+    Req.MarkSecs := Integer(A.GetInt('seconds', 0));
+    Arr := A.ChildArray('marks');
+    if Arr <> nil then
+    try
+      if Arr.Count > CUMaxMarks then
+      begin
+        ErrMsg := Format('screen_point: too many marks at once: %d (at most %d).',
+          [Arr.Count, CUMaxMarks]);
+        Exit;
+      end;
+      for i := 0 to Arr.Count - 1 do
+      begin
+        S := Arr.ItemObject(i);
+        if S = nil then
+        begin
+          ErrMsg := Format('screen_point: mark %d is not an object like {"kind":"box",...}.', [i + 1]);
+          Exit;
+        end;
+        try
+          M := Default(TCUMark);
+          if not CUMarkKindOf(S.GetStr('kind', ''), M.Kind) or (M.Kind = mkTarget) then
+          begin
+            ErrMsg := Format('screen_point: mark %d: "kind" is one of box, circle, arrow, ' +
+              'label (not "%s").', [i + 1, S.GetStr('kind', '')]);
+            Exit;
+          end;
+          M.Text := S.GetStr('text', '');
+          if not MarkPoint(T, S, 'x', 'y', i + 1, M.X, M.Y, ErrMsg) then Exit;
+          if M.Kind in [mkBox, mkCircle] then
+          begin
+            W := Integer(S.GetInt('width', 0));
+            H := Integer(S.GetInt('height', 0));
+            if (W <= 0) or (H <= 0) then
+            begin
+              ErrMsg := Format('screen_point: mark %d: a %s needs "width" and "height" ' +
+                '(pixels of the last screenshot).', [i + 1, CUMarkKindName(M.Kind)]);
+              Exit;
+            end;
+            { the far corner through the same mapping: a scaled picture's
+              sizes are not the screen's }
+            if not ToScreen(T, Integer(S.GetInt('x', 0)) + W - 1,
+                 Integer(S.GetInt('y', 0)) + H - 1, X2, Y2, Msg) then
+            begin
+              ErrMsg := Format('screen_point: mark %d: ', [i + 1]) + Msg;
+              Exit;
+            end;
+            M.W := X2 - M.X + 1;
+            M.H := Y2 - M.Y + 1;
+          end;
+          if (M.Kind = mkArrow) and S.Has('from_x') and S.Has('from_y') then
+          begin
+            if not MarkPoint(T, S, 'from_x', 'from_y', i + 1, M.FX, M.FY, ErrMsg) then Exit;
+            M.HasFrom := True;
+          end;
+          SetLength(Req.Marks, Length(Req.Marks) + 1);
+          Req.Marks[High(Req.Marks)] := M;
+        finally
+          S.Free;
+        end;
+      end;
+    finally
+      Arr.Free;
+    end;
+  finally
+    A.Free;
+  end;
+  if (Length(Req.Marks) > 0) or not Req.MarkClear then
+    if not CUCheckMarks(Req.Marks, Msg) then
+    begin
+      ErrMsg := 'screen_point: ' + Msg + '.';
+      Exit;
+    end;
+  O := Perform(T, Req, '');
+  if not Finished(T, O, Result, ErrMsg) then Exit;
+  Result := O.Note + WhereNote(T);
+end;
+
 { ---- the live source ---- }
 
 procedure AddTool(var L: TToolList; const Name, Description, Schema: string;
@@ -1721,7 +1851,7 @@ end;
    PasClaw runs on", or the client's. The descriptions say the fast way
    round: every call is a round trip through the model, and every
    screenshot is paid for again with each later request. *)
-function BuildTools(Control: Boolean; const Where: string): TToolList;
+function BuildTools(Control, Client: Boolean; const Where: string): TToolList;
 const
   Point =
     '"x":{"type":"integer","description":"Pixels from the left of the last screen_capture image."},' +
@@ -1806,6 +1936,30 @@ begin
     'person takes the mouse or stops the agent.',
     '{"type":"object","properties":{' + Area + ',' + WaitProps + ',' + After + '}}',
     Tool_Wait, tcReadOnly, True);
+
+  if Client then
+    AddTool(Result, CUToolPoint,
+      'POINT instead of click: draw marks over the real screen of ' + Where + ' for the ' +
+      'person there to see -- a box or a circle round something, an arrow to a point, a ' +
+      'short label. Use it to show the person where to look or what to click themselves, ' +
+      'or which button you mean before you act. Nothing is clicked or typed. Coordinates ' +
+      'are pixels of the last screenshot. The marks are not in your screenshots; they go ' +
+      'after "seconds" (default 6, at most 30) or at your next action, and "clear": true ' +
+      'takes them away now. At most 8 marks; a label or caption is at most 80 characters.',
+      '{"type":"object","properties":{' +
+      '"marks":{"type":"array","maxItems":8,"items":{"type":"object","properties":{' +
+        '"kind":{"type":"string","enum":["box","circle","arrow","label"],"description":"box or ' +
+        'circle: round the rectangle x, y, width, height. arrow: pointing at x, y (from from_x, ' +
+        'from_y if given). label: text at x, y."},' +
+        '"x":{"type":"integer"},"y":{"type":"integer"},' +
+        '"width":{"type":"integer"},"height":{"type":"integer"},' +
+        '"from_x":{"type":"integer"},"from_y":{"type":"integer"},' +
+        '"text":{"type":"string","description":"A label''s words; for the others a caption."}' +
+      '},"required":["kind","x","y"]}},' +
+      '"seconds":{"type":"integer","minimum":1,"maximum":30,"description":"How long they stay (default 6)."},' +
+      '"clear":{"type":"boolean","description":"Take the marks already drawn away (first, when marks are given too)."}' +
+      '}}',
+      Tool_Point, tcReadOnly);
 
   if not Control then Exit;
 
@@ -1900,12 +2054,12 @@ var
 begin
   Result := nil;
   if ComputerProvider(Id, Name, Level) then
-    Exit(BuildTools(Level >= 2, 'the computer "' + Name + '" -- the one whose PasClaw ' +
+    Exit(BuildTools(Level >= 2, True, 'the computer "' + Name + '" -- the one whose PasClaw ' +
       'Studio lets PasClaw use it, where the person sitting at it answers the questions; ' +
       'not the computer PasClaw itself runs on'));
   CU := LocalComputerUse;
   if CU.Enabled then
-    Result := BuildTools(CU.Control, 'the computer PasClaw runs on');
+    Result := BuildTools(CU.Control, False, 'the computer PasClaw runs on');
 end;
 
 procedure RegisterComputerUseTools(R: TToolRegistry; const CU: TComputerUseConfig);

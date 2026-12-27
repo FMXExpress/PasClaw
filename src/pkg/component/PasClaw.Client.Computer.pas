@@ -50,6 +50,7 @@ interface
 uses
   SysUtils, Classes, SyncObjs,
   PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Overlay,
   PasClaw.ComputerUse.Act,
   PasClaw.Client.Api;
 
@@ -75,6 +76,21 @@ type
        pointer that moved at all while the agent works is a takeover, not
        only one that moved past the deadzone. *)
     function PersonKeyAgeMs: Int64; virtual;
+    (* The overlay (PasClaw.Client.Overlay), drawn by the host. *)
+    { The settings that came with a request: the agent's pointer, the
+      corner stop, the person's quiet time and deadzone. }
+    procedure Options(ShowPointer, CornerStop: Boolean; QuietMs, TakeoverPx: Integer); virtual;
+    (* The agent is about to act at the screen pixel X, Y: the host's
+       pointer glides there. How many milliseconds to wait before acting
+       (0: none); the caller waits at most CUGlideMaxMs and a little. *)
+    function Aim(X, Y: Integer): Integer; virtual;
+    { a screenshot is taken now (On) or done: PasClaw's own windows out of it }
+    procedure Capturing(On: Boolean); virtual;
+    { screen_point: draw (Clear: take the agent's marks away first) }
+    function Annotate(const Marks: TCUMarkArray; Secs: Integer; Clear: Boolean;
+      out Msg: string): Boolean; virtual;
+    { the question's preview: where its clicks land; nil takes it away }
+    procedure Preview(const Marks: TCUMarkArray); virtual;
   end;
 
   { one conversation the host stopped (StopConversation) }
@@ -220,6 +236,31 @@ end;
 function TComputerHost.PersonKeyAgeMs: Int64;
 begin
   Result := -1;
+end;
+
+procedure TComputerHost.Options(ShowPointer, CornerStop: Boolean; QuietMs, TakeoverPx: Integer);
+begin
+end;
+
+function TComputerHost.Aim(X, Y: Integer): Integer;
+begin
+  Result := 0;
+end;
+
+procedure TComputerHost.Capturing(On: Boolean);
+begin
+end;
+
+function TComputerHost.Annotate(const Marks: TCUMarkArray; Secs: Integer; Clear: Boolean;
+  out Msg: string): Boolean;
+begin
+  Msg := 'Not done: this PasClaw program cannot draw on its screen. Say where it is in ' +
+         'words instead.';
+  Result := False;
+end;
+
+procedure TComputerHost.Preview(const Marks: TCUMarkArray);
+begin
 end;
 
 function ComputerStopTargets(const Keys, Sessions: array of string;
@@ -450,6 +491,10 @@ type
     procedure Injecting(On: Boolean); override;
     function Stopped(out Why: string): Boolean; override;
     function PersonInputSince(AgoMs: Int64): Boolean; override;
+    procedure Aiming(const Req: TCURequest; X, Y: Integer); override;
+    procedure Acting(const Req: TCURequest); override;
+    procedure Capturing(On: Boolean); override;
+    function Annotate(const Req: TCURequest; out Msg: string): Boolean; override;
   end;
 
 const
@@ -481,6 +526,38 @@ begin
   if Esc then Why := EscEscSaid
   else if Gone then Why := OfferGoneSaid
   else Why := '';
+end;
+
+(* The host's pointer goes to the point first; the action waits for it,
+   briefly: never longer than the longest glide and a frame. *)
+procedure TClientAsker.Aiming(const Req: TCURequest; X, Y: Integer);
+var
+  Ms: Integer;
+begin
+  Ms := Owner.FHost.Aim(X, Y);
+  if Ms > CUGlideMaxMs then Ms := CUGlideMaxMs;
+  if Ms > 0 then Sleep(Ms + 20);
+end;
+
+(* Every acting step, pointer or not (typing, keys, a raise too): the
+   agent's screen_point marks go, as the docs say -- they were for the
+   person, before this. The question's preview is not the agent's and
+   stays its own. *)
+procedure TClientAsker.Acting(const Req: TCURequest);
+var
+  Msg: string;
+begin
+  Owner.FHost.Annotate(nil, 0, True, Msg);
+end;
+
+procedure TClientAsker.Capturing(On: Boolean);
+begin
+  Owner.FHost.Capturing(On);
+end;
+
+function TClientAsker.Annotate(const Req: TCURequest; out Msg: string): Boolean;
+begin
+  Result := Owner.FHost.Annotate(Req.Marks, Req.MarkSecs, Req.MarkClear, Msg);
 end;
 
 function TClientAsker.PersonInputSince(AgoMs: Int64): Boolean;
@@ -550,6 +627,8 @@ begin
     Question := 'PasClaw wants to ' + What + ' on this computer. Nothing of it is sent anywhere.'
   else
     Question := 'PasClaw wants to ' + What + ' on this computer.';
+  { where it would land, on the screen, while the question is up }
+  Owner.FHost.Preview(CUPreviewMarks(Req));
   Owner.FHost.ShowAsk(Question);
   Got := Owner.FAnswered.WaitFor(Cardinal(Owner.FAskTimeoutMs));
   Owner.FLock.Acquire;
@@ -560,6 +639,7 @@ begin
   finally
     Owner.FLock.Release;
   end;
+  Owner.FHost.Preview(nil);
   Owner.FHost.HideAsk;
   { they answered with this mouse: the pointer is let come to rest }
   Asked := True;
@@ -927,7 +1007,7 @@ var
   Id, Client, Run, Conv, Tool, Verb, Args, Body, Err, Doing: string;
   V: TCUVerb;
   Asker: TClientAsker;
-  Stopped: Boolean;
+  Stopped, HaveReq: Boolean;
   StopAt: Integer;
   B: TScreenBackend;
   Req: TCURequest;
@@ -968,6 +1048,11 @@ begin
   finally
     FLock.Release;
   end;
+  (* The settings that travel with each request, for the overlay. A
+     request that cannot be read is answered as an error below. *)
+  HaveReq := CURequestFromJSON(Verb, Tool, Args, Req, Err);
+  if HaveReq then
+    FHost.Options(not Req.NoPointer, not Req.NoCornerStop, Req.QuietMs, Req.TakeoverPx);
   if Stopped then
     Body := RefusalJSON(EscEscSaid)
   else if not CUVerbOf(Verb, V) then
@@ -976,8 +1061,7 @@ begin
      or presses a key -- a batch counts by its steps. A request that
      cannot be read does nothing either: CUPerformJSON answers it as an
      error. *)
-  else if (FLevel <> clAct) and CURequestFromJSON(Verb, Tool, Args, Req, Err) and
-          CURequestActs(Req) then
+  else if (FLevel <> clAct) and HaveReq and CURequestActs(Req) then
     Body := RefusalJSON('Refused: this computer lets PasClaw look only. Moving the ' +
       'pointer, clicking, typing and pressing keys need the person here to turn on ' +
       '"use the mouse and keyboard" in the PasClaw Studio or Desktop that offers it.')
@@ -993,6 +1077,7 @@ begin
       cvWait:    Doing := 'waiting for the screen';
       cvRead:    Doing := 'reading a window';
       cvBatch:   Doing := 'doing several steps';
+      cvAnnotate: Doing := 'pointing at something';
     else
       Doing := 'using the mouse';
     end;

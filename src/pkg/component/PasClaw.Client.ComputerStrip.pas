@@ -39,6 +39,13 @@ unit PasClaw.Client.ComputerStrip;
   the clients have been tried with. Elsewhere Supported is False and the
   switch says so.
 
+  The overlay: the agent's own pointer, its marks (screen_point), the
+  preview of a click while its question is up, and the corner stop -- the
+  pointer pushed into a corner of any screen and held there stops the turn
+  as Esc Esc does -- are PasClaw.Client.Overlay, which this owns and keeps
+  in step with the strip. The strip and the overlay are kept out of
+  PasClaw's own screenshots (CURegisterOwnWindow).
+
   Two clients on one computer (Studio and the Desktop, both with the
   switch on): each has its own strip and its own offer; the gateway uses
   the one that offered last (PasClaw.Desktop.Events' DesktopComputerClient)
@@ -49,6 +56,9 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.SyncObjs,
+  PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Overlay,
+  PasClaw.Client.Overlay,
   PasClaw.Client.Computer;
 
 type
@@ -62,8 +72,20 @@ type
     FBaseURL, FToken: string;
     FOnState: TProc<string>;
     FOnStop: TProc<string>;
+    FOverlay: TComputerOverlay;   { main thread }
+    FCapDone: TEvent;             { a capture's hiding, done }
+    FStopReason: string;
+    { the worker's own: where the agent's pointer was last sent }
+    FAimFrom: TScreenPoint;
+    FHaveAim: Boolean;
+    FShowPointer: Boolean;
     procedure StripAnswer(Kind: TComputerAnswerKind);
     procedure StripEscEsc;
+    procedure SyncOverlay;
+    procedure TickOverlay;
+    (* Esc Esc, the corner: the turn using this computer gets nothing more
+       from it, "Stopped" on the strip and the overlay, OnStop. Main thread. *)
+    procedure EmergencyStop(const Why: string);
   public
     { AppName: the program, for what it says of itself ("Studio") }
     constructor Create(const AAppName: string = 'Studio');
@@ -77,8 +99,11 @@ type
     function Showing: Boolean;
     { the connection's state, for Settings: called on the main thread }
     property OnState: TProc<string> read FOnState write FOnState;
-    { Esc Esc: the run that was stopped. Main thread. }
+    { Esc Esc, or the corner: the run that was stopped. Main thread. }
     property OnStop: TProc<string> read FOnStop write FOnStop;
+    { how the last stop came ("Esc pressed twice", "the pointer pushed
+      into a corner of the screen"), for the client to say }
+    property StopReason: string read FStopReason;
     (* The form stopped its own chat on Conv (a session id), perhaps
        before the turn asked this computer for anything: the turn gets
        nothing from this computer, now or when its first request arrives,
@@ -93,7 +118,17 @@ type
     procedure Busy(Active: Boolean; const Doing: string); override;
     procedure State(const Text: string; Connected: Boolean); override;
     function PersonKeyAgeMs: Int64; override;
+    procedure Options(ShowPointer, CornerStop: Boolean; QuietMs, TakeoverPx: Integer); override;
+    function Aim(X, Y: Integer): Integer; override;
+    procedure Capturing(On: Boolean); override;
+    function Annotate(const Marks: TCUMarkArray; Secs: Integer; Clear: Boolean;
+      out Msg: string): Boolean; override;
+    procedure Preview(const Marks: TCUMarkArray); override;
   end;
+
+const
+  StopByEscEsc  = 'Esc pressed twice';
+  StopByCorner  = 'the pointer was pushed into a corner of the screen';
 
 implementation
 
@@ -133,6 +168,7 @@ type
     FMode: TStripMode;
     FQuestion: string;
     FDoing: string;
+    FWhy: string;
     FBusy: Integer;
     FHideAt: Cardinal;
     FEscDown: Boolean;
@@ -149,12 +185,15 @@ type
     OnAnswer: TProc<TComputerAnswerKind>;
     OnEscEsc: TProc;
     KeyboardBusy: TFunc<Boolean>;
+    { the strip changed (shown, asking, stopped, hidden), and its timer }
+    OnChange: TProc;
+    OnTick: TProc;
     constructor Create;
     destructor Destroy; override;
     procedure Busy(Active: Boolean; const Doing: string);
     procedure Ask(const Question: string);
     procedure EndAsk;
-    procedure Stopped;
+    procedure Stopped(const Why: string);
   end;
 
 function StripWndProc(Wnd: HWND; Msg: UINT; WParam: WPARAM;
@@ -267,14 +306,19 @@ begin
   begin
     SetWindowLongPtr(FWnd, GWLP_USERDATA, LONG_PTR(Self));
     SetTimer(FWnd, TIMER_ID, 50, nil);
+    { not screen content: out of PasClaw's own screenshots }
+    CURegisterOwnWindow(FWnd, True);
   end;
 end;
 
 destructor TComputerStrip.Destroy;
 begin
   Hook(False);
+  OnChange := nil;
+  OnTick := nil;
   if FWnd <> 0 then
   begin
+    CURegisterOwnWindow(FWnd, False);
     KillTimer(FWnd, TIMER_ID);
     SetWindowLongPtr(FWnd, GWLP_USERDATA, 0);
     DestroyWindow(FWnd);
@@ -295,6 +339,7 @@ begin
   begin
     Hook(False);
     ShowWindow(FWnd, SW_HIDE);
+    if Assigned(OnChange) then OnChange();
     Exit;
   end;
   Hook(True);
@@ -319,6 +364,7 @@ begin
   SetWindowPos(FWnd, HWND_TOPMOST, X, Y, STRIP_W, H,
     SWP_NOACTIVATE or SWP_SHOWWINDOW);
   InvalidateRect(FWnd, nil, True);
+  if Assigned(OnChange) then OnChange();
 end;
 
 procedure TComputerStrip.Busy(Active: Boolean; const Doing: string);
@@ -382,8 +428,9 @@ begin
   end;
 end;
 
-procedure TComputerStrip.Stopped;
+procedure TComputerStrip.Stopped(const Why: string);
 begin
+  FWhy := Why;
   FMode := smStopped;
   FHideAt := GetTickCount + 4000;
   Place;
@@ -417,6 +464,7 @@ var
   T: Cardinal;
 begin
   if FMode = smHidden then Exit;
+  if Assigned(OnTick) then OnTick();
   T := GetTickCount;
   { no hook (it could not be installed): poll the key }
   if GHook = 0 then
@@ -469,6 +517,9 @@ begin
         begin
           SelectObject(DC, FBold);
           Line := 'Stopped: PasClaw will not use this computer for the rest of that turn.';
+          if FWhy <> '' then
+            Line := 'Stopped (' + FWhy + '): PasClaw will not use this computer for the ' +
+                    'rest of that turn.';
           DrawText(DC, PChar(Line), -1, TextR, DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS);
         end;
       smAsking:
@@ -499,7 +550,7 @@ begin
       SelectObject(DC, FBold);
       Line := 'PasClaw is using this computer';
       if FDoing <> '' then Line := Line + ' (' + FDoing + ')';
-      Line := Line + '  --  move the mouse to pause, Esc Esc to stop';
+      Line := Line + '  --  move the mouse to pause, Esc Esc or a screen corner to stop';
       DrawText(DC, PChar(Line), -1, TextR, DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS);
     end;
   finally
@@ -562,6 +613,8 @@ begin
   FAppName := AAppName;
   if FAppName = '' then FAppName := 'Studio';
   FAskGone := TEvent.Create(nil, True, False, '');
+  FCapDone := TEvent.Create(nil, True, False, '');
+  FShowPointer := True;
   FClient := TComputerClient.Create(Self);
   GAlive := Self;
 end;
@@ -575,6 +628,8 @@ begin
   {$IFDEF MSWINDOWS}
   FreeAndNil(FStrip);
   {$ENDIF}
+  FreeAndNil(FOverlay);
+  FreeAndNil(FCapDone);
   FreeAndNil(FAskGone);
   inherited Destroy;
 end;
@@ -617,6 +672,14 @@ begin
       begin
         Result := (FClient <> nil) and FClient.AgentKeyboardBusy;
       end;
+    FOverlay := TComputerOverlay.Create;
+    FOverlay.OnCorner :=
+      procedure
+      begin
+        EmergencyStop(StopByCorner);
+      end;
+    TComputerStrip(FStrip).OnChange := SyncOverlay;
+    TComputerStrip(FStrip).OnTick := TickOverlay;
   end;
   {$ENDIF}
   if not Use then Level := clOff
@@ -645,6 +708,11 @@ begin
 end;
 
 procedure TClientComputer.StripEscEsc;
+begin
+  EmergencyStop(StopByEscEsc);
+end;
+
+procedure TClientComputer.EmergencyStop(const Why: string);
 var
   Conv: string;
 begin
@@ -653,10 +721,160 @@ begin
      only when that is the turn this computer was serving *)
   Conv := FClient.CurrentConv;
   FClient.StopCurrentRun;
+  FStopReason := Why;
   {$IFDEF MSWINDOWS}
-  if FStrip <> nil then TComputerStrip(FStrip).Stopped;
+  if FStrip <> nil then TComputerStrip(FStrip).Stopped(Why);
   {$ENDIF}
+  if FOverlay <> nil then FOverlay.Stopped(Why);
   if Assigned(FOnStop) then FOnStop(Conv);
+end;
+
+{ the overlay follows the strip: shown with it, busy, asking, stopped }
+procedure TClientComputer.SyncOverlay;
+begin
+  {$IFDEF MSWINDOWS}
+  if (FOverlay = nil) or (FStrip = nil) then Exit;
+  FOverlay.SetState(TComputerStrip(FStrip).FMode <> smHidden,
+    TComputerStrip(FStrip).FBusy > 0, TComputerStrip(FStrip).FMode = smAsking,
+    TComputerStrip(FStrip).FMode = smStopped);
+  {$ENDIF}
+end;
+
+procedure TClientComputer.TickOverlay;
+begin
+  {$IFDEF MSWINDOWS}
+  if FOverlay = nil then Exit;
+  SyncOverlay;
+  if GPersonKeySeen then FOverlay.Tick(GPersonKeyTick) else FOverlay.Tick(0);
+  {$ENDIF}
+end;
+
+procedure TClientComputer.Options(ShowPointer, CornerStop: Boolean; QuietMs,
+  TakeoverPx: Integer);
+var
+  SP, CS: Boolean;
+  Q, Px: Integer;
+begin
+  FShowPointer := ShowPointer;
+  SP := ShowPointer;
+  CS := CornerStop;
+  Q := QuietMs;
+  Px := TakeoverPx;
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FOverlay <> nil) then
+      begin
+        FOverlay.ShowPointer := SP;
+        FOverlay.CornerStop := CS;
+        FOverlay.SetQuiet(Q, Px);
+      end;
+    end);
+end;
+
+(* Worker thread. Where the agent's pointer goes, and for how long: the
+   wait is the glide's (CUGlideMs, from where it was last sent), so the
+   action lands as the pointer arrives. With the pointer off, nothing to
+   wait for -- but the agent's marks still go at its next action. *)
+function TClientComputer.Aim(X, Y: Integer): Integer;
+var
+  P: TScreenPoint;
+  Ms: Integer;
+  {$IFDEF MSWINDOWS}
+  Cur: TPoint;
+  {$ENDIF}
+begin
+  Result := 0;
+  {$IFDEF MSWINDOWS}
+  P.X := X;
+  P.Y := Y;
+  if not FHaveAim then
+  begin
+    if GetCursorPos(Cur) then
+    begin
+      FAimFrom.X := Cur.X;
+      FAimFrom.Y := Cur.Y;
+    end
+    else
+      FAimFrom := P;
+    FHaveAim := True;
+  end;
+  if FShowPointer then Result := CUGlideMs(FAimFrom, P, CUAnimationsOn);
+  FAimFrom := P;
+  Ms := Result;
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FOverlay <> nil) then
+        FOverlay.Glide(P.X, P.Y, Ms);
+    end);
+  {$ENDIF}
+end;
+
+(* Worker thread. Where Windows keeps PasClaw's windows out of a capture
+   by itself (build 19041 on), nothing; before that they are hidden for
+   it, waited for briefly, and the compositor given a moment. *)
+procedure TClientComputer.Capturing(On: Boolean);
+var
+  Hide: Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  if CUCaptureExclusion then Exit;
+  Hide := On;
+  FCapDone.ResetEvent;
+  TThread.Queue(nil,
+    procedure
+    begin
+      if GAlive = Self then
+      begin
+        CUHideOwnForCapture(Hide);
+        FCapDone.SetEvent;
+      end;
+    end);
+  if (FCapDone.WaitFor(500) = wrSignaled) and Hide then
+    Sleep(60);
+  {$ENDIF}
+end;
+
+function TClientComputer.Annotate(const Marks: TCUMarkArray; Secs: Integer;
+  Clear: Boolean; out Msg: string): Boolean;
+var
+  M: TCUMarkArray;
+  S: Integer;
+  C: Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Msg := '';
+  M := Copy(Marks);
+  S := Secs;
+  C := Clear;
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FOverlay <> nil) then
+      begin
+        if C then FOverlay.ClearMarks;
+        if Length(M) > 0 then FOverlay.ShowMarks(M, S);
+      end;
+    end);
+  Result := True;
+  {$ELSE}
+  Result := inherited Annotate(Marks, Secs, Clear, Msg);
+  {$ENDIF}
+end;
+
+procedure TClientComputer.Preview(const Marks: TCUMarkArray);
+var
+  M: TCUMarkArray;
+begin
+  {$IFDEF MSWINDOWS}
+  M := Copy(Marks);
+  TThread.Queue(nil,
+    procedure
+    begin
+      if (GAlive = Self) and (FOverlay <> nil) then FOverlay.Preview(M);
+    end);
+  {$ENDIF}
 end;
 
 procedure TClientComputer.StopConversation(const Conv: string);
@@ -665,8 +883,9 @@ begin
   if FClient.StopConversation(Conv) then
   begin
     {$IFDEF MSWINDOWS}
-    if FStrip <> nil then TComputerStrip(FStrip).Stopped;
+    if FStrip <> nil then TComputerStrip(FStrip).Stopped('');
     {$ENDIF}
+    if FOverlay <> nil then FOverlay.Stopped('');
   end;
 end;
 
@@ -741,6 +960,12 @@ begin
   if GHook = 0 then Exit;
   if GPersonKeySeen then Result := Int64(Cardinal(GetTickCount - GPersonKeyTick))
   else Result := High(Int64);    { watching, and no key yet }
+  (* A mouse button or the wheel of the person's, as the overlay's mouse
+     hook saw it (not PasClaw's injected clicks), counts as a key does.
+     Their movement does not: that is the deadzone's to judge. *)
+  if (FOverlay <> nil) and (FOverlay.PersonButtonTick <> 0) and
+     (Int64(Cardinal(GetTickCount - FOverlay.PersonButtonTick)) < Result) then
+    Result := Int64(Cardinal(GetTickCount - FOverlay.PersonButtonTick));
   {$ENDIF}
 end;
 

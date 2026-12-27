@@ -52,6 +52,7 @@ uses
   PasClaw.Client.Voice,    { the voice conversation, reply audio: what Studio runs }
   PasClaw.Client.Computer, { this computer, offered to the agent's screen_* tools }
   PasClaw.Client.ComputerStrip,   { ...and its strip, its question, Esc Esc }
+  PasClaw.Client.OverlaySettings, { ...and its pointer, pause, corner switches }
   PasClaw.Client.Desk,     { tool lines in a chat, where a window goes, Esc twice }
   PasClaw.TTS.Windows;     { this computer's own voices, when PasClaw has none }
 
@@ -1049,6 +1050,14 @@ type
     FCuWin: TRetroWindow;        { the This computer panel }
     FCuRows: array[0..2] of TButton;
     FCuNote: TLabel;
+    (* the panel's three switches for what the person sees and does
+       (config.json computer_use.pointer / takeover / corner_stop, read
+       from the gateway; PasClaw.Client.OverlaySettings) *)
+    FCuOpts: array[0..CUOverlayKeyCount - 1] of TButton;
+    FCuOptVal: TCUOverlayValues;
+    FCuOptKnown: Boolean;
+    procedure CuOptClick(Sender: TObject);
+    procedure CuOptLoad;
     function ChatHasVoiceRow(const Key: string): Boolean;
     procedure BuildVoiceRow(W: TRetroWindow; Bar: TLayout; const Key: string);
     procedure VoiceRowResized(Sender: TObject);
@@ -2364,6 +2373,7 @@ begin
     FCuWin := nil;
     FCuNote := nil;
     FCuRows[0] := nil; FCuRows[1] := nil; FCuRows[2] := nil;
+    FCuOpts[0] := nil; FCuOpts[1] := nil; FCuOpts[2] := nil;
     Exit;
   end;
 
@@ -9778,7 +9788,7 @@ begin
     CuPaint;
     Exit;
   end;
-  W := TrackWindow(FDesktop.CreateWindow('This computer', 400, 256));
+  W := TrackWindow(FDesktop.CreateWindow('This computer', 400, 352));
   W.ShowMax := False;
   W.ShowMin := False;
   W.Sizeable := False;
@@ -9799,6 +9809,26 @@ begin
     FCuRows[I] := B;
   end;
   for I := 0 to High(Tags) do FCuRows[I].Position.Y := I * 32;
+  (* the three switches under them, as Settings words them: a tick each,
+     saved to the gateway's config.json at a click, used from the next
+     request (they travel with each one) *)
+  for I := 0 to CUOverlayKeyCount - 1 do
+  begin
+    B := TButton.Create(W);
+    B.Parent := W.Client;
+    B.Align := TAlignLayout.MostTop;
+    B.Height := 26;
+    B.Margins.Rect := TRectF.Create(8, IfThen(I = 0, 10, 2), 8, 0);
+    B.StyledSettings := B.StyledSettings - [TStyledSetting.Other];
+    B.TextSettings.HorzAlign := TTextAlign.Leading;
+    B.Tag := I;
+    B.Hint := CUOverlayHint(I);
+    B.ShowHint := True;
+    B.Enabled := False;     { until config.json is read }
+    B.OnClick := CuOptClick;
+    B.Position.Y := 100 + I * 30;
+    FCuOpts[I] := B;
+  end;
   FCuNote := TLabel.Create(W);
   FCuNote.Parent := W.Client;
   FCuNote.Align := TAlignLayout.Client;
@@ -9806,6 +9836,64 @@ begin
   FCuNote.WordWrap := True;
   FCuNote.TextSettings.VertAlign := TTextAlign.Leading;
   CuPaint;
+  CuOptLoad;
+end;
+
+{ config.json, read off the UI thread; the switches show what it says }
+procedure TFormMain.CuOptLoad;
+var
+  Text: string;
+  Got: Boolean;
+begin
+  if not FSessionStarted then Exit;
+  Got := False;
+  Async('This computer',
+    procedure
+    var
+      Err: string;
+    begin
+      Got := FClient.SavedConfig(Text, Err);
+    end,
+    procedure
+    begin
+      FCuOptKnown := Got and CUOverlayRead(Text, FCuOptVal);
+      CuPaint;
+    end);
+end;
+
+(* A switch: the file is read again (another client may have saved since),
+   the one key changed, and sent back; then read once more, so the ticks
+   show what was saved, not what was meant. *)
+procedure TFormMain.CuOptClick(Sender: TObject);
+var
+  I: Integer;
+  Want, Ok: Boolean;
+  Fail: string;
+begin
+  I := (Sender as TButton).Tag;
+  if (I < 0) or (I >= CUOverlayKeyCount) or not FCuOptKnown then Exit;
+  Want := not FCuOptVal[I];
+  Ok := False;
+  Fail := '';
+  (Sender as TButton).Enabled := False;
+  Async('This computer',
+    procedure
+    var
+      Text, Merged, Reply, Err: string;
+    begin
+      if not FClient.SavedConfig(Text, Err) then Fail := Err
+      else if not CUOverlaySet(Text, I, Want, Merged, Err) then Fail := Err
+      else if not FClient.SaveConfig(Merged, Reply, Err) then Fail := Err
+      else Ok := True;
+    end,
+    procedure
+    begin
+      if Ok then
+        Say('This computer: ' + CUOverlayCaption(I) + IfThenStr(Want, ': on.', ': off.'))
+      else
+        Say('This computer: could not save ' + CUOverlayCaption(I) + ': ' + Fail);
+      CuOptLoad;
+    end);
 end;
 
 procedure TFormMain.CuPaint;
@@ -9825,6 +9913,13 @@ begin
   for I := 0 to High(FCuRows) do
     if FCuRows[I] <> nil then
       FCuRows[I].Text := IfThenStr(I = Cur, '(*) ', '( ) ') + Names[I];
+  for I := 0 to High(FCuOpts) do
+    if FCuOpts[I] <> nil then
+    begin
+      FCuOpts[I].Enabled := FCuOptKnown;
+      FCuOpts[I].Text := IfThenStr(FCuOptKnown and FCuOptVal[I], '[x] ', '[ ] ') +
+        CUOverlayCaption(I);
+    end;
   if FCuNote = nil then Exit;
   if not FCuUse then
     Note := 'Off: the agent''s screen tools do not reach this computer.'
@@ -9837,8 +9932,10 @@ begin
   Note := Note + sLineBreak + sLineBreak +
     'While the agent works, a red strip at the bottom of the screen says so, ' +
     'and asks before each action: Allow once, Allow for this chat, or Deny. ';
-  Note := Note + 'Move the mouse to pause it; press Esc twice to stop it. ' +
-    'Screenshots go to the model provider.';
+  Note := Note + 'Move the mouse to pause it; press Esc twice, or push the ' +
+    'pointer into a corner of the screen, to stop it. Its own blue pointer ' +
+    'shows where it acts; PasClaw''s windows are kept out of its screenshots, ' +
+    'which go to the model provider.';
   FCuNote.Text := Note;
 end;
 
@@ -9926,7 +10023,9 @@ begin
       UpdateChatButton(Key);
       PaintChatStatus(Key);
     end;
-  Say('Stopped: PasClaw will not use this computer for the rest of that turn.');
+  { Esc Esc, or the pointer pushed into a screen corner (StopReason) }
+  Say('Stopped (' + FComputer.StopReason + '): PasClaw will not use this computer for ' +
+    'the rest of that turn.');
 end;
 
 (* Esc pressed twice in the desktop. The chat in front is stopped if it has

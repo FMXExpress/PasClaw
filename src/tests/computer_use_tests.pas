@@ -2118,6 +2118,20 @@ begin
     B.FromJSON('{"computer_use":{"keep_images":0,"takeover_px":9999}}');
     CheckEqInt(B.ComputerUse.KeepImages, 1, 'keep_images is at least 1');
     CheckEqInt(B.ComputerUse.TakeoverPx, 200, 'takeover_px is at most 200');
+    { the overlay's settings: on by default, off round-trips, untouched not written }
+    Check(A.ComputerUse.Takeover and A.ComputerUse.Pointer and A.ComputerUse.CornerStop,
+      'takeover, pointer and corner_stop default on');
+    CheckEqInt(A.ComputerUse.QuietMs, 1500, 'quiet_ms defaults to 1500');
+    Check(Pos('corner_stop', A.ToJSON) = 0, 'an untouched corner_stop is not written');
+    A.ComputerUse.Takeover := False;
+    A.ComputerUse.Pointer := False;
+    A.ComputerUse.CornerStop := False;
+    B.FromJSON(A.ToJSON);
+    Check(not B.ComputerUse.Takeover, 'takeover off round-trips');
+    Check(not B.ComputerUse.Pointer, 'pointer off round-trips');
+    Check(not B.ComputerUse.CornerStop, 'corner_stop off round-trips');
+    B.FromJSON('{"computer_use":{"pointer":true}}');
+    Check(B.ComputerUse.Pointer, 'pointer on read back');
   finally
     A.Free;
     B.Free;
