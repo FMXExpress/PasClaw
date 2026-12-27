@@ -17,6 +17,7 @@ uses
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
+  PasclawTurns,   { a turn per chat, as the web runs them }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
@@ -77,12 +78,6 @@ type
     Fitting: Boolean;  { a fit's own relayout must not start another }
     constructor Create;
     destructor Destroy; override;
-  end;
-
-  TChatTurn = record
-    Role: string;
-    Text: string;
-    ToolDetails: string;
   end;
 
   { A page that is a list beside its detail (PasclawText's SplitPlan):
@@ -160,7 +155,6 @@ type
     FAttachmentStrip: THorzScrollBox;
     FAttachments: TList<TChatAttachment>;
     FAttachButton: TButton;
-    FQueuedPrompts: TQueue<string>;
     FBodyLayout: TLayout;
     FContentLayout: TLayout;
     FClearAttachmentsButton: TButton;
@@ -530,26 +524,17 @@ type
     FBgAway: TDictionary<string, TArray<string>>;
     FBgAwayChecks: TDictionary<string, Boolean>;
     FBgAwayTimer: TTimer;
-    { The running turn's chat (a new chat's id is known once the gateway
-      has made it); the subagent the turn is waiting on, if any (its agent,
-      '' when the call names none); Send to background in the composer,
-      its request in flight, and what came of it. }
-    FChatTurnSessionId: string;
-    FChatSpawnOpen: Boolean;
-    FChatSpawnAgent: string;
-    { While a turn runs, a look at the gateway's jobs for one it waits on
-      (ChatSpawnTick), and that look in flight. }
+    { While the open chat's turn runs, a look at the gateway's jobs for one
+      it waits on (ChatSpawnTick), and that look in flight. What it waits
+      on and what came of Send to background are the turn's own
+      (TChatRun, read here through FChatSpawnOpen and the rest). }
     FChatSpawnTimer: TTimer;
     FChatSpawnPolling: Boolean;
     FChatBgButton: TButton;
-    FChatBgSending: Boolean;
-    FChatBgNote: string;
-    { the note clears itself then (ChatSpawnTick) }
-    FChatBgNoteUntil: TDateTime;
-    { bumped when what the turn waits on is known to have changed: an
-      answer the gateway gave before that is dropped }
+    { bumped when what the turn waits on is known to have changed, or
+      another chat is opened: an answer the gateway gave before that is
+      dropped }
     FChatSpawnGen: Integer;
-    FChatBgNoteErr: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
     { how the model's thinking shows in the chat: no card, a closed card,
@@ -816,7 +801,6 @@ type
     FRelayLoadSeq: Integer;
     FRelayTokenTried: Boolean;
     FSavedModel: string;
-    FSending: Boolean;
     { Long chats stay quick (RenderChatFrom): how many recent turns the
       transcript draws (0: CHAT_WINDOW_TURNS), the first turn it drew, a
       "Show earlier" that wants the top in view, and the newest streamed
@@ -838,16 +822,6 @@ type
     { >= 0: the next build keeps the transcript scrolled here (a tool
       part's Raw, which builds its turn again, must not jump to the end) }
     FChatKeepScrollY: Single;
-    FStreamUpdateSeq: Integer;
-    { What the model is thinking in the round under way (the stream's
-      pasclaw-thinking pieces), for the thinking row's line; '' between
-      turns. QueueLiveThinking sets it from the stream's thread. }
-    FLiveThinking: string;
-    FLiveThinkSeq: Integer;
-    { ExtractSseDeltas took a round's thinking back for another (a retry
-      answered): the stream's thread reads and clears it to redraw the
-      turn's cards. Touched on that thread only. }
-    FThinkingReplaced: Boolean;
     { A tool card's parts (args, result, error): each one's text as it came
       by its key (Copy), the ones shown Raw, and the pictures they hold --
       fetched once each and kept small, or the fetch's state (1 loading,
@@ -868,7 +842,6 @@ type
     FThinkingDots: array[0..2] of TCircle;
     FThinkingShownSec: Int64;
     FThinkingTimer: TTimer;
-    FTurnStartTick: UInt64;
     FSendButton: TButton;
     FSettingsTabs: TTabControl;
     { Settings' sections, listed down the left as the web UI's Settings
@@ -987,7 +960,6 @@ type
     FVaultNoteLabel: TLabel;
     FVaultBuildButton: TButton;
     FVaultLinkButton: TButton;
-    FChatAbort: Boolean;
     FChatCopyButton: TButton;
     FChatFilesList: TListBox;
     FChatFilesPopup: TPopup;
@@ -1398,7 +1370,8 @@ type
     function ExtractAssistantText(const JsonText: string): string;
     function ExtractSessionId(const JsonText: string): string;
     function ExtractSseDeltas(var Buffer: string; const ChunkText: string;
-      out Done: Boolean; ToolDetails: TStrings = nil): string;
+      out Done: Boolean; ToolDetails: TStrings = nil;
+      Run: TChatRun = nil): string;
     procedure FetchEndpoint(const Key, Method, Endpoint, Body: string);
     procedure FileDetailCopyClick(Sender: TObject);
     procedure FilesBrowseClick(Sender: TObject);
@@ -1509,7 +1482,9 @@ type
     procedure LoadPromptPresets;
     procedure LoadSandboxStatus;
     procedure LoadSession(const SessionId: string);
-    procedure LoadSessions;
+    { Land: with no chat open, open the newest (connecting). Not when a
+      turn of a chat off screen ends: the open new chat stays. }
+    procedure LoadSessions(Land: Boolean = True);
     procedure LogsClearClick(Sender: TObject);
     procedure LogsClick(Sender: TObject);
     procedure MemorySetupLoadClick(Sender: TObject);
@@ -1658,8 +1633,8 @@ type
     procedure ProviderLoadModels(Secondary: Boolean; const Name: string);
     function ProviderSavedName(const Kind: string): string;
     procedure ProviderSecondarySameModels;
-    procedure QueueAssistantUpdate(const Text: string);
-    procedure QueueLiveThinking(const Text: string);
+    procedure QueueAssistantUpdate(Run: TChatRun; const Text: string);
+    procedure QueueLiveThinking(Run: TChatRun; const Text: string);
     procedure QueueLogAppend(const Text: string; Gen: Integer);
     procedure LogsStart;
     procedure LogsAccept(const Raw: string; Live: Boolean);
@@ -1813,10 +1788,10 @@ type
     procedure SoundsCancel;
     procedure SoundsTurnDone(const Text: string; Failed, Aborted, Asking: Boolean);
     (* A chat turn ended (SendClick's stream): voice conversation reads it,
-       or Read aloud does, and Sounds plays. Gen is FChatGen when it was
-       sent; NewerTurn, a queued message goes out next. *)
+       or Read aloud does, and Sounds plays. Shown: its chat is the one on
+       screen; NewerTurn, a queued message goes out next. *)
     procedure ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
-      Gen: Integer; NewerTurn, Asking: Boolean);
+      Shown: Boolean; NewerTurn, Asking: Boolean);
     procedure ComposerNotice(const Text: string);
     procedure VoiceIniSave;
     procedure VoLocalChange(Sender: TObject);
@@ -2022,8 +1997,6 @@ type
     procedure ShowSessionToggle;
     procedure ToggleSessionsClick(Sender: TObject);
     procedure SyncTemperatureTrackFromEdit;
-    procedure UpdateLastAssistantTurn(const Text: string);
-    procedure UpdateLastAssistantToolDetails(const ToolDetails: string);
     procedure UpdateNavButtons;
     procedure UpdateParamsSummary;
     procedure UpdateSandboxLabelFromConfig(const JsonText: string);
@@ -2177,6 +2150,58 @@ type
     procedure SendAside(const Text: string);
     procedure StopTurn;
     procedure ComputerStopChat;
+  private
+    (* ---- a turn per chat (PasclawTurns) ----
+       Every chat can have a turn running, as in the web UI: the turn
+       belongs to the chat it was sent in, streams into it whether or not
+       it is on screen, and lands in it. FRuns holds them, and which one is
+       the open chat's. The names the rest of the form reads -- FSending,
+       FChatAbort, FChatTurnSessionId, the Send to background state, the
+       thinking row's clock and line, the queue -- are the OPEN chat's
+       turn: properties over FRuns.Shown, idle (False, '', the empty
+       FIdleQueue) when the open chat has none. The stream itself only
+       ever touches its own TChatRun. *)
+    FRuns: TChatRuns;
+    FIdleQueue: TQueue<string>;
+    function GetSending: Boolean;
+    function GetChatAbort: Boolean;
+    procedure SetChatAbort(Value: Boolean);
+    function GetChatTurnSessionId: string;
+    function GetChatSpawnOpen: Boolean;
+    procedure SetChatSpawnOpen(Value: Boolean);
+    function GetChatSpawnAgent: string;
+    procedure SetChatSpawnAgent(const Value: string);
+    function GetChatBgSending: Boolean;
+    procedure SetChatBgSending(Value: Boolean);
+    function GetChatBgNote: string;
+    procedure SetChatBgNote(const Value: string);
+    function GetChatBgNoteErr: Boolean;
+    procedure SetChatBgNoteErr(Value: Boolean);
+    function GetChatBgNoteUntil: TDateTime;
+    procedure SetChatBgNoteUntil(Value: TDateTime);
+    function GetTurnStartTick: UInt64;
+    function GetLiveThinking: string;
+    procedure SetLiveThinking(const Value: string);
+    function GetQueuedPrompts: TQueue<string>;
+    procedure RunTurn(Run: TChatRun; const Turns: TArray<TChatTurn>);
+    procedure RunEnded(Run: TChatRun; const SessionId, AssistantText,
+      ToolDetailsText, ErrorText: string; WasAborted: Boolean;
+      AsksOpen: Integer);
+    procedure RunStopComputer(Run: TChatRun);
+    procedure ChatViewLeave;
+    function ChatViewEnter(const SessionId: string): Boolean;
+    property FSending: Boolean read GetSending;
+    property FChatAbort: Boolean read GetChatAbort write SetChatAbort;
+    property FChatTurnSessionId: string read GetChatTurnSessionId;
+    property FChatSpawnOpen: Boolean read GetChatSpawnOpen write SetChatSpawnOpen;
+    property FChatSpawnAgent: string read GetChatSpawnAgent write SetChatSpawnAgent;
+    property FChatBgSending: Boolean read GetChatBgSending write SetChatBgSending;
+    property FChatBgNote: string read GetChatBgNote write SetChatBgNote;
+    property FChatBgNoteErr: Boolean read GetChatBgNoteErr write SetChatBgNoteErr;
+    property FChatBgNoteUntil: TDateTime read GetChatBgNoteUntil write SetChatBgNoteUntil;
+    property FTurnStartTick: UInt64 read GetTurnStartTick;
+    property FLiveThinking: string read GetLiveThinking write SetLiveThinking;
+    property FQueuedPrompts: TQueue<string> read GetQueuedPrompts;
   private
     { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
     FMini: TMiniBar;
@@ -3773,7 +3798,7 @@ begin
     normally once it exists. }
   ReadIconButtonsPreference;
   FAttachments := TList<TChatAttachment>.Create;
-  FQueuedPrompts := TQueue<string>.Create;
+  FIdleQueue := TQueue<string>.Create;
   FEndpointBodyMemos := TDictionary<string, TMemo>.Create;
   FEndpointEdits := TDictionary<string, TEdit>.Create;
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
@@ -3788,6 +3813,7 @@ begin
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
+  FRuns := TChatRuns.Create(FTurns);
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
   FWorkflowRunNodeOk := TDictionary<string, Boolean>.Create;
   FWorkflowRunNodePreview := TDictionary<string, string>.Create;
@@ -3835,12 +3861,8 @@ begin
          chat is stopped as Stop does only when it IS that turn (same
          conversation): a turn another client started may be using this
          computer while Studio sends something unrelated, which goes on. *)
-      if FSending and not FChatAbort and (Conv <> '') and
-        SameText(Conv, FChatTurnSessionId) then
-      begin
-        FChatAbort := True;
+      if (Conv <> '') and (FRuns <> nil) and FRuns.StopBySession(Conv) then
         UpdateComposerState;
-      end;
       SetStatus('stopped: Esc pressed twice while PasClaw was using this computer');
     end;
   ApplyComputer;
@@ -3902,7 +3924,13 @@ begin
     FRelayWorkerProcessHandle := 0;
   end;
   SaveLocalSettings;
-  FQueuedPrompts.Free;
+  (* Turns still streaming are told to stop. Their threads hold their
+     TChatRun until they end, so the turns are freed only when none is
+     left (the process is ending either way). *)
+  FRuns.AbortAll;
+  if FRuns.Count = 0 then
+    FreeAndNil(FRuns);
+  FIdleQueue.Free;
   FAttachments.Free;
   FThinkNoModels.Free;
   FTurns.Free;
@@ -18202,10 +18230,14 @@ var
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
+  { the open chat's running turn, and only that: never another chat's }
+  SessionId := FRuns.SteerTarget;
   if SessionId = '' then
   begin
-    SetStatus('steer needs an active session');
+    if FChatAbort then
+      SetStatus('the turn is being stopped: nothing to steer')
+    else
+      SetStatus('steer needs an active session');
     Exit;
   end;
   Payload := TJSONObject.Create;
@@ -25773,11 +25805,14 @@ var
   Base: string;
   Body: string;
   Obj: TJSONObject;
+  RunId: Integer;
   SessionId: string;
   Token: string;
 begin
   if FChatBgSending or not FSending or not FChatSpawnOpen then
     Exit;
+  { the open chat's turn; the answer goes to it, open or not by then }
+  RunId := FRuns.Shown.Id;
   SessionId := FChatTurnSessionId;
   if SessionId = '' then
   begin
@@ -25823,9 +25858,20 @@ begin
           Pending: Boolean;
           Reason: string;
           Root: TJSONValue;
+          Run, Gone: TChatRun;
           What: string;
         begin
-          FChatBgSending := False;
+          (* The turn it was asked for, which may no longer be the open
+             chat's; or ended meanwhile (Gone takes what is said, and the
+             handles are still kept for the chat). *)
+          Run := FRuns.ById(RunId);
+          Gone := nil;
+          if Run = nil then
+          begin
+            Gone := TChatRun.Create;
+            Run := Gone;
+          end;
+          Run.BgSending := False;
           Inc(FChatSpawnGen);
           SetLength(Handles, 0);
           Pending := False;
@@ -25851,16 +25897,16 @@ begin
           finally
             Root.Free;
           end;
-          if (FChatSpawnAgent = 'shell command') or (FChatSpawnAgent = 'script') then
+          if (Run.SpawnAgent = 'shell command') or (Run.SpawnAgent = 'script') then
             What := 'command'
           else
             What := 'subagent';
-          FChatBgNoteUntil := IncSecond(Now, 6);
+          Run.BgNoteUntil := IncSecond(Now, 6);
           if Pending then
           begin
             { not a job yet: the gateway sends it the moment it has started }
-            FChatBgNote := BgSendRefusalText('starting', '', What);
-            FChatBgNoteErr := False;
+            Run.BgNote := BgSendRefusalText('starting', '', What);
+            Run.BgNoteErr := False;
           end
           else if (ErrorText <> '') and (Reason <> '') then
           begin
@@ -25868,19 +25914,19 @@ begin
                had finished, it is in the background already, or the
                background is full. A line that says so and goes away, and
                -- but for a full background -- the button with it. *)
-            FChatBgNote := BgSendRefusalText(Reason, ErrorText, What);
-            FChatBgNoteErr := False;
+            Run.BgNote := BgSendRefusalText(Reason, ErrorText, What);
+            Run.BgNoteErr := False;
             if Reason <> 'at_cap' then
             begin
-              FChatSpawnOpen := False;
-              FChatSpawnAgent := '';
+              Run.SpawnOpen := False;
+              Run.SpawnAgent := '';
             end;
           end
           else if ErrorText <> '' then
           begin
             { no word from the gateway: the request itself failed }
-            FChatBgNote := 'It was not sent: ' + ErrorText;
-            FChatBgNoteErr := True;
+            Run.BgNote := 'It was not sent: ' + ErrorText;
+            Run.BgNoteErr := True;
           end
           else
           begin
@@ -25894,17 +25940,19 @@ begin
             end;
             if Names = '' then
               Names := 'it';
-            FChatBgNote := 'Sent ' + Names + ' to the background; the chat ' +
+            Run.BgNote := 'Sent ' + Names + ' to the background; the chat ' +
               'carries on';
-            FChatBgNoteErr := False;
+            Run.BgNoteErr := False;
             { it is not waited on any more: the offer goes with it }
-            FChatSpawnOpen := False;
-            FChatSpawnAgent := '';
+            Run.SpawnOpen := False;
+            Run.SpawnAgent := '';
           end;
-          SetStatus(FChatBgNote);
+          if (Gone <> nil) or (Run = FRuns.Shown) then
+            SetStatus(Run.BgNote);
           UpdateComposerState;
           { the chat's Jobs count, and the Background tab if it is open }
           BgRefresh;
+          Gone.Free;
         end);
     end);
 end;
@@ -32180,7 +32228,8 @@ begin
       if (Row.Children[I] is TLayout) and (TLayout(Row.Children[I]).ChildrenCount > 0) and
         (TLayout(Row.Children[I]).Children[0] is TLabel) then
         Lbl := TLabel(TLayout(Row.Children[I]).Children[0]).Text;
-  if FSending then
+  { any chat's: the workspace holds them all }
+  if FRuns.Count > 0 then
   begin
     VoSetNote(FWsNote, 'A conversation is running; switch workspaces when it has finished.');
     VoFitCard(FWsCard);
@@ -32234,6 +32283,7 @@ begin
     SpeechStop;
   SoundsCancel;
   SaveChatParams(FActiveSessionId);
+  ChatViewLeave;
   FActiveSessionId := '';
   Inc(FChatGen);
   LoadChatParams('');
@@ -40239,7 +40289,7 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.LoadSessions;
+procedure TMasterDetailForm.LoadSessions(Land: Boolean);
 var
   Base: string;
   Token: string;
@@ -40345,7 +40395,7 @@ begin
           SetStatus('connected');
           { land in the newest conversation, not the empty placeholder card
             -- connecting should drop you into your chat like the web UI }
-          if (FActiveSessionId = '') and (FSessionCache.Count > 0) then
+          if Land and (FActiveSessionId = '') and (FSessionCache.Count > 0) then
             LoadSession(FSessionCache[0].Id);
         end);
     end);
@@ -40392,11 +40442,13 @@ var
     PinHit: TRectangle;
     Title: string;
     TitleLabel: TLabel;
-    Active, Pinned: Boolean;
+    Active, Pinned, Running: Boolean;
+    Dot: TCircle;
   begin
     Title := Session.Title;
     Active := Session.Id = FActiveSessionId;
     Pinned := Session.PinnedAt > 0;
+    Running := (FRuns <> nil) and FRuns.Running(Session.Id);
     Item := TListBoxItem.Create(FSessionList);
     Item.Parent := FSessionList;
     Item.Text := '';
@@ -40456,7 +40508,22 @@ var
     end;
 
     { No leading glyph: the web's session list is titles alone, and the
-      active one is told by its ground (below), not by a mark. }
+      active one is told by its ground (below), not by a mark. The one
+      mark it has: a chat with a turn running in it, open or not, gets the
+      accent dot before its title (the web's pulses; a still one here, as
+      a clock would repaint the list for the whole turn). }
+    if Running then
+    begin
+      Dot := TCircle.Create(Card);
+      Dot.Parent := Card;
+      Dot.Align := TAlignLayout.Left;
+      Dot.Width := 7;
+      Dot.HitTest := False;
+      Dot.Stroke.Kind := TBrushKind.None;
+      Dot.Fill.Kind := TBrushKind.Solid;
+      Dot.Fill.Color := ThemePaintColor(UI_ACCENT);
+      SetControlMargins(Dot, 0, 0, GAP_S, 0);
+    end;
 
     TitleLabel := TLabel.Create(Card);
     TitleLabel.Parent := Card;
@@ -40478,6 +40545,8 @@ var
     if Pinned then
       MetaText := MetaText + '  |  pinned';
     Card.Hint := Title + sLineBreak + MetaText;
+    if Running then
+      Card.Hint := 'A turn is running' + sLineBreak + Card.Hint;
     Card.ShowHint := True;
 
     if Active then
@@ -40631,6 +40700,8 @@ begin
   SoundsCancel;
   Inc(FChatGen);
   SaveChatParams(FActiveSessionId);
+  { a turn running in the chat being left goes on, off screen }
+  ChatViewLeave;
   FActiveSessionId := '';
   LoadChatParams('');
   FTurns.Clear;
@@ -40665,6 +40736,14 @@ begin
   end;
   if not ConfirmAction('Delete this chat? Its messages are removed from the gateway.') then
     Exit;
+  { As the web: a turn still running in it stops, and is neither recorded
+    nor saved -- saving it would bring the chat straight back. }
+  if FRuns.Deleted(SessionId) <> nil then
+  begin
+    if FComputer <> nil then
+      FComputer.StopConversation(SessionId);
+    UpdateComposerState;
+  end;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -40705,6 +40784,7 @@ begin
           begin
             if FSpeaking then
               SpeechStop;
+            ChatViewLeave;
             FActiveSessionId := '';
             Inc(FChatGen);
             LoadChatParams('');
@@ -41501,6 +41581,8 @@ begin
       SpeechStop;
     SoundsCancel;
     Inc(FChatGen);
+    { a turn running in the chat being left goes on, off screen }
+    ChatViewLeave;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -41516,6 +41598,10 @@ begin
         RenderSessionList;
       end);
   end;
+  { a turn running in it: shown from the turn's own copy, ahead of the
+    gateway's, and streaming on into it }
+  if ChatViewEnter(SessionId) then
+    Exit;
   SetStatus('loading session...');
   TTask.Run(
     procedure
@@ -41542,6 +41628,11 @@ begin
           I: Integer;
         begin
           if SessionId <> FActiveSessionId then
+            Exit;
+          (* a turn started in it meanwhile (or it was left and opened
+             again while its turn ran): the transcript on screen is that
+             turn's, newer than what was read *)
+          if FSending then
             Exit;
           if ErrorText <> '' then
           begin
@@ -44060,9 +44151,8 @@ begin
   { the parts' texts are put back as the rows are built }
   if FromIndex = -1 then
     FToolPartRaw.Clear;
-  { the running turn is this chat's: a new chat's, or the one it was sent in }
-  ThinkingHere := FSending and ((FActiveSessionId = '') or
-    (FActiveSessionId = FChatTurnSessionId));
+  { a turn running in the chat on screen (FRuns.Shown): its row at the foot }
+  ThinkingHere := FSending;
   AssistantCount := 0;
   OtherCount := 0;
   UserCount := 0;
@@ -44321,77 +44411,49 @@ begin
   end;
 end;
 
-procedure TMasterDetailForm.UpdateLastAssistantTurn(const Text: string);
-var
-  I: Integer;
-  Turn: TChatTurn;
-begin
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') then
-    begin
-      Turn := FTurns[I];
-      Turn.Text := Text;
-      FTurns[I] := Turn;
-      { only this turn's row is built again, not the whole transcript }
-      RenderChatFrom(I);
-      Exit;
-    end;
-  AddTurn('assistant', Text);
-  RenderChatFrom(FTurns.Count - 1);
-end;
-
-procedure TMasterDetailForm.UpdateLastAssistantToolDetails(
-  const ToolDetails: string);
-var
-  I: Integer;
-  Turn: TChatTurn;
-begin
-  if Trim(ToolDetails) = '' then
-    Exit;
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') then
-    begin
-      Turn := FTurns[I];
-      Turn.ToolDetails := ToolDetails;
-      FTurns[I] := Turn;
-      RenderChatFrom(I);
-      Exit;
-    end;
-end;
-
-procedure TMasterDetailForm.QueueLiveThinking(const Text: string);
+procedure TMasterDetailForm.QueueLiveThinking(Run: TChatRun; const Text: string);
 { From the stream's thread, once per piece of thinking: the thinking row's
-  line shows the newest. As QueueAssistantUpdate, an older one finding a
-  newer behind it does nothing. }
+  line shows the newest -- the run's own, drawn only while its chat is
+  open. As QueueAssistantUpdate, an older one finding a newer behind it
+  does nothing. }
 var
   Seq: Integer;
 begin
-  Seq := AtomicIncrement(FLiveThinkSeq);
+  if Run = nil then
+    Exit;
+  Seq := AtomicIncrement(Run.LiveSeq);
   TThread.Queue(nil,
     procedure
     begin
-      if Seq <> FLiveThinkSeq then
+      if Seq <> Run.LiveSeq then
         Exit;
-      FLiveThinking := Text;
-      UpdateThinkingRow;
+      Run.LiveThinking := Text;
+      if Run = FRuns.Shown then
+        UpdateThinkingRow;
     end);
 end;
 
-procedure TMasterDetailForm.QueueAssistantUpdate(const Text: string);
+procedure TMasterDetailForm.QueueAssistantUpdate(Run: TChatRun;
+  const Text: string);
 { From the stream's thread, once per chunk. Chunks can come faster than a
   reply can be drawn, and each carries all the text so far, so only the
   newest queued one is drawn: an older one finding a newer behind it does
-  nothing. }
+  nothing. Into the run's own chat: the transcript while it is open, its
+  copy while it is not (nothing is drawn then). }
 var
   Seq: Integer;
 begin
-  Seq := AtomicIncrement(FStreamUpdateSeq);
+  Seq := AtomicIncrement(Run.UpdateSeq);
   TThread.Queue(nil,
     procedure
+    var
+      Row: Integer;
     begin
-      if Seq <> FStreamUpdateSeq then
+      if Seq <> Run.UpdateSeq then
         Exit;
-      UpdateLastAssistantTurn(Text);
+      Row := FRuns.SetText(Run, Text);
+      if Row >= 0 then
+        RenderChatFrom(Row);
     end);
 end;
 
@@ -44446,7 +44508,6 @@ begin
   FThinkingTasks.HitTest := False;
   SetControlMargins(FThinkingTasks, 0, GAP_S, 0, 0);
   FThinkingChecklist := '';
-  FLiveThinking := '';
 
   Line := TLayout.Create(FThinkingRow);
   Line.Parent := FThinkingRow;
@@ -44861,7 +44922,8 @@ begin
 end;
 
 function TMasterDetailForm.ExtractSseDeltas(var Buffer: string;
-  const ChunkText: string; out Done: Boolean; ToolDetails: TStrings): string;
+  const ChunkText: string; out Done: Boolean; ToolDetails: TStrings;
+  Run: TChatRun): string;
 var
   DataText: string;
   EventText: string;
@@ -44908,10 +44970,11 @@ begin
         if AddThinkingEvent(ToolDetails, Trim(Copy(Trim(Copy(Line, 2,
           MaxInt)), Length('pasclaw-thinking ') + 1, MaxInt)), Thought,
           Replaced) then
-          QueueLiveThinking(Thought);
-        { the round's card is drawn again, not just grown }
-        if Replaced then
-          FThinkingReplaced := True;
+          QueueLiveThinking(Run, Thought);
+        { the round's card is drawn again, not just grown (the run's own
+          flag: two chats' streams can be parsing at once) }
+        if Replaced and (Run <> nil) then
+          Run.ThinkingReplaced := True;
       end;
     end;
 
@@ -47319,7 +47382,7 @@ begin
 end;
 
 procedure TMasterDetailForm.ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
-  Gen: Integer; NewerTurn, Asking: Boolean);
+  Shown: Boolean; NewerTurn, Asking: Boolean);
 var
   Said: string;
   I, Turn: Integer;
@@ -47329,8 +47392,12 @@ begin
   begin
     if FVoicePhase = 'think' then
     begin
+      { another chat's turn: the open chat's own, if one runs, is what it
+        is waiting for }
+      if (not Shown) and FSending then
+        Exit;
       Said := '';
-      if not Failed and not Aborted and (Gen = FChatGen) then
+      if not Failed and not Aborted and Shown then
         Said := VoiceLastSaid(Text);
       if Said <> '' then
         VoiceSay(Said)
@@ -47339,8 +47406,8 @@ begin
     end;
     Exit;
   end;
-  { only a turn of the chat still open }
-  if Gen <> FChatGen then
+  { only a turn of the chat on screen }
+  if not Shown then
     Exit;
   SoundsTurnDone(Text, Failed, Aborted, Asking);
   if not FReadAloud or Failed or Aborted or NewerTurn then
@@ -47419,26 +47486,197 @@ begin
   VoLocalPaint;
 end;
 
+{ ---- a turn per chat (PasclawTurns): the open chat's, as the form reads it ---- }
+
+function TMasterDetailForm.GetSending: Boolean;
+begin
+  Result := (FRuns <> nil) and (FRuns.Shown <> nil);
+end;
+
+function TMasterDetailForm.GetChatAbort: Boolean;
+begin
+  Result := FSending and FRuns.Shown.Abort;
+end;
+
+procedure TMasterDetailForm.SetChatAbort(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.Abort := Value;
+end;
+
+function TMasterDetailForm.GetChatTurnSessionId: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.SessionId;
+end;
+
+function TMasterDetailForm.GetChatSpawnOpen: Boolean;
+begin
+  Result := FSending and FRuns.Shown.SpawnOpen;
+end;
+
+procedure TMasterDetailForm.SetChatSpawnOpen(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.SpawnOpen := Value;
+end;
+
+function TMasterDetailForm.GetChatSpawnAgent: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.SpawnAgent;
+end;
+
+procedure TMasterDetailForm.SetChatSpawnAgent(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.SpawnAgent := Value;
+end;
+
+function TMasterDetailForm.GetChatBgSending: Boolean;
+begin
+  Result := FSending and FRuns.Shown.BgSending;
+end;
+
+procedure TMasterDetailForm.SetChatBgSending(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.BgSending := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNote: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.BgNote;
+end;
+
+procedure TMasterDetailForm.SetChatBgNote(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.BgNote := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNoteErr: Boolean;
+begin
+  Result := FSending and FRuns.Shown.BgNoteErr;
+end;
+
+procedure TMasterDetailForm.SetChatBgNoteErr(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.BgNoteErr := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNoteUntil: TDateTime;
+begin
+  Result := 0;
+  if FSending then
+    Result := FRuns.Shown.BgNoteUntil;
+end;
+
+procedure TMasterDetailForm.SetChatBgNoteUntil(Value: TDateTime);
+begin
+  if FSending then
+    FRuns.Shown.BgNoteUntil := Value;
+end;
+
+function TMasterDetailForm.GetTurnStartTick: UInt64;
+begin
+  Result := 0;
+  if FSending then
+    Result := FRuns.Shown.StartTick;
+end;
+
+function TMasterDetailForm.GetLiveThinking: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.LiveThinking;
+end;
+
+procedure TMasterDetailForm.SetLiveThinking(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.LiveThinking := Value;
+end;
+
+function TMasterDetailForm.GetQueuedPrompts: TQueue<string>;
+begin
+  if FSending then
+    Result := FRuns.Shown.Queue
+  else
+    Result := FIdleQueue;
+end;
+
+procedure TMasterDetailForm.RunStopComputer(Run: TChatRun);
+{ ComputerStopChat for a turn whether or not its chat is open }
+begin
+  if (FComputer <> nil) and (Run <> nil) and (Run.SessionId <> '') then
+    FComputer.StopConversation(Run.SessionId);
+end;
+
+procedure TMasterDetailForm.ChatViewLeave;
+(* The open chat is being left (another opened, a new one, deleted, another
+   workspace). A turn running in it goes on off screen, into its own copy
+   of the chat; its clocks here stop, and an answer about what it waits on
+   that is still on its way is dropped. *)
+begin
+  if not FSending then
+    Exit;
+  FRuns.Leave;
+  FThinkingTimer.Enabled := False;
+  FChatSpawnTimer.Enabled := False;
+  Inc(FChatSpawnGen);
+  FThinkingShownSec := -1;
+  RenderQueue;
+end;
+
+function TMasterDetailForm.ChatViewEnter(const SessionId: string): Boolean;
+(* A chat is opened. With a turn running in it, it is shown from that
+   turn's copy, which is ahead of the gateway's (saved when the turn
+   ends), and the turn goes on streaming into the transcript, with its
+   thinking row, Stop and Send to background. False: no turn runs in it,
+   and it is read from the gateway as before. *)
+var
+  Run: TChatRun;
+  WasShown: TChatRun;
+begin
+  WasShown := FRuns.Shown;
+  Run := FRuns.Enter(SessionId);
+  Result := Run <> nil;
+  if not Result then
+    Exit;
+  if Run <> WasShown then
+    FChatWindowTurns := 0;
+  RenderChat;
+  LoadChatParams(SessionId);
+  FThinkingShownSec := -1;
+  FThinkingTimer.Enabled := True;
+  Inc(FChatSpawnGen);
+  FChatSpawnTimer.Enabled := True;
+  RenderQueue;
+  UpdateComposerState;
+  SetStatus('PasClaw is working...');
+  ChatContextRefresh;
+  AppPaneRefresh(False);
+end;
+
 procedure TMasterDetailForm.SendClick(Sender: TObject);
 var
-  Base: string;
-  CurrentSession: string;
-  MaxTokens: string;
-  Mode: string;
-  Model: string;
   Prompt: string;
-  SystemPrompt: string;
-  Temperature: string;
-  Thinking: string;
-  Token: string;
+  Run: TChatRun;
   Turns: TArray<TChatTurn>;
-  TurnGen: Integer;
 begin
   if FSending then
   begin
     { Mid-turn parity with the web UI: a NON-EMPTY composer steers the
       running turn (POST /v1/steer; the gateway folds it in at the next
-      loop iteration). An empty composer keeps the old behaviour: abort. }
+      loop iteration). An empty composer keeps the old behaviour: abort.
+      Both are the open chat's turn: a turn of another chat is not
+      touched from here. }
     Prompt := Trim(FPromptMemo.Lines.Text);
     if Prompt <> '' then
     begin
@@ -47473,9 +47711,17 @@ begin
   if FSpeaking then
     SpeechStop;
   FComposerNotice := '';
-  TurnGen := FChatGen;
   SaveLocalSettings;
   SaveChatParams(FActiveSessionId);
+  { This chat's own turn (a new chat's id comes once the gateway has made
+    it); other chats' turns may be running meanwhile. Not one of this
+    chat's: the open chat with a turn running would have steered above. }
+  Run := FRuns.Start(FActiveSessionId);
+  if Run = nil then
+  begin
+    SetStatus('this chat has a turn running already');
+    Exit;
+  end;
   AddTurn('user', Prompt);
   FPromptMemo.Lines.Clear;
   FAttachments.Clear;
@@ -47483,41 +47729,63 @@ begin
   Turns := SnapshotTurns;
   AddTurn('assistant', '');
 
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  CurrentSession := FActiveSessionId;
-  SystemPrompt := FSystemMemo.Lines.Text;
-  Model := CurrentModel;
-  Mode := FMode;
-  Temperature := Trim(FTemperatureEdit.Text);
-  MaxTokens := Trim(FMaxTokensEdit.Text);
-  Thinking := FChatThink;
+  Run.Base := GatewayBaseUrl;
+  Run.Token := FTokenEdit.Text;
+  Run.SystemPrompt := FSystemMemo.Lines.Text;
+  Run.Model := CurrentModel;
+  Run.Mode := FMode;
+  Run.Temperature := Trim(FTemperatureEdit.Text);
+  Run.MaxTokens := Trim(FMaxTokensEdit.Text);
+  Run.Thinking := FChatThink;
 
-  FSending := True;
-  FChatAbort := False;
-  { The turn's chat, which Send to background names (a new chat's id
-    comes once the gateway has made it), and no subagent waited on yet. }
-  FChatTurnSessionId := CurrentSession;
-  { this chat's next turn: a stop of its last one no longer holds }
-  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
-    FComputer.TurnBegun(FChatTurnSessionId);
-  FChatSpawnOpen := False;
-  FChatSpawnAgent := '';
-  FChatBgNote := '';
-  FChatBgNoteErr := False;
   FChatSpawnTimer.Enabled := True;
   { drawn once the turn is marked running, so it opens on the thinking row }
-  FTurnStartTick := TThread.GetTickCount64;
   FThinkingShownSec := -1;
   FThinkingTimer.Enabled := True;
+  RunTurn(Run, Turns);
   { Only the two new turns: the rows above them are as they were, and
     building the whole window again made a long chat slow to show what was
     just sent. }
   RenderChatFrom(FTurns.Count - 2);
   UpdateComposerState;
   SetStatus('PasClaw is working...');
+  { the chat is marked running in the list }
+  RenderSessionList;
   if FAppVisible then
     AppPaneRefresh(False);
+end;
+
+procedure TMasterDetailForm.RunTurn(Run: TChatRun;
+  const Turns: TArray<TChatTurn>);
+(* One turn of Run's chat, streamed on its own thread: Turns are what is
+   sent, the chat's empty reply turn is already after them (on screen, or
+   in the run's copy). Everything it shows goes through FRuns, so it lands
+   in its own chat whichever one is open by then. *)
+var
+  Base: string;
+  CurrentSession: string;
+  MaxTokens: string;
+  Mode: string;
+  Model: string;
+  SystemPrompt: string;
+  Temperature: string;
+  Thinking: string;
+  Token: string;
+begin
+  Base := Run.Base;
+  Token := Run.Token;
+  CurrentSession := Run.SessionId;
+  SystemPrompt := Run.SystemPrompt;
+  Model := Run.Model;
+  Mode := Run.Mode;
+  Temperature := Run.Temperature;
+  MaxTokens := Run.MaxTokens;
+  Thinking := Run.Thinking;
+  Run.Abort := False;
+  Run.StartTick := TThread.GetTickCount64;
+  { this chat's next turn: a stop of its last one no longer holds }
+  if (FComputer <> nil) and (CurrentSession <> '') then
+    FComputer.TurnBegun(CurrentSession);
 
   TTask.Run(
     procedure
@@ -47556,18 +47824,23 @@ begin
             raise Exception.CreateFmt('create session HTTP %d: %s',
               [Status, ResponseText]);
           SessionId := ExtractSessionId(ResponseText);
-          { Send to background names the turn's chat; a new one's id is
-            known from here. Queued ahead of anything the stream queues,
-            so it is in place before a subagent can be waited on. }
+          { The turn's chat has its id from here: Send to background names
+            it, and the chat joins the list as running. Queued ahead of
+            anything the stream queues, so it is in place before a subagent
+            can be waited on. The open chat takes the id only if it is
+            still this one. }
           TThread.Queue(nil,
             procedure
             begin
-              if FSending then
+              if FRuns.Adopt(Run, SessionId) then
               begin
-                FChatTurnSessionId := SessionId;
-                { stopped before the chat had its id: stopped now }
-                if FChatAbort then ComputerStopChat;
+                FActiveSessionId := SessionId;
+                SaveChatParams(SessionId);
               end;
+              { stopped before the chat had its id: stopped now }
+              if Run.Abort then
+                RunStopComputer(Run);
+              LoadSessions(False);
             end);
         end;
 
@@ -47586,7 +47859,7 @@ begin
             OldAsks: Integer;
             ToolJson: string;
           begin
-            Abort := FChatAbort;
+            Abort := Run.Abort;
             if Abort then
               Exit;
             if Pos('data:', ChunkText) > 0 then
@@ -47601,28 +47874,33 @@ begin
                   SoundsCue('question', 'on_ask', '');
                 end);
             OldToolCount := StreamToolDetails.Count;
-            FThinkingReplaced := False;
+            Run.ThinkingReplaced := False;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
-              StreamToolDetails);
-            if (StreamToolDetails.Count <> OldToolCount) or FThinkingReplaced then
+              StreamToolDetails, Run);
+            if (StreamToolDetails.Count <> OldToolCount) or Run.ThinkingReplaced then
             begin
               ToolJson := RawToolDetailsToJson(StreamToolDetails);
               if ToolJson <> '' then
                 TThread.Queue(nil,
                   procedure
+                  var
+                    Row: Integer;
                   begin
-                    UpdateLastAssistantToolDetails(ToolJson);
+                    Row := FRuns.SetTools(Run, ToolJson);
+                    if Row >= 0 then
+                      RenderChatFrom(Row);
                     { a `spawn` with no result yet: offer to send it away }
-                    ChatSpawnTrack(ToolJson);
+                    if Run = FRuns.Shown then
+                      ChatSpawnTrack(ToolJson);
                   end);
             end;
             if Delta <> '' then
             begin
               AssistantText := AssistantText + Delta;
-              QueueAssistantUpdate(AssistantText);
+              QueueAssistantUpdate(Run, AssistantText);
             end;
           end, Status);
-        WasAborted := FChatAbort;
+        WasAborted := Run.Abort;
         if (not WasAborted) and not IsHttpOk(Status) then
           raise Exception.CreateFmt('chat HTTP %d: %s', [Status, ResponseText]);
 
@@ -47631,11 +47909,11 @@ begin
         if SseBuffer <> '' then
         begin
           DeltaText := ExtractSseDeltas(SseBuffer, #10#10, Done,
-            StreamToolDetails);
+            StreamToolDetails, Run);
           if DeltaText <> '' then
           begin
             AssistantText := AssistantText + DeltaText;
-            QueueAssistantUpdate(AssistantText);
+            QueueAssistantUpdate(Run, AssistantText);
           end;
         end;
         if (not WasAborted) and (not SawSse) then
@@ -47652,7 +47930,8 @@ begin
         AllTurns := AppendTurnArray(Turns, 'assistant', AssistantText);
         if (ToolDetailsText <> '') and (Length(AllTurns) > 0) then
           AllTurns[High(AllTurns)].ToolDetails := ToolDetailsText;
-        if SessionId <> '' then
+        { a deleted chat is not saved: that would bring it straight back }
+        if (SessionId <> '') and not Run.Discard then
         begin
           PersistBody := BuildSessionPayload(AllTurns);
           ResponseText := HttpText(Base, Token, SessionId, 'PUT',
@@ -47668,7 +47947,7 @@ begin
         end;
       except
         on E: Exception do
-          if FChatAbort then
+          if Run.Abort then
           begin
             WasAborted := True;
             if AssistantText = '' then
@@ -47682,70 +47961,135 @@ begin
 
       TThread.Queue(nil,
         procedure
-        var
-          NextPrompt: string;
-          NewerTurn: Boolean;
         begin
-          { a stopped turn's stream has ended: its stop holds a little longer }
-          if FChatAbort and (FComputer <> nil) and (FChatTurnSessionId <> '') then
-            FComputer.TurnOver(FChatTurnSessionId);
-          FSending := False;
-          FChatAbort := False;
-          FChatSpawnOpen := False;
-          FChatSpawnAgent := '';
-          FChatBgNote := '';
-          FChatSpawnTimer.Enabled := False;
-          FThinkingTimer.Enabled := False;
-          UpdateComposerState;
-          if SessionId <> '' then
-          begin
-            FActiveSessionId := SessionId;
-            SaveChatParams(SessionId);
-          end;
-
-          if ErrorText <> '' then
-          begin
-            UpdateLastAssistantTurn('Error: ' + ErrorText);
-            SetStatus('chat failed');
-          end
-          else
-          begin
-            UpdateLastAssistantTurn(AssistantText);
-            UpdateLastAssistantToolDetails(ToolDetailsText);
-            if WasAborted then
-              SetStatus('chat stopped')
-            else
-              SetStatus('ready');
-          end;
-          LoadSessions;
-          ChatContextRefresh;
-          BgRefresh;
-          { the agent may have changed the app in this turn }
-          AppPaneRefresh(True);
-          { voice conversation, Read aloud and Sounds: before a queued
-            message goes out, which would make this reply old news }
-          NewerTurn := (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0);
-          if ErrorText <> '' then
-            ChatTurnDone('', True, WasAborted, TurnGen, NewerTurn, AsksOpen > 0)
-          else
-            ChatTurnDone(AssistantText, False, WasAborted, TurnGen, NewerTurn,
-              AsksOpen > 0);
-          if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
-          begin
-            NextPrompt := FQueuedPrompts.Dequeue;
-            RenderQueue;
-            SendQueuedPrompt(NextPrompt);
-          end
-          else
-            RenderQueue;
-          { A subagent this turn sent to the background may be done
-            already, its result not folded into the turn: the chat carries
-            on with it. Not while a queued message has just gone out; then
-            when that turn ends. }
-          BgAwayCheck(SessionId);
-          BgAwayArm;
+          RunEnded(Run, SessionId, AssistantText, ToolDetailsText, ErrorText,
+            WasAborted, AsksOpen);
         end);
     end);
+end;
+
+procedure TMasterDetailForm.RunEnded(Run: TChatRun; const SessionId,
+  AssistantText, ToolDetailsText, ErrorText: string; WasAborted: Boolean;
+  AsksOpen: Integer);
+(* A turn's stream has ended and its chat is saved, on the UI thread. The
+   reply goes into its own chat: on screen if that chat is open, else into
+   the turn's copy (the gateway has it either way). Sounds, Read aloud and
+   voice conversation answer only a turn of the open chat; a queued message
+   goes out next in the same chat, open or not. *)
+var
+  E: TRunEnd;
+  ReplyText, Tools: string;
+  I: Integer;
+  NewerTurn: Boolean;
+  NextPrompt: string;
+  Rest: TArray<string>;
+  Send: TArray<TChatTurn>;
+  Shown: Boolean;
+begin
+  { a stopped turn's stream has ended: its stop holds a little longer }
+  if Run.Abort and (FComputer <> nil) and (Run.SessionId <> '') then
+    FComputer.TurnOver(Run.SessionId);
+  Shown := Run = FRuns.Shown;
+  if Run.Discard then
+  begin
+    { its chat was deleted: nothing of it is shown or saved }
+    FRuns.Finish(Run, '', '');
+    FRuns.Release(Run);
+    if Shown then
+    begin
+      FChatSpawnTimer.Enabled := False;
+      FThinkingTimer.Enabled := False;
+      RenderChat;
+      UpdateComposerState;
+      RenderQueue;
+    end;
+    RenderSessionList;
+    Exit;
+  end;
+  { the gateway's id for it (a new chat's, or a fork after a 409) }
+  if (SessionId <> '') and FRuns.Adopt(Run, SessionId) then
+  begin
+    FActiveSessionId := SessionId;
+    SaveChatParams(SessionId);
+  end;
+  if ErrorText <> '' then
+  begin
+    ReplyText := 'Error: ' + ErrorText;
+    Tools := '';
+  end
+  else
+  begin
+    ReplyText := AssistantText;
+    Tools := ToolDetailsText;
+  end;
+  E := FRuns.Finish(Run, ReplyText, Tools);
+  if E.Shown then
+  begin
+    FChatSpawnTimer.Enabled := False;
+    FThinkingTimer.Enabled := False;
+    UpdateComposerState;
+    if E.Row >= 0 then
+      RenderChatFrom(E.Row);
+    if ErrorText <> '' then
+      SetStatus('chat failed')
+    else if WasAborted then
+      SetStatus('chat stopped')
+    else
+      SetStatus('ready');
+  end
+  else if ErrorText <> '' then
+    SetStatus('a turn in another chat failed')
+  else if not WasAborted then
+    SetStatus('a reply came in another chat');
+  LoadSessions(False);
+  if E.Shown then
+    ChatContextRefresh;
+  BgRefresh;
+  { the agent may have changed the app in this turn }
+  if E.Shown then
+    AppPaneRefresh(True);
+  { voice conversation, Read aloud and Sounds: before a queued message
+    goes out, which would make this reply old news }
+  NewerTurn := Run.Queue.Count > 0;
+  if ErrorText <> '' then
+    ChatTurnDone('', True, WasAborted, E.Shown, NewerTurn, AsksOpen > 0)
+  else
+    ChatTurnDone(AssistantText, False, WasAborted, E.Shown, NewerTurn,
+      AsksOpen > 0);
+  if NewerTurn and E.Shown then
+  begin
+    { the open chat's next message goes as typed in it }
+    NextPrompt := Run.Queue.Dequeue;
+    Rest := Run.Queue.ToArray;
+    FRuns.Release(Run);
+    SendQueuedPrompt(NextPrompt);
+    if FSending then
+      for I := 0 to High(Rest) do
+        FQueuedPrompts.Enqueue(Rest[I]);
+    RenderQueue;
+  end
+  else if NewerTurn then
+  begin
+    { a chat not on screen: its next message goes from its own copy }
+    Send := FRuns.Resume(Run, Run.Queue.Dequeue);
+    if Send <> nil then
+    begin
+      RenderSessionList;
+      RunTurn(Run, Send);
+    end
+    else
+      FRuns.Release(Run);
+  end
+  else
+  begin
+    FRuns.Release(Run);
+    RenderQueue;
+  end;
+  { A subagent this turn sent to the background may be done already, its
+    result not folded into the turn: the chat carries on with it. Not
+    while a queued message has just gone out; then when that turn ends. }
+  BgAwayCheck(SessionId);
+  BgAwayArm;
 end;
 
 procedure TMasterDetailForm.PromptKeyDown(Sender: TObject; var Key: Word;
