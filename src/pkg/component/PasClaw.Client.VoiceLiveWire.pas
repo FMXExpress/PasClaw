@@ -134,7 +134,7 @@ type
   TLivePlayer = class
   private
     FRate: Integer;
-    FUntil: QWord;            { when the queued audio ends, by the clock }
+    FUntil: UInt64;            { when the queued audio ends, by the clock }
     FNoDevice: Boolean;
     FDeviceErr: string;
     {$IFDEF LIVE_WIN}
@@ -593,6 +593,7 @@ const
   WS_UTF8_FRAGMENT = 3;
   WS_CLOSE = 4;
 
+{$WARN SYMBOL_PLATFORM OFF}
 function WinHttpOpen(pszAgentW: PWideChar; dwAccessType: DWORD; pszProxyW,
   pszProxyBypassW: PWideChar; dwFlags: DWORD): HINTERNET; stdcall; external WINHTTP_DLL delayed;
 function WinHttpConnect(hSession: HINTERNET; pswzServerName: PWideChar;
@@ -622,6 +623,7 @@ function WinHttpWebSocketShutdown(hWebSocket: HINTERNET; usStatus: Word; pvReaso
 function WinHttpWebSocketQueryCloseStatus(hWebSocket: HINTERNET; out pusStatus: Word;
   pvReason: Pointer; dwReasonLength: DWORD; out pdwReasonLengthConsumed: DWORD): DWORD; stdcall;
   external WINHTTP_DLL delayed;
+{$WARN SYMBOL_PLATFORM ON}
 
 type
   TLiveWinHttpWire = class(TLiveWire)
@@ -985,13 +987,13 @@ end;
 
 { ---- TLivePlayer ---- }
 
-function Ticks: QWord;
+function Ticks: UInt64;
 begin
   {$IFDEF FPC}
   Result := GetTickCount64;
   {$ELSE}
   { milliseconds from the high-resolution counter (Delphi's TStopwatch) }
-  Result := QWord(TStopwatch.GetTimeStamp div (TStopwatch.Frequency div 1000));
+  Result := UInt64(TStopwatch.GetTimeStamp div (TStopwatch.Frequency div 1000));
   {$ENDIF}
 end;
 
@@ -1039,7 +1041,7 @@ end;
 
 procedure TLivePlayer.Play(const Pcm: TBytes; Rate: Integer);
 var
-  Now: QWord;
+  Now: UInt64;
   {$IFDEF LIVE_WIN}
   Fmt: TWaveFormatEx;
   H: PWaveHdr;
@@ -1167,6 +1169,8 @@ begin
     end;
   end;
 end;
+
+initialization
 
 finalization
   (* a link still connecting when the program ends is left to the process's

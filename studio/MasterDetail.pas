@@ -45075,7 +45075,7 @@ begin
     Surface := Value.AsType<TBitmapSurface>;
     try
       Inc(FAttachPasteN);
-      Tmp := TPath.Combine(TPath.GetTempPath, 'pasclaw-paste-' +
+      Tmp := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath, 'pasclaw-paste-' +
         TGUID.NewGuid.ToString.Replace('{', '').Replace('}', '') + '.png');
       Bmp := TBitmap.Create;
       try
