@@ -169,8 +169,8 @@ const
      Caption: 'Fallback chain';
      Desc: 'Tried in order when the default provider answers 429 or 5xx, or cannot be reached. A model here replaces that provider''s default.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 1;
-     Where: swLink; Note: 'Providers > Second model adds one fallback; the whole chain is edited in the web UI.';
-     Target: 'web:settings'; Button: 'Open in the web UI'; Card: '';
+     Where: swEditor; Note: '';
+     Target: ''; Button: ''; Card: 'fallbacks';
      Paths: 'fallbacks fallback_models'; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 3; Path: 'fast_model'; Kind: sfModel;
      Caption: 'Fast model';
@@ -367,8 +367,8 @@ const
      Caption: 'Named subagents';
      Desc: 'Specialists the agent can hand work to by name.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
-     Where: swLink; Note: 'Named subagents are edited in the web UI''s Settings > Agent.';
-     Target: 'web:settings'; Button: 'Open in the web UI'; Card: '';
+     Where: swEditor; Note: '';
+     Target: ''; Button: ''; Card: 'subagents';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 10; Path: 'background_jobs_max'; Kind: sfNum;
      Caption: 'Background jobs at once';
@@ -714,8 +714,8 @@ const
      Caption: 'Hear them';
      Desc: 'Short tones that say what a reply means -- yes, no, done, failed, needs you -- without reading it. The Sounds button in the message box turns them on in this browser.';
      Def: ''; MinV: ''; MaxV: ''; Units: ''; Live: 0;
-     Where: swLink; Note: '';
-     Target: 'web:settings'; Button: 'Hear them in the web UI'; Card: '';
+     Where: swEditor; Note: '';
+     Target: ''; Button: ''; Card: 'sounds';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 19; Path: 'sounds.style'; Kind: sfSelect;
      Caption: 'Style';
@@ -1294,8 +1294,8 @@ const
      Caption: 'Channels';
      Desc: 'Named destinations for send_message. The model sees only the names; targets often carry a token, so they are write-only.';
      Def: '[]'; MinV: ''; MaxV: ''; Units: ''; Live: 0;
-     Where: swLink; Note: 'Channels are edited in the web UI''s Settings > Channels.';
-     Target: 'web:settings'; Button: 'Open in the web UI'; Card: '';
+     Where: swEditor; Note: '';
+     Target: ''; Button: ''; Card: 'channels';
      Paths: ''; Placeholder: ''; Prov: ''; NoneText: ''; Flags: []),
     (Group: 35; Path: 'allow_senders'; Kind: sfList;
      Caption: 'Allowed senders';

@@ -331,7 +331,11 @@
         <DCCReference Include="..\src\pkg\providers\PasClaw.TTS.Windows.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Summon.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Voice.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.VoiceLive.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.VoiceLiveWire.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.SettingsSchema.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.SettingsLists.pas"/>
+        <DCCReference Include="PasclawSettingsLists.pas"/>
         <DCCReference Include="..\src\pkg\json\PasClaw.JSON.pas"/>
         <DCCReference Include="..\src\pkg\crypto\PasClaw.Crypto.HMAC.pas"/>
         <DCCReference Include="..\src\pkg\platform\PasClaw.Platform.pas"/>
@@ -350,7 +354,20 @@
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.LlamaChat.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Asks.pas"/>
+        <DCCReference Include="PasclawAskCards.pas"/>
+        <DCCReference Include="PasclawChatFiles.pas"/>
+        <DCCReference Include="PasclawProjects.pas"/>
+        <DCCReference Include="PasclawClipFiles.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Attach.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
+        <DCCReference Include="PasclawInline.pas"/>
+        <DCCReference Include="PasclawRichText.pas"/>
+        <DCCReference Include="PasclawWorkflowEdit.pas"/>
+        <DCCReference Include="PasclawSearchUpdate.pas"/>
+        <DCCReference Include="PasclawMcpForm.pas"/>
+        <DCCReference Include="PasclawPresets.pas"/>
+        <DCCReference Include="PasclawTurns.pas"/>
         <DCCReference Include="MasterDetail.pas">
             <Form>MasterDetailForm</Form>
             <FormType>fmx</FormType>

@@ -153,3 +153,23 @@ The two desktop clients in use, against one demo workspace: the web desktop the 
 - [fmx-desktop-menu](desktop/fmx-desktop-menu.png): the Menu window (built-in windows, then each project with its tasks and app) over the Factory, a task, Projects and the File Manager, in the Windows 98 style.
 - [fmx-desktop-light](desktop/fmx-desktop-light.png): the showcase desktop in the light theme.
 - [fmx-desktop-connect](desktop/fmx-desktop-connect.png): the Connect dialog shown when no gateway answers (cropped to the dialog).
+
+## Studio
+
+PasClaw Studio, the FireMonkey client, made small as the **mini bar** (Ctrl+Shift+M or the header's mini bar button: the same chat in a bar floating over the screen) and with **computer use** on (the screen button beside the model box). The requests and replies are played by a scripted stand-in model against a real gateway; the computer-use turn is real: Studio took the screenshots and did the click and the typing in Notepad itself. These are the Windows build **running under Wine on Linux** (1600×900 screen, Direct2D off, no Skia canvas): fonts are Wine's substitutes, the Confirm box and Notepad are Wine's, and the black around the bar and the menu is their windows' transparent edge, which Wine draws black. Window shots are the Studio window's client area at its real size; the `computer-use-ask*`, `-acting` and `-done` shots are an 880×896 part of the screen, holding Notepad, the bar and PasClaw's question or strip.
+
+| | |
+|---|---|
+| ![Studio mini bar with the latest reply](studio/studio-mini-bar-reply-dark.png) | ![Studio asking before a click while it uses the computer, from the mini bar](studio/studio-computer-use-ask-click-dark.png) |
+
+- [studio-mini-bar-dark](studio/studio-mini-bar-dark.png), [-light](studio/studio-mini-bar-light.png): the mini bar on its own: grip, message box, reply audio, computer use, Dictate, Voice, Send, and back to Studio.
+- [studio-mini-bar-reply-dark](studio/studio-mini-bar-reply-dark.png), [-light](studio/studio-mini-bar-reply-light.png): the bar after a short exchange, with **Latest reply** open above the box.
+- [studio-computer-use-menu-dark](studio/studio-computer-use-menu-dark.png): the composer's computer use menu: Off, See the screen, See and use mouse and keyboard, and Computer use settings….
+- [studio-computer-use-confirm-dark](studio/studio-computer-use-confirm-dark.png), [-light](studio/studio-computer-use-confirm-light.png): the question asked the first time mouse and keyboard is turned on.
+- [studio-computer-use-ask-dark](studio/studio-computer-use-ask-dark.png), [-light](studio/studio-computer-use-ask-light.png): a turn sent from the mini bar: before the first screenshot, PasClaw asks (Allow once, Allow for this chat, Deny; Esc Esc stops), and the bar moves up for the question.
+- [studio-computer-use-ask-click-dark](studio/studio-computer-use-ask-click-dark.png), [-light](studio/studio-computer-use-ask-click-light.png): the question before a click, naming the point on the screen.
+- [studio-computer-use-acting-dark](studio/studio-computer-use-acting-dark.png), [-light](studio/studio-computer-use-acting-light.png): while it acts, the red strip **PasClaw is using this computer -- move the mouse to pause, Esc Esc to stop**, and the bar listing each call with its result.
+- [studio-computer-use-ask-type-dark](studio/studio-computer-use-ask-type-dark.png), [-light](studio/studio-computer-use-ask-type-light.png): the question before typing, with the text it will type.
+- [studio-computer-use-done-dark](studio/studio-computer-use-done-dark.png), [-light](studio/studio-computer-use-done-light.png): the turn finished: the list typed into Notepad and the reply in the bar.
+- [studio-computer-use-chat-dark](studio/studio-computer-use-chat-dark.png), [-light](studio/studio-computer-use-chat-light.png): back in the Studio window: the same chat with a card per screen call, and the computer use button amber for mouse and keyboard.
+- [studio-chat-permission-card-dark](studio/studio-chat-permission-card-dark.png), [-light](studio/studio-chat-permission-card-light.png): a tool that must ask first (a `write_file` permission rule) in the main window: the question card under the turn, with the exact action and Allow once, Allow for this chat, Deny, while the turn waits.

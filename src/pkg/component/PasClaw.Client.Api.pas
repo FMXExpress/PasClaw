@@ -515,6 +515,7 @@ type
     FScreenCaps: string;
     FComputerOffer: string;
     FComputerName: string;
+    FPassive: Boolean;
     procedure TrackHttp(H: TObject);
     procedure UntrackHttp(H: TObject);
     procedure Trace(const Method, Path: string; Status, Millis: Integer;
@@ -943,6 +944,12 @@ type
        nothing. *)
     property ComputerOffer: string read FComputerOffer write FComputerOffer;
     property ComputerName: string read FComputerName write FComputerName;
+    (* Set before WatchEvents: this client only watches the feed (?passive=1)
+       -- Studio's chat, for the questions of background jobs, with its
+       computer not offered. Not a desktop then: the gateway names it for no
+       desktop command and does not count it as someone a turn's question
+       can be shown to. *)
+    property Passive: Boolean read FPassive write FPassive;
     (* The answer to computer request Id (PasClaw.ComputerUse.Act's
        CUPerformJSON). False when the gateway no longer waits on it. *)
     function ComputerAnswer(const Id, Body: string; out Err: string): Boolean;
@@ -2648,12 +2655,21 @@ begin
   FModelTimeoutMs := 20 * 60 * 1000;   { deep research runs for minutes }
 end;
 
+(* Percent-encoding of S's UTF-8 bytes. FPC's string already holds them;
+   Delphi's is UTF-16, and encoding its code units as they were wrote
+   "%E9" for an e-acute (Latin-1, not UTF-8) and four hex digits for
+   anything past U+00FF -- a file attached in Studio with such a name
+   reached the gateway as a different, or broken, name. *)
 function UrlEncode_(const S: string): string;
 var
   I: Integer;
   C: Char;
+{$IFNDEF FPC}
+  U: UTF8String;
+{$ENDIF}
 begin
   Result := '';
+{$IFDEF FPC}
   for I := 1 to Length(S) do
   begin
     C := S[I];
@@ -2662,6 +2678,17 @@ begin
     else
       Result := Result + '%' + IntToHex(Ord(C), 2);
   end;
+{$ELSE}
+  U := UTF8String(S);
+  for I := 1 to Length(U) do
+  begin
+    C := Char(Ord(U[I]));
+    if CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '/']) then
+      Result := Result + C
+    else
+      Result := Result + '%' + IntToHex(Ord(U[I]), 2);
+  end;
+{$ENDIF}
 end;
 
 (* ReadTimeoutMs of 0 means "wait indefinitely for the body" -- correct for
@@ -3761,6 +3788,8 @@ begin
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps, Sink)
       else if FScreenAccess then
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1', Sink)
+      else if FPassive then
+        Http.Get(FBaseURL + '/v1/desktop/events?passive=1', Sink)
       else
         Http.Get(FBaseURL + '/v1/desktop/events', Sink);
     except
@@ -3814,6 +3843,8 @@ begin
       Url := '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps
     else if FScreenAccess then
       Url := '/v1/desktop/events?ui=1'
+    else if FPassive then
+      Url := '/v1/desktop/events?passive=1'
     else
       Url := '/v1/desktop/events';
     try

@@ -213,6 +213,28 @@ function ChatBodyToMessages(const Body: string;
    PUT can refuse (409) and the web UI fork instead. *)
 function SessionHasRichTurns(const Msgs: TMessageArray): Boolean;
 
+(* A client's flattened view of a rich session (its user and assistant
+   turns only), merged into the stored transcript without losing either.
+   A PUT /v1/sessions/<id> from the web UI or Studio carries the whole
+   chat as it is shown; for a rich session the stored messages are kept,
+   and a turn the client added that the gateway never saw -- a Gemini Live
+   turn, spoken in the browser or Studio, after the chat's last turn or
+   put before the question of a turn that was running -- has to be added
+   to them, or it is lost on reload and never reaches the agent.
+
+   A turn runs from a user message to the next. The client's turns are
+   matched in order to the stored ones by what the user said (the same
+   text, one holding the other, or the same words once attached-file
+   blocks are set aside). A matched turn is the stored one, its tool work
+   and all; a turn only the client has is put in where the client has it,
+   as plain user and assistant messages, which are also returned in
+   Added. Stored messages are never changed or dropped. When none of the
+   client's turns match a stored one, nothing is added (Result is
+   Stored): the views do not line up, and guessing would copy the whole
+   chat in again. *)
+function MergeFlatTurnsIntoRich(const Stored, Flat: TMessageArray;
+                                out Added: TMessageArray): TMessageArray;
+
 (* Link a conversation to a project (TSessionMeta.Project), from the
    middle of one of its turns.
 
@@ -673,6 +695,119 @@ begin
        ((Msgs[i].Role = mrAssistant) and (Length(Msgs[i].ToolCalls) > 0)) then
       Exit;
   Result := False;
+end;
+
+function MergeFlatTurnsIntoRich(const Stored, Flat: TMessageArray;
+                                out Added: TMessageArray): TMessageArray;
+var
+  Starts: array of Integer;   { where each stored turn starts; one more: the end }
+  i, j, k, n, Next, Emitted, Matches: Integer;
+  MatchOf: array of Integer;  { per Flat message: the stored turn its user turn matched, or -1 }
+  Res: TMessageArray;
+
+  function Said(const M: TMessage): string;
+  begin
+    Result := Trim(TitleFromUserTurn(M.Content));
+    if Result = '' then Result := Trim(M.Content);
+  end;
+
+  function SameWords(const A, B: TMessage): Boolean;
+  var
+    TA, TB: string;
+  begin
+    TA := Trim(A.Content); TB := Trim(B.Content);
+    if TA = TB then Exit(True);
+    if (TA = '') or (TB = '') then Exit(False);
+    Result := (Pos(TB, TA) > 0) or (Pos(TA, TB) > 0) or (Said(A) = Said(B));
+  end;
+
+  procedure Put(const M: TMessage);
+  begin
+    SetLength(Res, Length(Res) + 1);
+    Res[High(Res)] := M;
+  end;
+
+  procedure PutStoredUpTo(Turn: Integer);
+  var
+    q: Integer;
+  begin
+    while Emitted <= Turn do
+    begin
+      for q := Starts[Emitted] to Starts[Emitted + 1] - 1 do
+        Put(Stored[q]);
+      Inc(Emitted);
+    end;
+  end;
+
+begin
+  SetLength(Added, 0);
+  SetLength(Res, 0);
+  SetLength(Starts, 0);
+  for i := 0 to High(Stored) do
+    if Stored[i].Role = mrUser then
+    begin
+      SetLength(Starts, Length(Starts) + 1);
+      Starts[High(Starts)] := i;
+    end;
+  n := Length(Starts);           { stored turns }
+  SetLength(Starts, n + 1);
+  Starts[n] := Length(Stored);
+  { match the client's user turns to the stored ones, in order }
+  SetLength(MatchOf, Length(Flat));
+  Next := 0;
+  Matches := 0;
+  for i := 0 to High(Flat) do
+  begin
+    MatchOf[i] := -1;
+    if Flat[i].Role <> mrUser then Continue;
+    for k := Next to n - 1 do
+      if SameWords(Stored[Starts[k]], Flat[i]) then
+      begin
+        MatchOf[i] := k;
+        Next := k + 1;
+        Inc(Matches);
+        Break;
+      end;
+  end;
+  { the two views do not line up: add nothing rather than guess }
+  if (Matches = 0) and (n > 0) then
+    Exit(Copy(Stored, 0, Length(Stored)));
+  { what comes before the first stored turn (a system prompt) }
+  if n > 0 then j := Starts[0] else j := Length(Stored);
+  for i := 0 to j - 1 do
+    Put(Stored[i]);
+  Emitted := 0;
+  i := 0;
+  { a message before the client's first user turn has no turn: skipped }
+  while (i <= High(Flat)) and (Flat[i].Role <> mrUser) do Inc(i);
+  while i <= High(Flat) do
+  begin
+    if MatchOf[i] >= 0 then
+    begin
+      { a turn both know: the stored one (with any stored turns before it
+        the client did not show), and the client's copy of its reply skipped }
+      PutStoredUpTo(MatchOf[i]);
+      Inc(i);
+      while (i <= High(Flat)) and (Flat[i].Role <> mrUser) do Inc(i);
+    end
+    else
+    begin
+      { a turn only the client has: added where the client has it }
+      repeat
+        if Flat[i].Role in [mrUser, mrAssistant] then
+        begin
+          k := Length(Added);
+          SetLength(Added, k + 1);
+          Added[k].Role := Flat[i].Role;
+          Added[k].Content := Flat[i].Content;
+          Put(Added[k]);
+        end;
+        Inc(i);
+      until (i > High(Flat)) or (Flat[i].Role = mrUser);
+    end;
+  end;
+  PutStoredUpTo(n - 1);
+  Result := Res;
 end;
 
 function NewSessionId: string;

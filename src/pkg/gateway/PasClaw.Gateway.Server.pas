@@ -6083,14 +6083,71 @@ begin
   end;
 end;
 
+(* A query parameter of the upload's address, percent-decoded byte for byte.
+   Indy's own decoding of Params lost everything from the first letter past
+   ASCII on, with the rest of the name: "r%C3%A9sum%C3%A9.png", the name a
+   browser and Studio send for "resume.pdf" with its accents, was saved as
+   "r" -- no extension, so neither a person nor the agent could tell what
+   it was. The bytes are UTF-8; SafeUploadName then makes each letter it
+   does not keep an underscore, and the extension survives. *)
+function UploadQueryParam(const Query, Key: string): string;
+var
+  Parts: TStringList;
+  I, J, P, Code: Integer;
+  K, V: string;
+begin
+  Result := '';
+  Parts := TStringList.Create;
+  try
+    Parts.StrictDelimiter := True;
+    Parts.Delimiter := '&';
+    Parts.DelimitedText := Query;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      P := Pos('=', Parts[I]);
+      if P <= 0 then Continue;
+      K := Copy(Parts[I], 1, P - 1);
+      if K <> Key then Continue;
+      V := Copy(Parts[I], P + 1, MaxInt);
+      J := 1;
+      while J <= Length(V) do
+      begin
+        if (V[J] = '%') and (J + 2 <= Length(V)) then
+        begin
+          Code := StrToIntDef('$' + Copy(V, J + 1, 2), -1);
+          if Code >= 0 then
+          begin
+            Result := Result + Chr(Code);
+            Inc(J, 3);
+            Continue;
+          end;
+        end;
+        if V[J] = '+' then
+          Result := Result + ' '
+        else
+          Result := Result + V[J];
+        Inc(J);
+      end;
+      Exit;
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
 procedure TGatewayServer.HandleChatUpload(ARequest: TIdHTTPRequestInfo;
                                           AResp: TIdHTTPResponseInfo);
 var
   R: TChatUploadResult;
   Root: TJsonObject;
+  Session, Name: string;
 begin
-  R := SaveChatUpload(ARequest.Params.Values['session'], ARequest.Params.Values['name'],
-                      ARequest.PostStream, ChatUploadMaxBytes);
+  Session := UploadQueryParam(ARequest.QueryParams, 'session');
+  Name := UploadQueryParam(ARequest.QueryParams, 'name');
+  { an address the raw query does not carry (a form post): Indy's reading }
+  if Session = '' then Session := ARequest.Params.Values['session'];
+  if Name = '' then Name := ARequest.Params.Values['name'];
+  R := SaveChatUpload(Session, Name, ARequest.PostStream, ChatUploadMaxBytes);
   if R.Status <> 200 then
   begin
     LogWarn('gateway: upload refused (%d): %s', [R.Status, R.Error]);
@@ -6934,7 +6991,16 @@ begin
   PublishRaw('{"type":"permission_request","ask":' + P.ToJSON + '}');
   { In the chat: the whole arguments, so the card can show what the call
     would do (a workflow's every step), not a preview. }
-  if Assigned(Notify) then Notify('pasclaw-ask ' + P.ToJSON(64000));
+  if Assigned(Notify) then
+  begin
+    Notify('pasclaw-ask ' + P.ToJSON(64000));
+    (* An empty comment right after it: the stream is quiet until the
+       answer, and a client reading through WinHTTP (Studio; seen under
+       Wine) hands over a chunk only once the next chunk's size line has
+       come, so without this the question would never reach it. Clients
+       skip a comment; make test-ask-before-e2e checks it is there. *)
+    Notify('');
+  end;
   LimitMs := FCfg.PermissionsAskTimeoutSec * 1000;
   try
     (* In short slices, so a turn stopped mid-question -- its stream
@@ -8000,7 +8066,9 @@ var
   Arr: TJsonArray;
   i, Stopped: Integer;
   LogTotal, Offset, Limit: Integer;
-  LogMsgs: TMessageArray;
+  LogMsgs, AddedMsgs, NewMsgs: TMessageArray;
+  PutBody, PutTitle, PutModel: string;
+  WasLogged: Boolean;
 begin
   Id := Copy(Doc, Length('/v1/sessions/') + 1, MaxInt);
 
@@ -8096,15 +8164,35 @@ begin
          for, and nothing about the rich messages makes the body worthless:
          the two carry different things. Keep the stored transcript, take the
          parts the web UI genuinely owns -- tool_details, the card bodies it
-         renders on reload -- and drop its message array on the floor. No
-         loss, no 409, no fork.
+         renders on reload -- and, from its message array, only the turns
+         the gateway never saw (MergeFlatTurnsIntoRich below). No loss, no
+         409, no fork.
 
          New and plain sessions fall through to the full overwrite, which is
          the path that was always correct for them. *)
       if S.MetaExists and SessionHasRichTurns(S.Messages) then
       begin
         try
-          MergeToolDetailFromBody(S, ReadRequestBody(ARequest));
+          PutBody := ReadRequestBody(ARequest);
+          (* A turn the client added that the gateway never saw (a Gemini
+             Live turn, spoken in the browser or Studio) is merged into
+             the stored transcript where the client has it, as plain
+             messages, instead of being dropped with the rest of the
+             flattened view (MergeFlatTurnsIntoRich). *)
+          AddedMsgs := MergeFlatTurnsIntoRich(S.Messages,
+            ChatBodyToMessages(PutBody, PutTitle, PutModel), NewMsgs);
+          if Length(NewMsgs) > 0 then
+          begin
+            WasLogged := S.Meta.LoggedCount >= Length(S.Messages);
+            S.Messages := AddedMsgs;
+            { the record is append-only: the new turns go at its end }
+            if WasLogged then
+              S.Meta.LoggedCount := Length(S.Messages) - Length(NewMsgs) +
+                AppendSessionLog(S.Meta.Id, NewMsgs);
+            LogInfo('sessions: %s -- %d message(s) a client added kept with the agent''s transcript',
+                    [Id, Length(NewMsgs)]);
+          end;
+          MergeToolDetailFromBody(S, PutBody);
         except
           on E: EArgumentException do
           begin
@@ -9917,7 +10005,14 @@ begin
         for i := 0 to Batch.Count - 1 do
           Writer.WriteSSE('data: ' + Batch[i] + #10#10);
         if Batch.Count > 0 then
-          Idle := 0
+        begin
+          (* An empty comment after the batch: a reader on WinHTTP (Studio)
+             hands over a chunk only once the next one starts, so the last
+             event -- a job's question -- would otherwise wait for the
+             ping. EventSource skips comments. *)
+          Writer.WriteSSE(':'#10#10);
+          Idle := 0;
+        end
         else
         begin
           Inc(Idle);

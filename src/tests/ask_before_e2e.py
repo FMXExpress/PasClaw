@@ -239,6 +239,47 @@ def main():
         conn.close()
         return asks
 
+    def ask_chunk_followed(prompt):
+        """The HTTP chunk that carries `: pasclaw-ask` is followed by
+        another chunk before anyone answers. A client on WinHTTP (Studio
+        on Windows, seen under Wine) hands over a chunk only once the next
+        chunk's size line has come; with the stream quiet until the
+        answer, the question would never reach it. Reads the raw chunked
+        body; returns (seen_ask, followed)."""
+        import socket
+        body = json.dumps({"model": "m", "stream": True,
+                           "messages": [{"role": "user", "content": prompt}]}).encode()
+        s = socket.create_connection(("127.0.0.1", gport), timeout=30)
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                  b"Content-Type: application/json\r\nX-PasClaw-Asks: inline\r\n"
+                  b"Content-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+        f = s.makefile("rb")
+        while f.readline() not in (b"\r\n", b""):
+            pass
+        seen, followed, ask_id = False, False, ""
+        while True:
+            size_line = f.readline()
+            if not size_line:
+                break
+            n = int(size_line.strip() or b"0", 16)
+            if seen:
+                # within the second, and not the question's own end (a
+                # timeout's "nobody"), which a WinHTTP client would wait for
+                followed = n > 0 and b"pasclaw-ask-resolved" not in f.read(n)
+                break
+            if n == 0:
+                break
+            data = f.read(n)
+            f.readline()
+            if b": pasclaw-ask {" in data:
+                seen = True
+                ask_id = json.loads(data.decode().split(": pasclaw-ask ", 1)[1].split("\n", 1)[0])["id"]
+                s.settimeout(1.0)
+        if ask_id:
+            api("POST", "/v1/permissions/" + ask_id, {"answer": "deny"})
+        s.close()
+        return seen, followed
+
     def last_tool_result():
         with LOCK:
             return TOOL_RESULTS[-1] if TOOL_RESULTS else ""
@@ -310,6 +351,15 @@ def main():
         if len(asks) != 1 or asks[0].get("resolved") != "deny" or written("d.txt"):
             fail("declined: want a refusal and no file, got %r written=%r" % (asks, written("d.txt")))
         print("  ok: a declined ask is a refusal")
+
+        try:
+            seen, followed = ask_chunk_followed("write d2.txt")
+        except OSError as e:
+            seen, followed = True, False
+        if not seen or not followed:
+            fail("the chunk with the question must be followed by another before the answer "
+                 "(seen=%r followed=%r): a WinHTTP client would not see the question" % (seen, followed))
+        print("  ok: the question's chunk is followed at once, so a client that reads a chunk behind still sees it")
 
         asks = chat("write e.txt", hang_up=True)
         if len(asks) != 1:

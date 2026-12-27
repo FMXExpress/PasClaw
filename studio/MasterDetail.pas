@@ -17,10 +17,24 @@ uses
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
+  PasclawInline, PasclawRichText,   { a reply's links, citations, styled spans }
+  PasclawWorkflowEdit,   { the Workflow tab's spec, wires, loop, import/export/app }
+  PasclawSearchUpdate,   { search inside messages; Settings' updates }
+  PasclawMcpForm,   { the MCP tab's tool form and result blocks, without FMX }
+  PasclawPresets,   { prompt presets in the ini, and base64 }
+  PasclawChatFiles,   { the composer's files: text inlined, the rest uploaded }
+  PasclawProjects,    { New app and Projects from the chat }
+  PasclawClipFiles,   { Explorer's copied files, for the composer's paste }
+  PasclawTurns,   { a turn per chat, as the web runs them }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
+  { the live voice conversation (Gemini's Live API): its state, socket and speaker }
+  PasClaw.Client.VoiceLive, PasClaw.Client.VoiceLiveWire,
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
+  { the fallback chain, subagents, channels and sounds' preview, edited here }
+  PasClaw.Client.SettingsLists, PasclawSettingsLists,
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
+  PasClaw.Client.Asks, PasclawAskCards,   { a tool's "ask before": Allow / Deny cards }
   { a model run on this computer and served to the gateway: docs/local-models.md }
   PasClaw.Client.LocalModel, PasClaw.Client.LocalModel.Host,
   PasClaw.Client.LocalModel.Files, PasClaw.Client.LocalModel.Worker,
@@ -79,12 +93,6 @@ type
     destructor Destroy; override;
   end;
 
-  TChatTurn = record
-    Role: string;
-    Text: string;
-    ToolDetails: string;
-  end;
-
   { A page that is a list beside its detail (PasclawText's SplitPlan):
     which pane is the list, the splitter beside it, and what it wants. }
   TSplitReg = record
@@ -131,10 +139,8 @@ type
     PinnedAt: Int64;
   end;
 
-  TChatAttachment = record
-    Name: string;
-    Content: string;
-  end;
+  { A file in the composer before Send: PasclawChatFiles's tray item. }
+  TChatAttachment = TTrayItem;
 
   { One part of the next turn's context, as POST /v1/context counts it. }
   TContextPart = record
@@ -160,7 +166,6 @@ type
     FAttachmentStrip: THorzScrollBox;
     FAttachments: TList<TChatAttachment>;
     FAttachButton: TButton;
-    FQueuedPrompts: TQueue<string>;
     FBodyLayout: TLayout;
     FContentLayout: TLayout;
     FClearAttachmentsButton: TButton;
@@ -196,6 +201,29 @@ type
     FVoiceMic: TVoiceMic;
     FVoiceEar: TVoiceListener;
     FVoiceTimer: TTimer;
+    (* The live voice conversation (VoiceLiveOffer): when the gateway offers
+       it (GET /v1/tts live.available, POST /v1/voice/live), the
+       microphone streams to Gemini's Live API over a WebSocket and its
+       spoken answer streams back, instead of listen, write, think, speak.
+       FLive is its state, FLiveLink the socket, FLivePlayer the speaker,
+       all polled by FVoiceTimer. The turn being heard belongs to the chat
+       it began in (FLiveTurnGen, its session and its turns then); it is
+       shown there while that chat is open and saved there when it ends. *)
+    FLive: TLiveSession;
+    FLiveLink: TLiveLink;
+    FLivePlayer: TLivePlayer;
+    FLiveTurnGen: Integer;
+    FLiveTurnSid: string;
+    FLiveOwner: TArray<TChatTurn>;
+    FLiveUIdx, FLiveAIdx: Integer;
+    FLivePaintFrom: Integer;
+    FLivePaintAt: UInt64;
+    FLiveSaves: TLiveSaves;     { the Live saves, one at a time per chat }
+    { turns that ended while a typed message was being answered: added
+      when it is done (FLiveFlushTimer), user and reply in turn }
+    FLivePending: TArray<string>;
+    FLivePendingGen: Integer;
+    FLiveFlushTimer: TTimer;
     (* Reply audio: how a finished reply is heard, one at a time, picked
        from the composer button's menu (ReplyAudioSet): off, tones, droid or
        read. Two settings stand behind it, kept in their own ini keys.
@@ -275,6 +303,14 @@ type
        do) and Check this install (/v1/doctor, `pasclaw doctor`). *)
     FBkCard, FBkList, FDrCard, FDrList: TLayout;
     FBkNote, FBkWhere, FDrNote: TLabel;
+    { Settings > Workspace > Updates (/v1/update): the card, its note, its
+      buttons, the last check, whether a call is out, whether the page
+      asked yet }
+    FUpCard: TLayout;
+    FUpNote: TLabel;
+    FUpInstallBtn, FUpRestartBtn: TButton;
+    FUpCheck: TUpdateCheck;
+    FUpBusy, FUpChecked: Boolean;
     FBkKeys: TCheckBox;
     FBkKeysTouched: Boolean;
     FBkSeq: Integer;
@@ -309,6 +345,15 @@ type
       FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow, FVoDVoiceRow: TLayout;
     FVoSGetBtn, FVoTestBtn: TButton;
     FVoTtsHint, FVoTtsStatus: TLabel;
+    { Settings > Voice's "Try the voice" card: a dictation test, the live check }
+    FVtNote: TLabel;
+    FVtSayBtn, FVtLiveBtn: TButton;
+    FVtMic: TVoiceMic;
+    FVtTimer: TTimer;
+    FVtSamples: TVoiceSamples;
+    FVtCount: Integer;
+    FVtStarted: UInt64;
+    FVtBusy: Boolean;
     FVoSttEngine, FVoWModel, FVoSModel: TComboBox;
     FVoSWy, FVoLang: TEdit;
     FVoWModelRow, FVoSModelRow, FVoSWyRow, FVoLangRow: TLayout;
@@ -341,6 +386,18 @@ type
     FCuUse, FCuControl: TCheckBox;
     FCuNote: TLabel;
     FCuUseOn, FCuControlOn, FCuFilling: Boolean;
+    (* The questions a tool call asks before it runs (PasclawAskCards):
+       a turn's come in its own stream and are drawn under its reply, a
+       background job's come on the event feed -- the computer's one
+       connection, kept open whatever the switch says -- and are drawn
+       above the message box and on the job's page. *)
+    FAskBoard: TAskBoard;
+    FAskBridge: TAskFeedBridge;
+    FAskRow: TLayout;
+    FJobAskBox: TVertScrollBox;
+    FJobAskList: TLayout;
+    FBgAskBox: TLayout;
+    FAskResyncSeq: Integer;
     FVoTtsTimer, FVoSttTimer: TTimer;
     FConfigFile: string;
     FConfigEditorPane: TLayout;
@@ -499,6 +556,31 @@ type
     FAppsOrigin: string;
     FAppsOriginKnown: Boolean;
     FAppPollTimer: TTimer;
+    { The composer's uploads, the next attachment's id and pasted file's
+      number, and a Send that waits for the uploads to finish. }
+    FAttachUploader: TTrayUploader;
+    FAttachNextId: Integer;
+    FAttachPasteN: Integer;
+    { a Send waiting for uploads, and the chat it was pressed in }
+    FAttachPending: TTrayPending;
+    { New app and Projects: one sheet at a time over the chat (the web's
+      rc-sheets), made the first time it opens. }
+    FAppSheetHost: TLayout;
+    FAppSheet: TRectangle;
+    FAppSheetMode: Integer;
+    FAppSheetTitle: TLabel;
+    FAppSheetNewBtn: TButton;
+    FAppSheetSub: TLabel;
+    FNewAppBox: TLayout;
+    FNewAppName: TEdit;
+    FNewAppIdea: TMemo;
+    FNewAppErr: TLabel;
+    FNewAppGo: TButton;
+    FProjectsBox: TVertScrollBox;
+    FProjectsNote: TLabel;
+    FProjectsSeq: Integer;
+    FAppProjectsButton: TButton;
+    FAppNewButton: TButton;
     { The Background tab: every chat's background jobs, the one open. }
     FBgList: TListBox;
     FBgJobs: TBgJobs;
@@ -530,26 +612,17 @@ type
     FBgAway: TDictionary<string, TArray<string>>;
     FBgAwayChecks: TDictionary<string, Boolean>;
     FBgAwayTimer: TTimer;
-    { The running turn's chat (a new chat's id is known once the gateway
-      has made it); the subagent the turn is waiting on, if any (its agent,
-      '' when the call names none); Send to background in the composer,
-      its request in flight, and what came of it. }
-    FChatTurnSessionId: string;
-    FChatSpawnOpen: Boolean;
-    FChatSpawnAgent: string;
-    { While a turn runs, a look at the gateway's jobs for one it waits on
-      (ChatSpawnTick), and that look in flight. }
+    { While the open chat's turn runs, a look at the gateway's jobs for one
+      it waits on (ChatSpawnTick), and that look in flight. What it waits
+      on and what came of Send to background are the turn's own
+      (TChatRun, read here through FChatSpawnOpen and the rest). }
     FChatSpawnTimer: TTimer;
     FChatSpawnPolling: Boolean;
     FChatBgButton: TButton;
-    FChatBgSending: Boolean;
-    FChatBgNote: string;
-    { the note clears itself then (ChatSpawnTick) }
-    FChatBgNoteUntil: TDateTime;
-    { bumped when what the turn waits on is known to have changed: an
-      answer the gateway gave before that is dropped }
+    { bumped when what the turn waits on is known to have changed, or
+      another chat is opened: an answer the gateway gave before that is
+      dropped }
     FChatSpawnGen: Integer;
-    FChatBgNoteErr: Boolean;
     FChatStatsLabel: TLabel;
     FChatToolsExpanded: Boolean;
     { how the model's thinking shows in the chat: no card, a closed card,
@@ -638,8 +711,6 @@ type
     FMcpSchemaPanel: TLayout;
     FMcpSchemaForm: TVertScrollBox;
     FMcpList: TListBox;
-    FMcpResultDetailMemo: TMemo;
-    FMcpResultList: TListBox;
     FMcpResultStatusLabel: TLabel;
     FMcpServerArgsEdit: TEdit;
     FMcpServerCmdEdit: TEdit;
@@ -682,6 +753,29 @@ type
     FMcpEditCmd: string;
     FMcpEditEnv: string;
     FMcpFormNote: string;
+    { The Tool page's form, from the picked tool's schema (PasclawMcpForm):
+      what the fields hold lives there; the controls are drawn from it.
+      Raw JSON shows the same arguments as text, both ways. }
+    FMcpForm: TSfForm;
+    FMcpRawMode: Boolean;
+    FMcpShowProblems: Boolean;
+    FMcpFormNarrow: Boolean;
+    FMcpRawButton: TButton;
+    FMcpToolSearchEdit: TEdit;
+    FMcpToolDescLabel: TLabel;
+    FMcpProblemLabel: TLabel;
+    { the last answer, drawn a block a card }
+    FMcpResultBox: TVertScrollBox;
+    FMcpResult: TMcpResultView;
+    FMcpResultW: Single;
+    { OAuth: Sign in, and the address pasted from another computer }
+    FMcpSignInRow: TLayout;
+    FMcpSignInButton: TButton;
+    FMcpSignInPasteEdit: TEdit;
+    FMcpSignInPasteButton: TButton;
+    FMcpServerToolsHeader: TLabel;
+    FMcpServerToolsList: TListBox;
+    FPresetRenameButton: TButton;
     FLoadingChatParams: Boolean;
     FParamsResetButton: TButton;
     FParamsSummaryLabel: TLabel;
@@ -816,7 +910,6 @@ type
     FRelayLoadSeq: Integer;
     FRelayTokenTried: Boolean;
     FSavedModel: string;
-    FSending: Boolean;
     { Long chats stay quick (RenderChatFrom): how many recent turns the
       transcript draws (0: CHAT_WINDOW_TURNS), the first turn it drew, a
       "Show earlier" that wants the top in view, and the newest streamed
@@ -838,16 +931,6 @@ type
     { >= 0: the next build keeps the transcript scrolled here (a tool
       part's Raw, which builds its turn again, must not jump to the end) }
     FChatKeepScrollY: Single;
-    FStreamUpdateSeq: Integer;
-    { What the model is thinking in the round under way (the stream's
-      pasclaw-thinking pieces), for the thinking row's line; '' between
-      turns. QueueLiveThinking sets it from the stream's thread. }
-    FLiveThinking: string;
-    FLiveThinkSeq: Integer;
-    { ExtractSseDeltas took a round's thinking back for another (a retry
-      answered): the stream's thread reads and clears it to redraw the
-      turn's cards. Touched on that thread only. }
-    FThinkingReplaced: Boolean;
     { A tool card's parts (args, result, error): each one's text as it came
       by its key (Copy), the ones shown Raw, and the pictures they hold --
       fetched once each and kept small, or the fetch's state (1 loading,
@@ -856,6 +939,14 @@ type
     FToolPartRawShown: TDictionary<string, Boolean>;
     FToolImages: TObjectDictionary<string, TBitmap>;
     FToolImageState: TDictionary<string, Integer>;
+    { A reply's pictures: the hosts whose pictures show without asking
+      ([images] hosts in the INI, the web's "Always from ..."), and the
+      ones Show let through this run. }
+    FImgHosts: TUrlList;
+    FImgShown: TDictionary<string, Boolean>;
+    { A tool or thinking card opened or shut by hand, by its part key
+      (session|turn|card|OPEN); the toolbar's toggles clear them. }
+    FChatCardOpen: TDictionary<string, Boolean>;
     { the line a turn in flight shows at the foot of the transcript }
     FThinkingRow: TLayout;
     FThinkingLabel: TLabel;
@@ -868,7 +959,6 @@ type
     FThinkingDots: array[0..2] of TCircle;
     FThinkingShownSec: Int64;
     FThinkingTimer: TTimer;
-    FTurnStartTick: UInt64;
     FSendButton: TButton;
     FSettingsTabs: TTabControl;
     { Settings' sections, listed down the left as the web UI's Settings
@@ -878,6 +968,12 @@ type
     FSessionCache: TList<TPasClawSession>;
     FSessionList: TListBox;
     FSessionSearch: TEdit;
+    { search inside messages: the debounce, which answer is current, and
+      the hits for FSessionHitsQuery (PasclawSearchUpdate) }
+    FSessionSearchTimer: TTimer;
+    FSessionSearchSeq: Integer;
+    FSessionHits: TSessionHits;
+    FSessionHitsQuery: string;
     { "2 of 9 chats" under the search box while it filters }
     FSessionCountLabel: TLabel;
     { the shortcuts above the list: Plugins, Scheduled jobs, Projects }
@@ -987,7 +1083,6 @@ type
     FVaultNoteLabel: TLabel;
     FVaultBuildButton: TButton;
     FVaultLinkButton: TButton;
-    FChatAbort: Boolean;
     FChatCopyButton: TButton;
     FChatFilesList: TListBox;
     FChatFilesPopup: TPopup;
@@ -1147,7 +1242,19 @@ type
     FWorkflowNodeArgsMemo: TMemo;
     FWorkflowNodeIdEdit: TEdit;
     FWorkflowNodePositions: TDictionary<string, TPointF>;
+    { What the editor has no field for, kept from the opened file to its
+      next save: inputs' type and required, outputs' type, each step's
+      await block (by step id), and whether the INPUT / OUTPUT boxes were
+      placed by the file or moved here (else ui leaves them out). }
+    FWorkflowInMeta: TWfIoMetas;
+    FWorkflowOutMeta: TWfIoMetas;
+    FWorkflowNodeAwait: TDictionary<string, string>;
+    FWorkflowInPlaced: Boolean;
+    FWorkflowOutPlaced: Boolean;
     FWorkflowNodesList: TListBox;
+    { Import (Workflows list), Export and Make app (the editor's row) }
+    FWorkflowImportBtn, FWorkflowExportBtn, FWorkflowAppBtn: TButton;
+    FWorkflowImportMenu, FWorkflowExportMenu, FWorkflowAppMenu: TPopupMenu;
     FWorkflowOutputDirEdit: TEdit;
     FWorkflowOutputsMemo: TMemo;
     FWorkflowPickerCombo: TComboBox;
@@ -1340,6 +1447,11 @@ type
     procedure ChatTurnActionClick(Sender: TObject);
     procedure ToolPartActionClick(Sender: TObject);
     procedure ToolImageClick(Sender: TObject);
+    { a reply's links, its pictures' Show / Always, a card opened by hand }
+    procedure ChatLinkOpen(Sender: TObject; const Url: string);
+    procedure ChatLinkHover(Sender: TObject; const Url: string);
+    procedure ChatImageGateClick(Sender: TObject);
+    procedure ChatCardOpenClick(Sender: TObject);
     procedure RequestToolImage(const Src: string);
     procedure LoadToolImage(const Src: string; const Bytes: TBytes);
     procedure FillToolImageFrame(Frame: TRectangle);
@@ -1390,6 +1502,8 @@ type
     procedure CronRemoveClick(Sender: TObject);
     procedure CronSaveClick(Sender: TObject);
     procedure DeletePresetClick(Sender: TObject);
+    procedure RenamePresetClick(Sender: TObject);
+    procedure SelectPreset(const Name: string);
     procedure DeleteSessionClick(Sender: TObject);
     procedure EndpointRunClick(Sender: TObject);
     function EncodeIniText(const Value: string): string;
@@ -1398,7 +1512,8 @@ type
     function ExtractAssistantText(const JsonText: string): string;
     function ExtractSessionId(const JsonText: string): string;
     function ExtractSseDeltas(var Buffer: string; const ChunkText: string;
-      out Done: Boolean; ToolDetails: TStrings = nil): string;
+      out Done: Boolean; ToolDetails: TStrings = nil;
+      Run: TChatRun = nil): string;
     procedure FetchEndpoint(const Key, Method, Endpoint, Body: string);
     procedure FileDetailCopyClick(Sender: TObject);
     procedure FilesBrowseClick(Sender: TObject);
@@ -1492,6 +1607,9 @@ type
     procedure CheckFirstBootOnboarding;
     procedure KbUploadClick(Sender: TObject);
     procedure KbResultsChange(Sender: TObject);
+    { Enter on a hit (or a note) opens it, as a click does }
+    procedure SearchHitKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     procedure KbResultOpenFileClick(Sender: TObject);
     procedure KbSearchClick(Sender: TObject);
     procedure KbSearchKeyDown(Sender: TObject; var Key: Word;
@@ -1509,7 +1627,9 @@ type
     procedure LoadPromptPresets;
     procedure LoadSandboxStatus;
     procedure LoadSession(const SessionId: string);
-    procedure LoadSessions;
+    { Land: with no chat open, open the newest (connecting). Not when a
+      turn of a chat off screen ends: the open new chat stays. }
+    procedure LoadSessions(Land: Boolean = True);
     procedure LogsClearClick(Sender: TObject);
     procedure LogsClick(Sender: TObject);
     procedure MemorySetupLoadClick(Sender: TObject);
@@ -1535,11 +1655,9 @@ type
     procedure ModeClick(Sender: TObject);
     procedure ModelComboChange(Sender: TObject);
     procedure McpRefreshClick(Sender: TObject);
-    procedure McpSchemaApplyClick(Sender: TObject);
     procedure McpServerClearClick(Sender: TObject);
     procedure McpServerLoadFromJson(const JsonText: string);
     procedure McpResultCopyClick(Sender: TObject);
-    procedure McpResultSelect(Sender: TObject);
     procedure McpRenderInvokeResult(const JsonText: string; Status: Integer);
     procedure McpServerRemoveClick(Sender: TObject);
     procedure McpServerSaveClick(Sender: TObject);
@@ -1560,6 +1678,33 @@ type
     procedure McpRefreshToolsClick(Sender: TObject);
     function McpFindServer(const Name: string; out S: TMcpServer): Boolean;
     function McpTabShown: Boolean;
+    procedure McpRenderForm;
+    function McpFieldRow(AParent: TFmxObject; F: TSfField; LabelW,
+      H: Single): TLayout;
+    function McpFieldProblem(AParent: TFmxObject; F: TSfField): Single;
+    function McpAddField(AParent: TFmxObject; F: TSfField; LabelW: Single): Single;
+    function McpFieldOf(Sender: TObject): TSfField;
+    procedure McpFieldTextChange(Sender: TObject);
+    procedure McpFieldCheckChange(Sender: TObject);
+    procedure McpFieldEnumChange(Sender: TObject);
+    procedure McpFieldVariantChange(Sender: TObject);
+    procedure McpFieldAddClick(Sender: TObject);
+    procedure McpFieldRemoveClick(Sender: TObject);
+    procedure McpFormResize(Sender: TObject);
+    procedure McpRawToggleClick(Sender: TObject);
+    procedure McpSetRawMode(Raw: Boolean);
+    procedure McpShowProblem(const Text: string);
+    procedure McpToolSearchChange(Sender: TObject);
+    procedure McpCopyText(const Text, What: string);
+    procedure McpResultBlockCopyClick(Sender: TObject);
+    procedure McpResultBlockOpenClick(Sender: TObject);
+    procedure McpAddResultBlock(const B: TMcpBlock; Index: Integer);
+    procedure McpDrawResult;
+    procedure McpResultResize(Sender: TObject);
+    procedure McpSignInClick(Sender: TObject);
+    procedure McpSignInPasteClick(Sender: TObject);
+    procedure McpRefreshSignIn;
+    procedure McpServerToolPick(Sender: TObject);
     function McpPutServers(const Base, Token, SessionId: string;
       const Change: TProc<TJSONArray, TJSONArray>; out Connected,
       Restart: TArray<string>; out SavedText: string): string;
@@ -1604,6 +1749,35 @@ type
     procedure AppRunClick(Sender: TObject);
     procedure AppPollTick(Sender: TObject);
     procedure AppPaneRefresh(Reload: Boolean);
+    { the composer's files: picked, dropped, pasted; their uploads }
+    procedure AddAttachFiles(const Files: array of string);
+    procedure AddAttachItem(const It: TChatAttachment; NeedsUpload: Boolean);
+    function AttachPaste: Boolean;
+    procedure AttachUploadProgress(Id, Percent: Integer);
+    procedure AttachUploadDone(Id: Integer; Ok: Boolean; const Path, Err: string);
+    procedure AttachSweep;
+    procedure ChatFilesDragOver(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF; var Operation: TDragOperation);
+    procedure ChatFilesDragDrop(Sender: TObject; const Data: TDragObject;
+      const Point: TPointF);
+    { New app and Projects }
+    procedure AppSheetOpen(Mode: Integer);
+    procedure AppSheetClose;
+    procedure AppSheetBuild;
+    procedure AppSheetPlace;
+    procedure AppSheetHostResize(Sender: TObject);
+    procedure AppSheetCloseClick(Sender: TObject);
+    procedure AppSheetNewClick(Sender: TObject);
+    procedure AppSheetProjectsClick(Sender: TObject);
+    procedure NewAppGoClick(Sender: TObject);
+    procedure NewAppChange(Sender: TObject);
+    procedure NewAppIdeaKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
+      Shift: TShiftState);
+    procedure ProjectsLoad;
+    procedure ProjectRowClick(Sender: TObject);
+    procedure OpenProject(const Slug, NewIdea: string);
+    function ProjectChatBody(const Base, Token, SessionId: string;
+      const Turns: TArray<TChatTurn>; const Body: string): string;
     procedure AppShowUrl(const Url: string; Force: Boolean);
     procedure AppHideBrowser;
     procedure AppSyncBrowser;
@@ -1658,8 +1832,8 @@ type
     procedure ProviderLoadModels(Secondary: Boolean; const Name: string);
     function ProviderSavedName(const Kind: string): string;
     procedure ProviderSecondarySameModels;
-    procedure QueueAssistantUpdate(const Text: string);
-    procedure QueueLiveThinking(const Text: string);
+    procedure QueueAssistantUpdate(Run: TChatRun; const Text: string);
+    procedure QueueLiveThinking(Run: TChatRun; const Text: string);
     procedure QueueLogAppend(const Text: string; Gen: Integer);
     procedure LogsStart;
     procedure LogsAccept(const Raw: string; Live: Boolean);
@@ -1764,6 +1938,20 @@ type
     procedure VoiceTick(Sender: TObject);
     procedure VoiceHeard(const Wav: TBytes);
     procedure VoiceSay(const Said: string);
+    procedure VoiceLiveOffer;
+    procedure VoiceLiveBegin(const Offer: TLiveOffer);
+    procedure VoiceLiveTick;
+    function VoiceLiveApply(const A: TLiveActions): Boolean;
+    procedure VoiceLiveRows(const User, Reply: string);
+    procedure VoiceLiveTurn(const User, Reply: string);
+    procedure VoiceLiveCommit(const User, Reply: string);
+    procedure VoiceLivePaint;
+    procedure VoiceLiveSave;
+    procedure VoiceLiveSaveSend(const Sid: string; Gen: Integer; const Key, Body: string);
+    procedure VoiceLiveSaveTurns(const Sid: string; const Turns: TArray<TChatTurn>);
+    procedure VoiceLiveAppendSaved(const Sid: string; const Rows: TArray<TChatTurn>);
+    procedure VoiceLiveFlush(Sender: TObject);
+    procedure VoiceLiveDrop;
     (* The composer's reply-audio button: its menu (Click), a mode picked
        from it (Pick), the mode in force ('off', 'tones', 'droid', 'read'),
        changing it (Set: what was playing for the old mode stops) and
@@ -1807,16 +1995,17 @@ type
     procedure SendCaption;
     procedure SoundsSettings(const Done: TProc);
     procedure SoundsCue(const Kind, Event, Say: string);
-    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer;
+      Volume: Integer = -1);
     (* No sound asked for until now plays, and one playing stops: Sounds
        turned off, a voice conversation begun, the chat changed. *)
     procedure SoundsCancel;
     procedure SoundsTurnDone(const Text: string; Failed, Aborted, Asking: Boolean);
     (* A chat turn ended (SendClick's stream): voice conversation reads it,
-       or Read aloud does, and Sounds plays. Gen is FChatGen when it was
-       sent; NewerTurn, a queued message goes out next. *)
+       or Read aloud does, and Sounds plays. Shown: its chat is the one on
+       screen; NewerTurn, a queued message goes out next. *)
     procedure ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
-      Gen: Integer; NewerTurn, Asking: Boolean);
+      Shown: Boolean; NewerTurn, Asking: Boolean);
     procedure ComposerNotice(const Text: string);
     procedure VoiceIniSave;
     procedure VoLocalChange(Sender: TObject);
@@ -1846,6 +2035,10 @@ type
     procedure SsFillAll;
     procedure SsLoad(Force: Boolean);
     procedure SsControlChanged(Sender: TObject);
+    procedure SsEditorStyleLabel(L: TLabel; Muted: Boolean);
+    procedure SsEditorStyleButton(B: TButton; Primary: Boolean);
+    procedure SsEditorHeight(Sender: TObject);
+    procedure SoundsPreview(const Kind: string);
     procedure SsPaintBars;
     procedure SsSaveClick(Sender: TObject);
     procedure SsSaveFailed(const Why: string);
@@ -1857,6 +2050,17 @@ type
     procedure SsRegisterCard(const Key: string; Card: TControl);
     procedure ComputerSwitchChanged(Sender: TObject);
     procedure ApplyComputer;
+    function AskKit: TAskCardKit;
+    function AskChatTitle(const Session: string): string;
+    function AskTitleFn: TFunc<string, string>;
+    function AskTurnRun: string;
+    function AskRowPlace: Single;
+    procedure AskRender;
+    procedure AskRenderJobs;
+    procedure AskBoxResize(Sender: TObject);
+    procedure AskAnswer(const Id: string; Choice: TAskChoice);
+    procedure AskResync;
+    procedure AskStreamed(const Run: string; const Asks, Resolved: TArray<string>);
     procedure VoRequest(const Method, Path, Body: string;
       const Done: TProc<Integer, string>);
     { Settings > Workspace: backups and the install check }
@@ -1913,6 +2117,11 @@ type
     function VoTtsSaveBody: string;
     procedure VoTtsSaveClick(Sender: TObject);
     procedure VoTtsTestClick(Sender: TObject);
+    procedure VtSayClick(Sender: TObject);
+    procedure VtTimerTick(Sender: TObject);
+    procedure VtSayDone;
+    procedure VtLiveClick(Sender: TObject);
+    procedure VtNote(const Text: string);
     procedure VoTtsDownloadClick(Sender: TObject);
     procedure VoTtsWatchIfBusy;
     procedure VoTtsTimerTick(Sender: TObject);
@@ -1937,6 +2146,21 @@ type
     procedure SessionImportDirClick(Sender: TObject);
     procedure SessionListChange(Sender: TObject);
     procedure SessionSearchChange(Sender: TObject);
+    procedure SessionSearchTick(Sender: TObject);
+    procedure AddPlainMenuItem(Menu: TPopupMenu; const Caption, Tag: string;
+      Handler: TNotifyEvent);
+    procedure PopupBelow(Menu: TPopupMenu; Anchor: TControl);
+    procedure WorkflowExportClick(Sender: TObject);
+    procedure WorkflowExportPick(Sender: TObject);
+    procedure WorkflowMakeAppClick(Sender: TObject);
+    procedure WorkflowMakeAppPick(Sender: TObject);
+    procedure WorkflowImportClick(Sender: TObject);
+    procedure WorkflowImportPick(Sender: TObject);
+    procedure WorkflowImportPost(const Text, AsId: string; Replace: Boolean);
+    procedure UpdateCheck(Manual: Boolean);
+    procedure UpdateCheckClick(Sender: TObject);
+    procedure UpdateInstallClick(Sender: TObject);
+    procedure UpdateRestartClick(Sender: TObject);
     procedure SessionSplitterMoved(Sender: TObject);
     procedure BuildSchemaForm(AParent: TFmxObject; const SchemaText,
       ArgsText: string; InsideInput: Boolean = False);
@@ -2022,8 +2246,6 @@ type
     procedure ShowSessionToggle;
     procedure ToggleSessionsClick(Sender: TObject);
     procedure SyncTemperatureTrackFromEdit;
-    procedure UpdateLastAssistantTurn(const Text: string);
-    procedure UpdateLastAssistantToolDetails(const ToolDetails: string);
     procedure UpdateNavButtons;
     procedure UpdateParamsSummary;
     procedure UpdateSandboxLabelFromConfig(const JsonText: string);
@@ -2178,6 +2400,58 @@ type
     procedure StopTurn;
     procedure ComputerStopChat;
   private
+    (* ---- a turn per chat (PasclawTurns) ----
+       Every chat can have a turn running, as in the web UI: the turn
+       belongs to the chat it was sent in, streams into it whether or not
+       it is on screen, and lands in it. FRuns holds them, and which one is
+       the open chat's. The names the rest of the form reads -- FSending,
+       FChatAbort, FChatTurnSessionId, the Send to background state, the
+       thinking row's clock and line, the queue -- are the OPEN chat's
+       turn: properties over FRuns.Shown, idle (False, '', the empty
+       FIdleQueue) when the open chat has none. The stream itself only
+       ever touches its own TChatRun. *)
+    FRuns: TChatRuns;
+    FIdleQueue: TQueue<string>;
+    function GetSending: Boolean;
+    function GetChatAbort: Boolean;
+    procedure SetChatAbort(Value: Boolean);
+    function GetChatTurnSessionId: string;
+    function GetChatSpawnOpen: Boolean;
+    procedure SetChatSpawnOpen(Value: Boolean);
+    function GetChatSpawnAgent: string;
+    procedure SetChatSpawnAgent(const Value: string);
+    function GetChatBgSending: Boolean;
+    procedure SetChatBgSending(Value: Boolean);
+    function GetChatBgNote: string;
+    procedure SetChatBgNote(const Value: string);
+    function GetChatBgNoteErr: Boolean;
+    procedure SetChatBgNoteErr(Value: Boolean);
+    function GetChatBgNoteUntil: TDateTime;
+    procedure SetChatBgNoteUntil(Value: TDateTime);
+    function GetTurnStartTick: UInt64;
+    function GetLiveThinking: string;
+    procedure SetLiveThinking(const Value: string);
+    function GetQueuedPrompts: TQueue<string>;
+    procedure RunTurn(Run: TChatRun; const Turns: TArray<TChatTurn>);
+    procedure RunEnded(Run: TChatRun; const SessionId, AssistantText,
+      ToolDetailsText, ErrorText: string; WasAborted: Boolean;
+      AsksOpen: Integer);
+    procedure RunStopComputer(Run: TChatRun);
+    procedure ChatViewLeave;
+    function ChatViewEnter(const SessionId: string): Boolean;
+    property FSending: Boolean read GetSending;
+    property FChatAbort: Boolean read GetChatAbort write SetChatAbort;
+    property FChatTurnSessionId: string read GetChatTurnSessionId;
+    property FChatSpawnOpen: Boolean read GetChatSpawnOpen write SetChatSpawnOpen;
+    property FChatSpawnAgent: string read GetChatSpawnAgent write SetChatSpawnAgent;
+    property FChatBgSending: Boolean read GetChatBgSending write SetChatBgSending;
+    property FChatBgNote: string read GetChatBgNote write SetChatBgNote;
+    property FChatBgNoteErr: Boolean read GetChatBgNoteErr write SetChatBgNoteErr;
+    property FChatBgNoteUntil: TDateTime read GetChatBgNoteUntil write SetChatBgNoteUntil;
+    property FTurnStartTick: UInt64 read GetTurnStartTick;
+    property FLiveThinking: string read GetLiveThinking write SetLiveThinking;
+    property FQueuedPrompts: TQueue<string> read GetQueuedPrompts;
+  private
     { ---- the mini bar (PasclawMini): the same chat, in a floating bar ---- }
     FMini: TMiniBar;
     FMiniButton: TButton;
@@ -2209,6 +2483,7 @@ uses
   {$IFDEF MSWINDOWS}
   FMX.Platform.Win,   { FormToHWND: the hotkey's bar brings this window forward }
   {$ENDIF}
+  FMX.Surfaces,   { TBitmapSurface: a picture pasted into the composer }
   PasClaw.Client.Api;   { the gateway's config, for Local models' "Use for chats" }
 
 {$R *.fmx}
@@ -2407,14 +2682,14 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..34] of string = (
+  PASCLAW_ONLY_LOOKUPS: array[0..36] of string = (
     'attachtoolbutton', 'backgroundtoolbutton', 'checktoolbutton', 'closetoolbutton',
-    'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
+    'codetoolbutton', 'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
     'efforttoolbutton',
     'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
     'fittoolbutton', 'importtoolbutton', 'keytoolbutton',
     'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
-    'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
+    'mictoolbutton', 'minibartoolbutton', 'moontoolbutton', 'opentoolbutton',
     'pintoolbutton', 'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
     'speakerdroidtoolbutton', 'speakerofftoolbutton', 'speakertonestoolbutton',
     'speakertoolbutton', 'suntoolbutton',
@@ -3773,7 +4048,10 @@ begin
     normally once it exists. }
   ReadIconButtonsPreference;
   FAttachments := TList<TChatAttachment>.Create;
-  FQueuedPrompts := TQueue<string>.Create;
+  FAttachUploader := TTrayUploader.Create;
+  FAttachUploader.OnProgress := AttachUploadProgress;
+  FAttachUploader.OnDone := AttachUploadDone;
+  FIdleQueue := TQueue<string>.Create;
   FEndpointBodyMemos := TDictionary<string, TMemo>.Create;
   FEndpointEdits := TDictionary<string, TEdit>.Create;
   FEndpointMethodCombos := TDictionary<string, TComboBox>.Create;
@@ -3782,13 +4060,18 @@ begin
   FToolPartRawShown := TDictionary<string, Boolean>.Create;
   FToolImages := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
   FToolImageState := TDictionary<string, Integer>.Create;
+  FImgShown := TDictionary<string, Boolean>.Create;
+  FChatCardOpen := TDictionary<string, Boolean>.Create;
   FChatKeepScrollY := -1;
   GToolImagesAlive := True;
   FTabNotices := TDictionary<string, TLabel>.Create;
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
+  FRuns := TChatRuns.Create(FTurns);
+  FLiveSaves := TLiveSaves.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
+  FWorkflowNodeAwait := TDictionary<string, string>.Create;
   FWorkflowRunNodeOk := TDictionary<string, Boolean>.Create;
   FWorkflowRunNodePreview := TDictionary<string, string>.Create;
   FWorkflowToolSchemas := TDictionary<string, string>.Create;
@@ -3820,8 +4103,37 @@ begin
   RenderChat;
   RefreshClick(nil);
   StartSummon;
+  { tools that ask before they run: the cards, and the feed's questions }
+  FAskBoard := TAskBoard.Create;
+  FAskBridge := TAskFeedBridge.Create(
+    procedure(AskJSON: string)
+    begin
+      if (FAskBoard <> nil) and FAskBoard.AddJobAsk(AskJSON) then
+      begin
+        AskRenderJobs;
+        SoundsCue('question', 'on_ask', '');
+      end;
+    end,
+    procedure(Id, Answer: string)
+    var
+      V: Integer;
+    begin
+      if FAskBoard = nil then
+        Exit;
+      V := FAskBoard.Version;
+      FAskBoard.FeedResolved(Id, Answer);
+      if FAskBoard.Version <> V then
+        AskRender;
+    end,
+    procedure(Connected: Boolean)
+    begin
+      { up again: what was asked or answered while it was down }
+      if Connected then
+        AskResync;
+    end);
   { "Let PasClaw use this computer" (Settings > Tools & safety) }
   FComputer := TStudioComputer.Create;
+  FComputer.Listen(FAskBridge.FeedEvent, FAskBridge.FeedLink);
   FComputer.OnState :=
     procedure(Text: string)
     begin
@@ -3835,12 +4147,8 @@ begin
          chat is stopped as Stop does only when it IS that turn (same
          conversation): a turn another client started may be using this
          computer while Studio sends something unrelated, which goes on. *)
-      if FSending and not FChatAbort and (Conv <> '') and
-        SameText(Conv, FChatTurnSessionId) then
-      begin
-        FChatAbort := True;
+      if (Conv <> '') and (FRuns <> nil) and FRuns.StopBySession(Conv) then
         UpdateComposerState;
-      end;
       { Esc Esc, or the pointer pushed into a screen corner (StopReason) }
       SetStatus('stopped: ' + FComputer.StopReason + ' while PasClaw was using this computer');
     end;
@@ -3851,6 +4159,7 @@ destructor TMasterDetailForm.Destroy;
 begin
   { the schema pages' rows and pages: plain objects; the controls are the form's }
   FreeAndNil(FSplits);
+  FreeAndNil(FMcpForm);
   FreeAndNil(FTabIntros);
   FreeAndNil(FWrapRows);
   FreeAndNil(FFlex);
@@ -3860,10 +4169,14 @@ begin
   FreeAndNil(FSsConfig);
   FreeAndNil(FSsSaving);
   FreeAndNil(FSsCards);
+  { Try the voice's recording, if one is on }
+  FreeAndNil(FVtMic);
   { the local model: its worker, downloads and threads end before the form's controls go }
   LmShutdown;
   { the computer's threads and strip first: they call back into the form }
   FreeAndNil(FComputer);
+  FreeAndNil(FAskBridge);
+  FreeAndNil(FAskBoard);
   { nothing from the hotkey, the bar or the tray while the rest goes }
   FreeAndNil(FSummon);
   FreeAndNil(FMini);
@@ -3903,12 +4216,21 @@ begin
     FRelayWorkerProcessHandle := 0;
   end;
   SaveLocalSettings;
-  FQueuedPrompts.Free;
+  FAttachUploader.Free;
+  (* Turns still streaming are told to stop. Their threads hold their
+     TChatRun until they end, so the turns are freed only when none is
+     left (the process is ending either way). *)
+  FRuns.AbortAll;
+  if FRuns.Count = 0 then
+    FreeAndNil(FRuns);
+    FreeAndNil(FLiveSaves);
+  FIdleQueue.Free;
   FAttachments.Free;
   FThinkNoModels.Free;
   FTurns.Free;
   FSessionCache.Free;
   FWorkflowNodePositions.Free;
+  FWorkflowNodeAwait.Free;
   FWorkflowRunNodeOk.Free;
   FWorkflowRunNodePreview.Free;
   FWorkflowToolSchemas.Free;
@@ -3925,6 +4247,8 @@ begin
   FToolPartRawShown.Free;
   FToolImages.Free;
   FToolImageState.Free;
+  FImgShown.Free;
+  FChatCardOpen.Free;
   FTabNotices.Free;
   FEndpointMethodCombos.Free;
   FEndpointEdits.Free;
@@ -4030,6 +4354,8 @@ begin
   ApplyOnboardingTheme;
   ReapplyChromeTheme(Self);
   MiniApplyTheme;
+  { the question cards' warn ground is painted by hand }
+  AskRender;
   { a new style book leaves every hidden page to be styled again on the
     first visit }
   StartStyleWarm;
@@ -5131,6 +5457,10 @@ begin
   else if SameText(Cap, 'Install selected') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Save ZIP') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Import ZIP') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Import...') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Export...') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Check for updates') then Lookup := 'refreshiconbutton'
+  else if SameText(Cap, 'Update now') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Latest')  then begin Lookup := 'arrowdowniconbutton'; HintText := 'Jump to the latest line'; end
   else if SameText(Cap, 'Fit')     then begin Lookup := 'fiticonbutton'; HintText := 'Scroll the canvas to the steps'; end
   else if SameText(Cap, 'Refresh Tools') then Lookup := 'refreshiconbutton'
@@ -5597,6 +5927,18 @@ begin
     Key := 0;
     KeyChar := #0;
     SessionSearchFocus;
+    Exit;
+  end;
+  { Ctrl+S on the Workflow tab saves the workflow, as the web editor's
+    does -- from a field too, where most of the editing happens }
+  if (Shift = [ssCtrl]) and ((Key = vkS) or (UpCase(KeyChar) = 'S')) and
+    (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, 'Workflow') then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    WorkflowSaveClick(nil);
     Exit;
   end;
   if (Focused is TEdit) or (Focused is TMemo) or (Focused is TComboBox) then
@@ -7036,10 +7378,6 @@ begin
     FMcpRightPane.Align := TAlignLayout.Client;
   if FMcpSchemaPanel <> nil then
     FMcpSchemaPanel.Align := TAlignLayout.Client;
-  if FMcpArgsPanel <> nil then
-    FMcpArgsPanel.Height := IfThen(Narrow, 116, 150);
-  if FMcpResultDetailMemo <> nil then
-    FMcpResultDetailMemo.Height := IfThen(Narrow, 82, 110);
   if FMemoryBackendCombo <> nil then
     FMemoryBackendCombo.Width := IfThen(Narrow, 96, IfThen(Compact, 118, 132));
   if FMemoryRerankModelEdit <> nil then
@@ -7116,14 +7454,9 @@ begin
     FMcpServerEnabledCheck.Width := IfThen(Narrow, 70, 82);
   if FMcpPanel <> nil then
     FMcpPanel.Align := TAlignLayout.Client;
-  if FMcpSchemaPanel <> nil then
-    FMcpSchemaPanel.Height := IfThen(Narrow, 132, IfThen(Compact, 146, 156));
-  if FMcpArgsPanel <> nil then
-    FMcpArgsPanel.Height := IfThen(Narrow, 108, IfThen(Compact, 122, 132));
-  if FMcpResultPanel <> nil then
-    FMcpResultPanel.Height := IfThen(Narrow, 156, IfThen(Compact, 164, 176));
-  if FMcpResultDetailMemo <> nil then
-    FMcpResultDetailMemo.Height := IfThen(Narrow, 86, IfThen(Compact, 104, 128));
+  { the Tool page's form and Raw JSON, and the Result page, fill their
+    tab (one of the two at a time); the form's labels narrow on its own
+    resize (McpFormResize) }
   if FRelayUrlEdit <> nil then
     FRelayUrlEdit.Width := IfThen(Narrow, 170, IfThen(Compact, 230, 300));
   if FRelayShowTokenButton <> nil then
@@ -7666,7 +7999,8 @@ begin
   FSessionSearch.Align := TAlignLayout.Top;
   FSessionSearch.Height := H_INPUT + 4;
   FSessionSearch.TextPrompt := 'Search chats';
-  FSessionSearch.Hint := 'Search chats by title (Ctrl+K; Esc clears)';
+  FSessionSearch.Hint := 'Search chats: titles at once, then what was said ' +
+    'in them (Ctrl+K; Esc clears)';
   FSessionSearch.ShowHint := True;
   FSessionSearch.OnChange := SessionSearchChange;
   FSessionSearch.OnChangeTracking := SessionSearchChange;
@@ -8239,6 +8573,9 @@ begin
   ChatMain := TLayout.Create(Self);
   ChatMain.Parent := Tab;
   ChatMain.Align := TAlignLayout.Client;
+  { New app and Projects open over the conversation, under its toolbar }
+  FAppSheetHost := ChatMain;
+  ChatMain.OnResize := AppSheetHostResize;
   BuildChatDetails(Tab);
 
   TopLine := TLayout.Create(Self);
@@ -8395,6 +8732,25 @@ begin
   AppRow.Align := TAlignLayout.Top;
   AppRow.Height := ROW_BAR;
 
+  { the web App pane head's New app and Projects, at its right end }
+  FAppNewButton := TButton.Create(Self);
+  FAppNewButton.Parent := AppRow;
+  FAppNewButton.Align := TAlignLayout.Right;
+  FAppNewButton.Width := BTN_W_M;
+  FAppNewButton.OnClick := AppSheetNewClick;
+  SetControlMargins(FAppNewButton, GAP_S, 0, 0, 0);
+  SetIconButton(FAppNewButton, 'addtoolbutton',
+    'New app: name it, say what it should do, and the agent builds it', 'New app');
+
+  FAppProjectsButton := TButton.Create(Self);
+  FAppProjectsButton.Parent := AppRow;
+  FAppProjectsButton.Align := TAlignLayout.Right;
+  FAppProjectsButton.Width := BTN_W_M;
+  FAppProjectsButton.OnClick := AppSheetProjectsClick;
+  SetControlMargins(FAppProjectsButton, GAP_S, 0, 0, 0);
+  SetIconButton(FAppProjectsButton, 'listtoolbutton',
+    'Projects: open another project''s conversation', 'Projects');
+
   FAppReloadButton := TButton.Create(Self);
   FAppReloadButton.Parent := AppRow;
   FAppReloadButton.Align := TAlignLayout.Right;
@@ -8493,6 +8849,19 @@ begin
   Composer.Height := 176;
   Composer.OnResize := ComposerLayoutResize;
   SetControlPadding(Composer, 10, GAP_S, 10, GAP_S);
+
+  { a background job's question: above the message box, whichever chat is
+    open (the web's #job-asks); shown only while there is one }
+  FJobAskBox := TVertScrollBox.Create(Self);
+  FJobAskBox.Parent := ChatMain;
+  FJobAskBox.Align := TAlignLayout.Bottom;
+  FJobAskBox.Height := 0;
+  FJobAskBox.Visible := False;
+  FJobAskBox.OnResize := AskBoxResize;
+  FJobAskList := TLayout.Create(Self);
+  FJobAskList.Parent := FJobAskBox;
+  FJobAskList.Align := TAlignLayout.Top;
+  FJobAskList.Height := 0;
 
   { The web's composer: one rounded box holding the message, its bar and
     Send. ApplyChatMeasure pads FComposerLayout to the chat column; the card
@@ -8791,6 +9160,19 @@ begin
   FPromptMemo.OnApplyStyleLookup := ClearStyleFrame;
   FPromptMemo.OnEnter := PromptMemoEnter;
   FPromptMemo.OnExit := PromptMemoExit;
+  (* Files dropped on the composer or the conversation attach, as the web's
+     chat takes a drop anywhere on it; text dragged inside the box stays
+     the memo's own (ChatFilesDragOver takes only a drag carrying files). *)
+  FPromptMemo.OnDragOver := ChatFilesDragOver;
+  FPromptMemo.OnDragDrop := ChatFilesDragDrop;
+  FComposerLayout.OnDragOver := ChatFilesDragOver;
+  FComposerLayout.OnDragDrop := ChatFilesDragDrop;
+  FAttachmentStrip.OnDragOver := ChatFilesDragOver;
+  FAttachmentStrip.OnDragDrop := ChatFilesDragDrop;
+  FChatScroll.OnDragOver := ChatFilesDragOver;
+  FChatScroll.OnDragDrop := ChatFilesDragDrop;
+  FChatFlow.OnDragOver := ChatFilesDragOver;
+  FChatFlow.OnDragDrop := ChatFilesDragDrop;
 
   FSlashPopup := TPopup.Create(Self);
   FSlashPopup.Parent := Composer;
@@ -9033,6 +9415,19 @@ begin
   FPresetSaveButton.OnClick := SavePresetClick;
   SetControlMargins(FPresetSaveButton, GAP_XS, 0, 0, 0);
 
+  { Rename: the picked preset under the name typed below }
+  FPresetRenameButton := TButton.Create(Self);
+  FPresetRenameButton.Parent := Row;
+  FPresetRenameButton.Position.X := 10000;
+  FPresetRenameButton.Align := TAlignLayout.Right;
+  FPresetRenameButton.Width := ButtonFitW(70, Ceil(MeasuredWidth('Rename', 12.5)),
+    BTN_TEXT_PAD);
+  FPresetRenameButton.Text := 'Rename';
+  FPresetRenameButton.Hint := 'Rename the selected preset to the name typed below';
+  FPresetRenameButton.ShowHint := True;
+  FPresetRenameButton.OnClick := RenamePresetClick;
+  SetControlMargins(FPresetRenameButton, GAP_XS, 0, 0, 0);
+
   FPresetDeleteButton := TButton.Create(Self);
   FPresetDeleteButton.Parent := Row;
   FPresetDeleteButton.Position.X := 10000;
@@ -9055,7 +9450,7 @@ begin
   StackTop(FPresetNameEdit);
   FPresetNameEdit.Align := TAlignLayout.Top;
   FPresetNameEdit.Height := FIELD_H;
-  FPresetNameEdit.TextPrompt := 'Name to save it under';
+  FPresetNameEdit.TextPrompt := 'Name to save it under, or its new name';
   SetControlMargins(FPresetNameEdit, 0, GAP_XS, 0, 0);
 
   Row := TopRow(FChatParamsLayout, FIELD_H, GAP_M);
@@ -10269,6 +10664,7 @@ begin
   FMemoryFileList.Parent := FilesPane;
   FMemoryFileList.Align := TAlignLayout.Client;
   FMemoryFileList.OnChange := MemoryListChange;
+  FMemoryFileList.OnKeyDown := SearchHitKeyDown;
 
   AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -10548,6 +10944,8 @@ begin
   FKBResultsList.Parent := ResultsPane;
   FKBResultsList.Align := TAlignLayout.Client;
   FKBResultsList.OnChange := KbResultsChange;
+  FKBResultsList.OnKeyDown := SearchHitKeyDown;
+  FKBResultsList.OnDblClick := KbResultOpenFileClick;
 
   { Click-through parity with the web UI: the selected hit's or document's
     file, or a source's folder, in the Files tab. }
@@ -12490,6 +12888,52 @@ begin
   StyleLabel(FMcpServerNoteLabel, UI_MUTED, TXT_BODY, False);
   SetControlMargins(FMcpServerNoteLabel, 0, 0, 0, GAP_S);
 
+  { OAuth, as the web's: Sign in opens the server's own sign-in page in the
+    browser, and the gateway takes the answer on its loopback address. A
+    browser on another computer cannot reach that address: its page ends
+    on one that does not load, which pasted here finishes the sign-in.
+    Shown for a server waiting for one (McpRefreshSignIn). }
+  FMcpSignInRow := TLayout.Create(Self);
+  FMcpSignInRow.Parent := ServerTab;
+  StackTop(FMcpSignInRow);
+  FMcpSignInRow.Align := TAlignLayout.Top;
+  FMcpSignInRow.Height := ROW_BAR;
+  FMcpSignInRow.Visible := False;
+  SetControlMargins(FMcpSignInRow, 0, 0, 0, GAP_S);
+
+  FMcpSignInButton := TButton.Create(Self);
+  FMcpSignInButton.Parent := FMcpSignInRow;
+  FMcpSignInButton.Align := TAlignLayout.Left;
+  FMcpSignInButton.Text := 'Sign in';
+  FMcpSignInButton.Width := ButtonFitW(BTN_W_M,
+    Ceil(MeasuredWidth('Open the sign-in page', 12.5)), BTN_TEXT_PAD);
+  FMcpSignInButton.Hint := 'Open its sign-in page in your browser. PasClaw ' +
+    'keeps the token and connects it.';
+  FMcpSignInButton.ShowHint := True;
+  FMcpSignInButton.TagString := 'noicon';
+  FMcpSignInButton.OnClick := McpSignInClick;
+  StyleButton(FMcpSignInButton, True);
+  SetControlMargins(FMcpSignInButton, 0, 0, GAP_S, 0);
+
+  FMcpSignInPasteButton := TButton.Create(Self);
+  FMcpSignInPasteButton.Parent := FMcpSignInRow;
+  FMcpSignInPasteButton.Align := TAlignLayout.Right;
+  FMcpSignInPasteButton.Text := 'Use this address';
+  FMcpSignInPasteButton.Width := ButtonFitW(BTN_W_L,
+    Ceil(MeasuredWidth('Use this address', 12.5)), BTN_TEXT_PAD);
+  FMcpSignInPasteButton.Hint := 'Finish a sign-in made in a browser on ' +
+    'another computer: the address its page ended on';
+  FMcpSignInPasteButton.ShowHint := True;
+  FMcpSignInPasteButton.TagString := 'noicon';
+  FMcpSignInPasteButton.OnClick := McpSignInPasteClick;
+  SetControlMargins(FMcpSignInPasteButton, GAP_S, 0, 0, 0);
+
+  FMcpSignInPasteEdit := TEdit.Create(Self);
+  FMcpSignInPasteEdit.Parent := FMcpSignInRow;
+  FMcpSignInPasteEdit.Align := TAlignLayout.Client;
+  FMcpSignInPasteEdit.TextPrompt := 'Signed in on another computer? Paste the ' +
+    'address its page ended on (http://127.0.0.1:' + TEXT_ELLIPSIS + ')';
+
   { The pasclaw.dev MCP directory, and Refresh beside it: the gateway keeps
     the list for hours, so a server added there since shows after it. }
   Row := TLayout.Create(Self);
@@ -12586,6 +13030,23 @@ begin
   Btn.ShowHint := True;
   Btn.OnClick := McpRefreshToolsClick;
 
+  { its tools, as the web lists them under each server: a pick opens it
+    on the Tool page }
+  FMcpServerToolsList := TListBox.Create(Self);
+  FMcpServerToolsList.Parent := ServerTab;
+  FMcpServerToolsList.Align := TAlignLayout.Bottom;
+  FMcpServerToolsList.Height := 132;
+  FMcpServerToolsList.OnChange := McpServerToolPick;
+  SetControlMargins(FMcpServerToolsList, 0, GAP_XS, 0, 0);
+  FMcpServerToolsHeader := TLabel.Create(Self);
+  FMcpServerToolsHeader.Parent := ServerTab;
+  FMcpServerToolsHeader.Align := TAlignLayout.Bottom;
+  FMcpServerToolsHeader.Height := ROW_TEXT;
+  FMcpServerToolsHeader.Text := 'Its tools';
+  FMcpServerToolsHeader.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FMcpServerToolsHeader, UI_CHROME_TEXT, TXT_BODY, True);
+  SetControlMargins(FMcpServerToolsHeader, 0, GAP_S, 0, 0);
+
   AddSectionHeader(ServerTab, 'Environment variables');
 
   FMcpServerEnvMemo := TMemo.Create(Self);
@@ -12600,8 +13061,10 @@ begin
   ToolTab.Parent := Tabs;
   ToolTab.Text := 'Tool';
 
+  { The tool, a search over the tools beside it, Raw JSON and Invoke. }
   Row := TLayout.Create(Self);
   Row.Parent := ToolTab;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
   SetControlMargins(Row, 0, GAP_S, 0, 0);
@@ -12611,33 +13074,78 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Invoke';
+  Btn.Hint := 'Call the tool with these arguments (tools/call). The form is ' +
+    'checked first.';
+  Btn.ShowHint := True;
+  Btn.TagString := 'noicon';
   Btn.OnClick := McpToolInvokeClick;
+  StyleButton(Btn, True);
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 118;
-  Btn.Text := 'Apply Form';
-  Btn.OnClick := McpSchemaApplyClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FMcpRawButton := TButton.Create(Self);
+  FMcpRawButton.Parent := Row;
+  FMcpRawButton.Align := TAlignLayout.Right;
+  FMcpRawButton.Width := ButtonFitW(BTN_W_L,
+    Ceil(MeasuredWidth('Raw JSON', 12.5)), ICON_LABEL_ROOM);
+  FMcpRawButton.TagString := 'noicon';
+  FMcpRawButton.ShowHint := True;
+  FMcpRawButton.OnClick := McpRawToggleClick;
+  SetControlMargins(FMcpRawButton, GAP_S, 0, 0, 0);
+
+  FMcpToolSearchEdit := TEdit.Create(Self);
+  FMcpToolSearchEdit.Parent := Row;
+  FMcpToolSearchEdit.Align := TAlignLayout.Left;
+  FMcpToolSearchEdit.Width := 150;
+  FMcpToolSearchEdit.TextPrompt := 'Search tools';
+  FMcpToolSearchEdit.Hint := 'Narrow the list by a tool''s name or description';
+  FMcpToolSearchEdit.ShowHint := True;
+  FMcpToolSearchEdit.OnChangeTracking := McpToolSearchChange;
+  SetControlMargins(FMcpToolSearchEdit, 0, 0, GAP_S, 0);
 
   FMcpToolCombo := TComboBox.Create(Self);
   FMcpToolCombo.Parent := Row;
   FMcpToolCombo.Align := TAlignLayout.Client;
   FMcpToolCombo.OnChange := McpToolChange;
 
+  FMcpToolDescLabel := TLabel.Create(Self);
+  FMcpToolDescLabel.Parent := ToolTab;
+  StackTop(FMcpToolDescLabel);
+  FMcpToolDescLabel.Align := TAlignLayout.Top;
+  FMcpToolDescLabel.Height := 36;
+  FMcpToolDescLabel.WordWrap := True;
+  FMcpToolDescLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpToolDescLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpToolDescLabel.HitTest := True;
+  FMcpToolDescLabel.ShowHint := True;
+  FMcpToolDescLabel.Text := 'Refresh lists the servers'' tools; pick one to fill in its form.';
+  StyleLabel(FMcpToolDescLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpToolDescLabel, 0, GAP_XS, 0, 0);
+
+  { what stops an Invoke, or a Raw JSON that won't go back into the form }
+  FMcpProblemLabel := TLabel.Create(Self);
+  FMcpProblemLabel.Parent := ToolTab;
+  FMcpProblemLabel.Align := TAlignLayout.Bottom;
+  FMcpProblemLabel.Height := 0;
+  FMcpProblemLabel.Visible := False;
+  FMcpProblemLabel.WordWrap := True;
+  FMcpProblemLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpProblemLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpProblemLabel.HitTest := True;
+  FMcpProblemLabel.ShowHint := True;
+  StyleLabel(FMcpProblemLabel, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FMcpProblemLabel, 0, GAP_S, 0, 0);
+
+  { Raw JSON and the form take the page in turn (McpSetRawMode) }
   ArgsPanel := TLayout.Create(Self);
   ArgsPanel.Parent := ToolTab;
-  ArgsPanel.Align := TAlignLayout.Bottom;
-  ArgsPanel.Height := 150;
+  ArgsPanel.Align := TAlignLayout.Client;
+  ArgsPanel.Visible := False;
   FMcpArgsPanel := ArgsPanel;
   SetControlMargins(ArgsPanel, 0, GAP_S, 0, 0);
   SetControlPadding(ArgsPanel, 0, 0, 0, 0);
-  AddSectionHeader(ArgsPanel, 'Arguments JSON');
+  AddSectionHeader(ArgsPanel, 'Arguments as JSON');
 
   FMcpToolArgsMemo := TMemo.Create(Self);
-
   UseCodeFont(FMcpToolArgsMemo);
   FMcpToolArgsMemo.Parent := ArgsPanel;
   FMcpToolArgsMemo.Align := TAlignLayout.Client;
@@ -12650,11 +13158,12 @@ begin
   FMcpSchemaPanel := SchemaPanel;
   SetControlMargins(SchemaPanel, 0, GAP_S, 0, 0);
   SetControlPadding(SchemaPanel, 0, 0, 0, 0);
-  AddSectionHeader(SchemaPanel, 'Tool form');
 
   FMcpSchemaForm := TVertScrollBox.Create(Self);
   FMcpSchemaForm.Parent := SchemaPanel;
   FMcpSchemaForm.Align := TAlignLayout.Client;
+  FMcpSchemaForm.OnResize := McpFormResize;
+  McpSetRawMode(False);
 
   ResultTab := TTabItem.Create(Self);
   ResultTab.Parent := Tabs;
@@ -12676,30 +13185,28 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the whole answer';
   Btn.OnClick := McpResultCopyClick;
 
   FMcpResultStatusLabel := TLabel.Create(Self);
   FMcpResultStatusLabel.Parent := Row;
   FMcpResultStatusLabel.Align := TAlignLayout.Client;
-  FMcpResultStatusLabel.Text := 'MCP invoke result';
+  FMcpResultStatusLabel.Text := 'No answer yet';
   FMcpResultStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMcpResultStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
-  FMcpResultDetailMemo := TMemo.Create(Self);
-  FMcpResultDetailMemo.Parent := ResultPanel;
-  FMcpResultDetailMemo.Align := TAlignLayout.Bottom;
-  FMcpResultDetailMemo.Height := 128;
-  FMcpResultDetailMemo.ReadOnly := True;
-  FMcpResultDetailMemo.WordWrap := True;
-  FMcpResultDetailMemo.Lines.Text := 'Invoke a tool to inspect its result.';
-  SetControlMargins(FMcpResultDetailMemo, 0, GAP_S, 0, 0);
-
-  FMcpResultList := TListBox.Create(Self);
-  FMcpResultList.Parent := ResultPanel;
-  FMcpResultList.Align := TAlignLayout.Client;
-  FMcpResultList.OnChange := McpResultSelect;
-  AddCardListItem(FMcpResultList, 'No result yet',
-    'Invoke a selected MCP tool to see native result cards.', '', 48, False);
+  { a card a block of the answer's content[], as the web's tool view
+    unwraps an MCP result (McpResultView) }
+  FMcpResultBox := TVertScrollBox.Create(Self);
+  FMcpResultBox.Parent := ResultPanel;
+  FMcpResultBox.Align := TAlignLayout.Client;
+  FMcpResultBox.OnResize := McpResultResize;
+  SetControlMargins(FMcpResultBox, 0, GAP_XS, 0, 0);
+  FMcpResult.IsError := False;
+  FMcpResult.Headline := '';
+  SetLength(FMcpResult.Blocks, 0);
+  McpDrawResult;
 
   { While a server is connecting, the tab looks again every 3 s. }
   FMcpPollTimer := TTimer.Create(Self);
@@ -13437,6 +13944,9 @@ begin
   begin
     WorkspacesLoad;
     BackupsLoad;
+    { asked once, as the web's Settings does; it speaks only of a release }
+    if not FUpChecked then
+      UpdateCheck(False);
   end;
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
     ToolsCodeLangsLoad;
@@ -13604,6 +14114,7 @@ end;
 
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
 var
+  I: Integer;
   Body: TLayout;
   ListBar: TLayout;
   ListTab: TTabItem;
@@ -13699,6 +14210,38 @@ begin
   Btn.OnClick := WorkflowFitViewClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Export and Make app, as the web editor has them by its name: both work
+    on the SAVED workflow (a new or edited one says to save first). }
+  FWorkflowExportBtn := TButton.Create(Self);
+  FWorkflowExportBtn.Parent := Row;
+  FWorkflowExportBtn.Align := TAlignLayout.Right;
+  FWorkflowExportBtn.Width := BTN_W_M + 8;
+  FWorkflowExportBtn.Text := 'Export...';
+  FWorkflowExportBtn.Hint := 'Download the saved workflow as a file or as code';
+  FWorkflowExportBtn.ShowHint := True;
+  FWorkflowExportBtn.OnClick := WorkflowExportClick;
+  SetControlMargins(FWorkflowExportBtn, GAP_S, 0, 0, 0);
+  FWorkflowExportMenu := TPopupMenu.Create(Self);
+  FWorkflowExportMenu.Parent := Self;
+  for I := 0 to WfExportLangCount - 1 do
+    AddPlainMenuItem(FWorkflowExportMenu, WfExportCaption(I), WfExportLang(I),
+      WorkflowExportPick);
+
+  FWorkflowAppBtn := TButton.Create(Self);
+  FWorkflowAppBtn.Parent := Row;
+  FWorkflowAppBtn.Align := TAlignLayout.Right;
+  FWorkflowAppBtn.Width := BTN_W_M + 8;
+  FWorkflowAppBtn.Text := 'Make app';
+  FWorkflowAppBtn.Hint := 'Make a project whose app runs the saved workflow';
+  FWorkflowAppBtn.ShowHint := True;
+  FWorkflowAppBtn.OnClick := WorkflowMakeAppClick;
+  SetControlMargins(FWorkflowAppBtn, GAP_S, 0, 0, 0);
+  FWorkflowAppMenu := TPopupMenu.Create(Self);
+  FWorkflowAppMenu.Parent := Self;
+  for I := 0 to WfAppKindCount - 1 do
+    AddPlainMenuItem(FWorkflowAppMenu, WfAppCaption(I) + '   ' + #$2014 + '   ' +
+      WfAppHint(WfAppKind(I)), WfAppKind(I), WorkflowMakeAppPick);
+
   { The one control this tab was missing. Node CREATION lived only on the
     Settings sub-tab (the Tool combo + Add button are parented there), so the
     Designer -- the tab that opens by default, with the canvas on it -- had
@@ -13738,7 +14281,7 @@ begin
   FWorkflowNameEdit.Align := TAlignLayout.Client;
   FWorkflowNameEdit.TextPrompt := 'workflow name';
   { the document's buttons stay by its name; the canvas's go under them }
-  RegisterWrapRow(Row, 1180, [RowChildByText(Row, 'New'),
+  RegisterWrapRow(Row, 1380, [RowChildByText(Row, 'New'),
     RowChildByText(Row, 'Load Tools'), RowChildByText(Row, 'Fit'),
     RowChildByText(Row, 'Add Node'), FWorkflowPickerCombo]);
 
@@ -13768,6 +14311,23 @@ begin
   Btn.Text := 'Refresh';
   Btn.OnClick := WorkflowListRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  { Import: a workflow file from this computer or the clipboard, staged
+    for approval below, as the web's Import is }
+  FWorkflowImportBtn := TButton.Create(Self);
+  FWorkflowImportBtn.Parent := ListBar;
+  FWorkflowImportBtn.Align := TAlignLayout.Right;
+  FWorkflowImportBtn.Width := BTN_W_M + 8;
+  FWorkflowImportBtn.Text := 'Import...';
+  FWorkflowImportBtn.Hint := 'Import a workflow file: it waits for your approval below';
+  FWorkflowImportBtn.ShowHint := True;
+  FWorkflowImportBtn.OnClick := WorkflowImportClick;
+  SetControlMargins(FWorkflowImportBtn, GAP_S, 0, 0, 0);
+  FWorkflowImportMenu := TPopupMenu.Create(Self);
+  FWorkflowImportMenu.Parent := Self;
+  AddPlainMenuItem(FWorkflowImportMenu, 'From a file...', 'file', WorkflowImportPick);
+  AddPlainMenuItem(FWorkflowImportMenu, 'From the clipboard', 'clipboard',
+    WorkflowImportPick);
 
   Btn := TButton.Create(Self);
   Btn.Parent := ListBar;
@@ -18203,10 +18763,14 @@ var
 begin
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
-  SessionId := FActiveSessionId;
+  { the open chat's running turn, and only that: never another chat's }
+  SessionId := FRuns.SteerTarget;
   if SessionId = '' then
   begin
-    SetStatus('steer needs an active session');
+    if FChatAbort then
+      SetStatus('the turn is being stopped: nothing to steer')
+    else
+      SetStatus('steer needs an active session');
     Exit;
   end;
   Payload := TJSONObject.Create;
@@ -18462,6 +19026,12 @@ begin
     FWorkflowInputsEdit.Text := 'prompt';
   if FWorkflowNodesList <> nil then
     FWorkflowNodesList.Clear;
+  FWorkflowInMeta := nil;
+  FWorkflowOutMeta := nil;
+  if FWorkflowNodeAwait <> nil then
+    FWorkflowNodeAwait.Clear;
+  FWorkflowInPlaced := False;
+  FWorkflowOutPlaced := False;
   if FWorkflowEdgesList <> nil then
     FWorkflowEdgesList.Clear;
   if FWorkflowNodePositions <> nil then
@@ -20759,6 +21329,10 @@ begin
     if (FWorkflowNodePositions <> nil) and
       FWorkflowNodePositions.TryGetValue(FWorkflowDraggingId, Pos) then
       FWorkflowNodePositions.AddOrSetValue(FWorkflowDraggingId, WfSnap(Pos));
+    if FWorkflowDraggingId = WF_ID_INPUT then
+      FWorkflowInPlaced := True
+    else if FWorkflowDraggingId = WF_ID_OUTPUT then
+      FWorkflowOutPlaced := True;
     FWorkflowDraggingId := '';
     WorkflowRenderGraph;
   end;
@@ -20789,6 +21363,7 @@ end;
 
 procedure TMasterDetailForm.WorkflowUpdateNodeClick(Sender: TObject);
 var
+  AwaitText: string;
   EdgeItem: TListBoxItem;
   FromId: string;
   I: Integer;
@@ -20835,6 +21410,12 @@ begin
     begin
       FWorkflowNodePositions.Remove(OldId);
       FWorkflowNodePositions.AddOrSetValue(NewId, FWorkflowDragOffset);
+    end;
+    { and so does its await block }
+    if FWorkflowNodeAwait.TryGetValue(OldId, AwaitText) then
+    begin
+      FWorkflowNodeAwait.Remove(OldId);
+      FWorkflowNodeAwait.AddOrSetValue(NewId, AwaitText);
     end;
     { same node, new name: its run badge travels with it }
     if (FWorkflowRunNodeOk <> nil) and
@@ -20885,6 +21466,7 @@ begin
   Item.Free;
   if FWorkflowNodePositions <> nil then
     FWorkflowNodePositions.Remove(Id);
+  FWorkflowNodeAwait.Remove(Id);
   { the run result dies with the node -- a later node that happens to get
     the same generated id must not inherit a badge it never earned }
   if FWorkflowRunNodeOk <> nil then
@@ -20984,253 +21566,94 @@ begin
 end;
 
 function TMasterDetailForm.WorkflowBuildSpec: string;
+(* The body a save sends, as the web editor's wfBuildSpec builds it
+   (PasclawWorkflowEdit.WfSpecFromDoc): the fields, each step with its
+   place, and what the editor has no field for but the opened file had --
+   an input's type and required, an output's type, a step's await block.
+   The INPUT and OUTPUT boxes' places go in ui only once they were placed
+   by a file or moved here; Studio's pan rides there too. *)
 var
-  ArgsRoot: TJSONValue;
-  Edge: TJSONObject;
-  Edges: TJSONArray;
+  Doc: TWfDoc;
   EdgeText: string;
-  Feedback: TJSONObject;
-  FeedbackArr: TJSONArray;
+  Err: string;
   FromId: string;
-  HasLoop: Boolean;
-  I: Integer;
-  Input: TJSONObject;
-  InputName: string;
-  Inputs: TArray<string>;
-  InputsArr: TJSONArray;
+  I, N: Integer;
   Item: TListBoxItem;
-  KeyName: string;
-  LineText: string;
-  UiObj: TJSONObject;
-  Lines: TArray<string>;
-  LoopObj: TJSONObject;
-  Name: string;
-  Node: TJSONObject;
   NodeId: string;
-  Nodes: TJSONArray;
   NodePos: TPointF;
-  Output: TJSONObject;
-  OutputName: string;
-  OutputsArr: TJSONArray;
-  OutputValue: string;
   P: Integer;
-  Spec: TJSONObject;
   ToId: string;
-  ValueText: string;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-    raise Exception.Create('workflow name is required');
-
-  Spec := TJSONObject.Create;
-  InputsArr := TJSONArray.Create;
-  Nodes := TJSONArray.Create;
-  Edges := TJSONArray.Create;
-  OutputsArr := nil;
-  LoopObj := nil;
-  FeedbackArr := nil;
-  try
-    Spec.AddPair('name', Name);
-    Spec.AddPair('description', FWorkflowDescEdit.Text);
-    if (FWorkflowOutputDirEdit <> nil) and
-       (Trim(FWorkflowOutputDirEdit.Text) <> '') then
-      Spec.AddPair('output_dir', Trim(FWorkflowOutputDirEdit.Text));
-
-    Inputs := FWorkflowInputsEdit.Text.Split([',']);
-    for I := 0 to Length(Inputs) - 1 do
-    begin
-      InputName := Trim(Inputs[I]);
-      if InputName = '' then
-        Continue;
-      Input := TJSONObject.Create;
-      Input.AddPair('name', InputName);
-      Input.AddPair('type', 'string');
-      AddJsonBool(Input, 'required', True);
-      InputsArr.AddElement(Input);
-    end;
-
-    OutputsArr := TJSONArray.Create;
-    if FWorkflowOutputsMemo <> nil then
-    begin
-      Lines := FWorkflowOutputsMemo.Lines.Text.Replace(#13#10, #10).
-        Replace(#13, #10).Split([#10]);
-      for I := 0 to Length(Lines) - 1 do
-      begin
-        LineText := Trim(Lines[I]);
-        if LineText = '' then
-          Continue;
-        P := Pos('=', LineText);
-        if P > 0 then
-        begin
-          OutputName := Trim(Copy(LineText, 1, P - 1));
-          OutputValue := Trim(Copy(LineText, P + 1, MaxInt));
-        end
-        else
-        begin
-          OutputName := LineText;
-          OutputValue := '';
-        end;
-        if OutputName = '' then
-          Continue;
-        Output := TJSONObject.Create;
-        Output.AddPair('name', OutputName);
-        Output.AddPair('value', OutputValue);
-        Output.AddPair('type', 'string');
-        OutputsArr.AddElement(Output);
-      end;
-    end;
-
-    LoopObj := TJSONObject.Create;
-    LoopObj.AddPair('max', TJSONNumber.Create(1));
-    FeedbackArr := TJSONArray.Create;
-    HasLoop := False;
-    if FWorkflowLoopMemo <> nil then
-    begin
-      Lines := FWorkflowLoopMemo.Lines.Text.Replace(#13#10, #10).
-        Replace(#13, #10).Split([#10]);
-      for I := 0 to Length(Lines) - 1 do
-      begin
-        LineText := Trim(Lines[I]);
-        if LineText = '' then
-          Continue;
-        P := Pos('=', LineText);
-        if P > 0 then
-        begin
-          KeyName := LowerCase(Trim(Copy(LineText, 1, P - 1)));
-          ValueText := Trim(Copy(LineText, P + 1, MaxInt));
-          if SameText(KeyName, 'max') then
-          begin
-            LoopObj.RemovePair('max').Free;
-            LoopObj.AddPair('max', TJSONNumber.Create(Max(1,
-              StrToIntDef(ValueText, 1))));
-            HasLoop := True;
-          end
-          else if SameText(KeyName, 'until') and (ValueText <> '') then
-          begin
-            LoopObj.AddPair('until', ValueText);
-            HasLoop := True;
-          end;
-          Continue;
-        end;
-        P := Pos('->', LineText);
-        if P > 0 then
-        begin
-          OutputName := Trim(Copy(LineText, 1, P - 1));
-          InputName := Trim(Copy(LineText, P + 2, MaxInt));
-          if (OutputName <> '') and (InputName <> '') then
-          begin
-            Feedback := TJSONObject.Create;
-            Feedback.AddPair('output', OutputName);
-            Feedback.AddPair('input', InputName);
-            FeedbackArr.AddElement(Feedback);
-            HasLoop := True;
-          end;
-        end;
-      end;
-    end;
-
-    for I := 0 to FWorkflowNodesList.Count - 1 do
-    begin
-      Item := FWorkflowNodesList.ListItems[I];
-      NodeId := WorkflowTextId(Item.Text);
-      Node := TJSONObject.Create;
-      ArgsRoot := nil;
-      try
-        Node.AddPair('id', NodeId);
-        Node.AddPair('tool', WorkflowTextTool(Item.Text));
-        ArgsRoot := TJSONObject.ParseJSONValue(Item.TagString);
-        if not (ArgsRoot is TJSONObject) then
-          raise Exception.CreateFmt('node "%s" args must be a JSON object',
-            [NodeId]);
-        Node.AddPair('args', ArgsRoot);
-        ArgsRoot := nil;
-        WorkflowEnsureNodePosition(NodeId, I,
-          IfThen(FWorkflowCanvas <> nil, FWorkflowCanvas.Width, 360));
-        if not FWorkflowNodePositions.TryGetValue(NodeId, NodePos) then
-          NodePos := PointF(20 + (I mod 4) * 150, 20 + (I div 4) * 78);
-        Node.AddPair('x', TJSONNumber.Create(Round(NodePos.X)));
-        Node.AddPair('y', TJSONNumber.Create(Round(NodePos.Y)));
-        Nodes.AddElement(Node);
-        { node x/y ride on the node itself -- the web client's existing
-          convention; the ui block below carries what has no node to ride }
-        Node := nil;
-      finally
-        ArgsRoot.Free;
-        Node.Free;
-      end;
-    end;
-
-    for I := 0 to FWorkflowEdgesList.Count - 1 do
-    begin
-      EdgeText := FWorkflowEdgesList.ListItems[I].Text;
-      P := Pos(' -> ', EdgeText);
-      if P <= 0 then
-        Continue;
-      FromId := Trim(Copy(EdgeText, 1, P - 1));
-      ToId := Trim(Copy(EdgeText, P + 4, MaxInt));
-      if (FromId = '') or (ToId = '') then
-        Continue;
-      Edge := TJSONObject.Create;
-      Edge.AddPair('from', FromId);
-      Edge.AddPair('to', ToId);
-      Edges.AddElement(Edge);
-    end;
-
-    Spec.AddPair('inputs', InputsArr);
-    InputsArr := nil;
-    if (OutputsArr <> nil) and (OutputsArr.Count > 0) then
-    begin
-      Spec.AddPair('outputs', OutputsArr);
-      OutputsArr := nil;
-    end;
-    Spec.AddPair('nodes', Nodes);
-    { view state: pan + the movable INPUT/OUTPUT box positions. Nodes carry
-      their own x/y (the web convention); these have no node to ride on. }
-    UiObj := TJSONObject.Create;
-    UiObj.AddPair('pan_x', TJSONNumber.Create(Round(FWorkflowPan.X)));
-    UiObj.AddPair('pan_y', TJSONNumber.Create(Round(FWorkflowPan.Y)));
-    if FWorkflowNodePositions.TryGetValue(WF_ID_INPUT, NodePos) then
-    begin
-      UiObj.AddPair('in_x', TJSONNumber.Create(Round(NodePos.X)));
-      UiObj.AddPair('in_y', TJSONNumber.Create(Round(NodePos.Y)));
-    end;
-    if FWorkflowNodePositions.TryGetValue(WF_ID_OUTPUT, NodePos) then
-    begin
-      UiObj.AddPair('out_x', TJSONNumber.Create(Round(NodePos.X)));
-      UiObj.AddPair('out_y', TJSONNumber.Create(Round(NodePos.Y)));
-    end;
-    Spec.AddPair('ui', UiObj);
-    Nodes := nil;
-    Spec.AddPair('edges', Edges);
-    Edges := nil;
-    if LoopObj <> nil then
-    begin
-      if FeedbackArr <> nil then
-      begin
-        LoopObj.AddPair('feedback', FeedbackArr);
-        FeedbackArr := nil;
-      end;
-      if HasLoop then
-      begin
-        Spec.AddPair('loop', LoopObj);
-        LoopObj := nil;
-      end;
-    end;
-    Result := Spec.ToJSON;
-  finally
-    FeedbackArr.Free;
-    LoopObj.Free;
-    OutputsArr.Free;
-    Edges.Free;
-    Nodes.Free;
-    InputsArr.Free;
-    Spec.Free;
+  Doc := Default(TWfDoc);
+  Doc.Name := Trim(FWorkflowNameEdit.Text);
+  Doc.Description := FWorkflowDescEdit.Text;
+  if FWorkflowOutputDirEdit <> nil then
+    Doc.OutputDir := Trim(FWorkflowOutputDirEdit.Text);
+  Doc.InputsText := FWorkflowInputsEdit.Text;
+  if FWorkflowOutputsMemo <> nil then
+    Doc.OutputsText := FWorkflowOutputsMemo.Lines.Text;
+  if FWorkflowLoopMemo <> nil then
+    Doc.LoopText := FWorkflowLoopMemo.Lines.Text;
+  Doc.InMeta := FWorkflowInMeta;
+  Doc.OutMeta := FWorkflowOutMeta;
+  SetLength(Doc.Nodes, FWorkflowNodesList.Count);
+  for I := 0 to FWorkflowNodesList.Count - 1 do
+  begin
+    Item := FWorkflowNodesList.ListItems[I];
+    NodeId := WorkflowTextId(Item.Text);
+    Doc.Nodes[I].Id := NodeId;
+    Doc.Nodes[I].Tool := WorkflowTextTool(Item.Text);
+    Doc.Nodes[I].Args := Item.TagString;
+    if not FWorkflowNodeAwait.TryGetValue(NodeId, Doc.Nodes[I].Await) then
+      Doc.Nodes[I].Await := '';
+    WorkflowEnsureNodePosition(NodeId, I,
+      IfThen(FWorkflowCanvas <> nil, FWorkflowCanvas.Width, 360));
+    if not FWorkflowNodePositions.TryGetValue(NodeId, NodePos) then
+      NodePos := PointF(20 + (I mod 4) * 150, 20 + (I div 4) * 78);
+    Doc.Nodes[I].X := Round(NodePos.X);
+    Doc.Nodes[I].Y := Round(NodePos.Y);
+    Doc.Nodes[I].HasPos := True;
   end;
+  N := 0;
+  SetLength(Doc.Edges, FWorkflowEdgesList.Count);
+  for I := 0 to FWorkflowEdgesList.Count - 1 do
+  begin
+    EdgeText := FWorkflowEdgesList.ListItems[I].Text;
+    P := Pos(' -> ', EdgeText);
+    if P <= 0 then
+      Continue;
+    FromId := Trim(Copy(EdgeText, 1, P - 1));
+    ToId := Trim(Copy(EdgeText, P + 4, MaxInt));
+    Doc.Edges[N].FromId := FromId;
+    Doc.Edges[N].ToId := ToId;
+    Inc(N);
+  end;
+  SetLength(Doc.Edges, N);
+  if FWorkflowInPlaced and
+    FWorkflowNodePositions.TryGetValue(WF_ID_INPUT, NodePos) then
+  begin
+    Doc.HasIn := True;
+    Doc.InX := Round(NodePos.X);
+    Doc.InY := Round(NodePos.Y);
+  end;
+  if FWorkflowOutPlaced and
+    FWorkflowNodePositions.TryGetValue(WF_ID_OUTPUT, NodePos) then
+  begin
+    Doc.HasOut := True;
+    Doc.OutX := Round(NodePos.X);
+    Doc.OutY := Round(NodePos.Y);
+  end;
+  Doc.PanX := Round(FWorkflowPan.X);
+  Doc.PanY := Round(FWorkflowPan.Y);
+  Doc.HasPan := (Doc.PanX <> 0) or (Doc.PanY <> 0);
+  if not WfSpecFromDoc(Doc, False, Result, Err) then
+    raise Exception.Create(Err);
 end;
 
 procedure TMasterDetailForm.WorkflowSetSpecFromJson(const JsonText: string);
 var
   Arr: TJSONArray;
+  Doc: TWfDoc;
   Builder: TStringBuilder;
   FeedbackObj: TJSONObject;
   I: Integer;
@@ -21252,6 +21675,17 @@ begin
   try
     if not (Root is TJSONObject) then
       Exit;
+    { what the editor has no field for rides through to the next save }
+    if not WfDocFromSpec(JsonText, Doc) then
+      Doc := Default(TWfDoc);
+    FWorkflowInMeta := Doc.InMeta;
+    FWorkflowOutMeta := Doc.OutMeta;
+    FWorkflowNodeAwait.Clear;
+    for I := 0 to High(Doc.Nodes) do
+      if (Doc.Nodes[I].Id <> '') and (Doc.Nodes[I].Await <> '') then
+        FWorkflowNodeAwait.AddOrSetValue(Doc.Nodes[I].Id, Doc.Nodes[I].Await);
+    FWorkflowInPlaced := Doc.HasIn;
+    FWorkflowOutPlaced := Doc.HasOut;
     SpecObj := TJSONObject(Root);
     Value := SpecObj.GetValue('workflow');
     if Value is TJSONObject then
@@ -21324,8 +21758,7 @@ begin
           Builder.Append(InputName);
         end;
       end;
-      if Builder.Length = 0 then
-        Builder.Append('prompt');
+      { a workflow without inputs keeps none, as the web opens it }
       FWorkflowInputsEdit.Text := Builder.ToString;
 
       Builder.Clear;
@@ -23735,8 +24168,9 @@ begin
       CountText := IntToStr(FSideCronCount);
     Row(SIDE_NAV_CRON, GLYPH_CLOCK, 'Scheduled jobs', 'Cron', CountText,
       'Scheduled jobs: skills that run on their own, on a schedule. Opens the Cron tab.');
-    Row(SIDE_NAV_PROJECTS, GLYPH_FOLDER, 'Projects', 'Teams', '',
-      'Projects: the boards the agent teams work on. Opens the Teams tab.');
+    Row(SIDE_NAV_PROJECTS, GLYPH_FOLDER, 'Projects', '', '',
+      'Projects: open a project''s conversation and its app (the boards are ' +
+      'on the Teams tab)');
   end;
 
   { a hairline under the block, as the web's }
@@ -23793,7 +24227,8 @@ begin
       if SelectTabByText('Cron') then
         CronRefreshClick(nil);
     SIDE_NAV_PROJECTS:
-      SelectTabByText('Teams');
+      { the web's Projects entry: the project picker over the chat }
+      AppSheetOpen(2);
   end;
   if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Drawer) then
     SetSidebarVisible(False, False);
@@ -24713,6 +25148,556 @@ begin
     end);
 end;
 
+{ ---- New app and Projects (the web chat's rc-sheets) ----
+  One sheet at a time, over the conversation under its toolbar: New app
+  makes a project (POST /v1/projects), opens its conversation (desktop-
+  <slug>, the desktops' name for it) with its app beside it, and sends the
+  idea as the first message -- the agent builds the app with the project
+  tool while the pane shows it being written. Projects lists them; a row
+  opens that project's conversation and its app. Opened from the App
+  pane's head and the sessions column's Projects entry. }
+
+const
+  APP_SHEET_NEW = 1;
+  APP_SHEET_PROJECTS = 2;
+
+procedure TMasterDetailForm.AppSheetBuild;
+var
+  Head, Row: TLayout;
+  Btn: TButton;
+
+  function AddCap(Host: TFmxObject; const Text: string): TLabel;
+  begin
+    Result := TLabel.Create(Self);
+    Result.Parent := Host;
+    StackTop(Result);
+    Result.Align := TAlignLayout.Top;
+    Result.Height := ROW_TEXT - 2;
+    Result.Text := Text;
+    StyleLabel(Result, UI_CHROME_TEXT, TXT_BODY, False);
+    SetControlMargins(Result, 0, GAP_S, 0, 2);
+  end;
+
+begin
+  if (FAppSheet <> nil) or (FAppSheetHost = nil) then
+    Exit;
+  FAppSheet := TRectangle.Create(Self);
+  FAppSheet.Parent := FAppSheetHost;
+  FAppSheet.Position.Y := 100000;   { under the toolbar and the shell line }
+  FAppSheet.Align := TAlignLayout.Top;
+  FAppSheet.Visible := False;
+  StyleChromeRect(FAppSheet, UI_PANEL, UI_BORDER, 10, False);
+  SetControlPadding(FAppSheet, 14, 10, 10, 12);
+  SetControlMargins(FAppSheet, 10, GAP_S, 10, GAP_XS);
+
+  Head := TLayout.Create(Self);
+  Head.Parent := FAppSheet;
+  StackTop(Head);
+  Head.Align := TAlignLayout.Top;
+  Head.Height := 30;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Head;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := 60;
+  Btn.OnClick := AppSheetCloseClick;
+  SetIconButton(Btn, 'closetoolbutton', 'Close (Esc)', 'Close');
+
+  FAppSheetNewBtn := TButton.Create(Self);
+  FAppSheetNewBtn.Parent := Head;
+  FAppSheetNewBtn.Align := TAlignLayout.Right;
+  FAppSheetNewBtn.Width := BTN_W_M;
+  FAppSheetNewBtn.Hint := 'New app: name it, say what it should do, and the agent builds it';
+  FAppSheetNewBtn.ShowHint := True;
+  FAppSheetNewBtn.TagString := 'noicon';
+  FAppSheetNewBtn.OnClick := AppSheetNewClick;
+  SetIconLabel(FAppSheetNewBtn, 'addiconbutton', 'New app');
+  SetControlMargins(FAppSheetNewBtn, GAP_S, 0, GAP_S, 0);
+
+  FAppSheetTitle := TLabel.Create(Self);
+  FAppSheetTitle.Parent := Head;
+  FAppSheetTitle.Align := TAlignLayout.Client;
+  FAppSheetTitle.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FAppSheetTitle, UI_TEXT, TXT_TITLE, True);
+
+  { ---- New app ---- }
+  FNewAppBox := TLayout.Create(Self);
+  FNewAppBox.Parent := FAppSheet;
+  FNewAppBox.Align := TAlignLayout.Client;
+
+  FAppSheetSub := TLabel.Create(Self);
+  FAppSheetSub.Parent := FNewAppBox;
+  StackTop(FAppSheetSub);
+  FAppSheetSub.Align := TAlignLayout.Top;
+  FAppSheetSub.Height := 34;
+  FAppSheetSub.WordWrap := True;
+  FAppSheetSub.TextSettings.VertAlign := TTextAlign.Leading;
+  FAppSheetSub.Text := NewAppSubText;
+  StyleLabel(FAppSheetSub, UI_MUTED, TXT_BODY, False);
+
+  AddCap(FNewAppBox, 'Name');
+  FNewAppName := TEdit.Create(Self);
+  FNewAppName.Parent := FNewAppBox;
+  StackTop(FNewAppName);
+  FNewAppName.Align := TAlignLayout.Top;
+  FNewAppName.Height := H_INPUT + 2;
+  FNewAppName.MaxLength := NewAppNameMax;
+  FNewAppName.TextPrompt := 'Packing list';
+  FNewAppName.OnChangeTracking := NewAppChange;
+  FNewAppName.OnKeyDown := NewAppIdeaKeyDown;
+
+  AddCap(FNewAppBox, 'What should it do?');
+  FNewAppIdea := TMemo.Create(Self);
+  FNewAppIdea.Parent := FNewAppBox;
+  StackTop(FNewAppIdea);
+  FNewAppIdea.Align := TAlignLayout.Top;
+  FNewAppIdea.Height := 78;
+  FNewAppIdea.WordWrap := True;
+  FNewAppIdea.TextPrompt := 'A checklist for trips, grouped by bag, that remembers what I ticked.';
+  FNewAppIdea.OnChangeTracking := NewAppChange;
+  FNewAppIdea.OnKeyDown := NewAppIdeaKeyDown;
+
+  FNewAppErr := TLabel.Create(Self);
+  FNewAppErr.Parent := FNewAppBox;
+  StackTop(FNewAppErr);
+  FNewAppErr.Align := TAlignLayout.Top;
+  FNewAppErr.Height := ROW_TEXT;
+  FNewAppErr.WordWrap := True;
+  StyleLabel(FNewAppErr, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FNewAppErr, 0, GAP_XS, 0, 0);
+
+  Row := TLayout.Create(Self);
+  Row.Parent := FNewAppBox;
+  StackTop(Row);
+  Row.Align := TAlignLayout.Top;
+  Row.Height := 32;
+
+  FNewAppGo := TButton.Create(Self);
+  FNewAppGo.Parent := Row;
+  FNewAppGo.Align := TAlignLayout.Right;
+  FNewAppGo.Text := 'Create and build';
+  FNewAppGo.Width := ButtonFitW(BTN_W_M, Ceil(MeasuredWidth(FNewAppGo.Text, 12.5, True)), 28);
+  FNewAppGo.Hint := 'Make the project, open its conversation and send what it should do (Ctrl+Enter)';
+  FNewAppGo.ShowHint := True;
+  FNewAppGo.OnClick := NewAppGoClick;
+  StyleButton(FNewAppGo, True);
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Row;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Text := 'Cancel';
+  Btn.Width := ButtonFitW(BTN_W_S, Ceil(MeasuredWidth(Btn.Text, 12)), 28);
+  Btn.OnClick := AppSheetCloseClick;
+  SetControlMargins(Btn, 0, 0, GAP_S, 0);
+  StyleButton(Btn, False);
+
+  { ---- Projects ---- }
+  FProjectsNote := TLabel.Create(Self);
+  FProjectsNote.Parent := FAppSheet;
+  StackTop(FProjectsNote);
+  FProjectsNote.Align := TAlignLayout.Top;
+  FProjectsNote.Height := ROW_TEXT;
+  FProjectsNote.Visible := False;
+  StyleLabel(FProjectsNote, UI_MUTED, TXT_BODY, False);
+
+  FProjectsBox := TVertScrollBox.Create(Self);
+  FProjectsBox.Parent := FAppSheet;
+  FProjectsBox.Align := TAlignLayout.Client;
+  FProjectsBox.ShowScrollBars := True;
+  FProjectsBox.Visible := False;
+  SetControlMargins(FProjectsBox, 0, GAP_XS, 0, 0);
+end;
+
+procedure TMasterDetailForm.AppSheetPlace;
+var
+  W, M: Single;
+  Rows: Integer;
+begin
+  if (FAppSheet = nil) or (FAppSheetHost = nil) or not FAppSheet.Visible then
+    Exit;
+  { the chat's reading measure, centred, as the web's sheet sits in its
+    column; the whole width less the gutters on a narrow window }
+  W := FAppSheetHost.Width;
+  M := Max(10.0, (W - 620) / 2);
+  FAppSheet.Margins.Left := M;
+  FAppSheet.Margins.Right := M;
+  if FAppSheetMode = APP_SHEET_NEW then
+  begin
+    if W - 2 * M < 460 then
+      FAppSheetSub.Height := 52
+    else
+      FAppSheetSub.Height := 34;
+    FAppSheet.Height := 30 + FAppSheetSub.Height + 2 * (ROW_TEXT + GAP_S) +
+      H_INPUT + 2 + 78 + ROW_TEXT + GAP_XS + 32 + 30;
+  end
+  else
+  begin
+    Rows := 0;
+    if FProjectsBox <> nil then
+      Rows := FProjectsBox.Content.ChildrenCount;
+    FAppSheet.Height := Min(360.0, 30 + ROW_TEXT + 26 + Max(1, Rows) * 50.0);
+    if (FAppSheetHost.Height > 0) and (FAppSheet.Height > FAppSheetHost.Height * 0.6) then
+      FAppSheet.Height := Max(160.0, FAppSheetHost.Height * 0.6);
+  end;
+end;
+
+procedure TMasterDetailForm.AppSheetHostResize(Sender: TObject);
+begin
+  AppSheetPlace;
+end;
+
+procedure TMasterDetailForm.AppSheetOpen(Mode: Integer);
+begin
+  SelectTabByText('Chat');
+  AppSheetBuild;
+  if FAppSheet = nil then
+    Exit;
+  { the same button again puts it away, as the web's does }
+  if FAppSheet.Visible and (FAppSheetMode = Mode) then
+  begin
+    AppSheetClose;
+    Exit;
+  end;
+  FAppSheetMode := Mode;
+  FNewAppBox.Visible := Mode = APP_SHEET_NEW;
+  FProjectsNote.Visible := Mode = APP_SHEET_PROJECTS;
+  FProjectsBox.Visible := Mode = APP_SHEET_PROJECTS;
+  FAppSheetNewBtn.Visible := Mode = APP_SHEET_PROJECTS;
+  if Mode = APP_SHEET_NEW then
+    FAppSheetTitle.Text := 'New app'
+  else
+    FAppSheetTitle.Text := 'Projects';
+  FAppSheet.Visible := True;
+  AppSheetPlace;
+  if (FSessionDrawer <> nil) and (FSessionDrawer.Mode = TMultiViewMode.Drawer) then
+    SetSidebarVisible(False, False);
+  if Mode = APP_SHEET_NEW then
+  begin
+    FNewAppErr.Text := '';
+    FNewAppGo.Enabled := True;
+    FNewAppName.SetFocus;
+  end
+  else
+    ProjectsLoad;
+end;
+
+procedure TMasterDetailForm.AppSheetClose;
+begin
+  if FAppSheet <> nil then
+    FAppSheet.Visible := False;
+  FAppSheetMode := 0;
+end;
+
+procedure TMasterDetailForm.AppSheetCloseClick(Sender: TObject);
+begin
+  AppSheetClose;
+end;
+
+procedure TMasterDetailForm.AppSheetNewClick(Sender: TObject);
+begin
+  AppSheetOpen(APP_SHEET_NEW);
+end;
+
+procedure TMasterDetailForm.AppSheetProjectsClick(Sender: TObject);
+begin
+  AppSheetOpen(APP_SHEET_PROJECTS);
+end;
+
+procedure TMasterDetailForm.NewAppChange(Sender: TObject);
+begin
+  if (FNewAppErr <> nil) and (FNewAppErr.Text <> '') then
+    FNewAppErr.Text := '';
+end;
+
+procedure TMasterDetailForm.NewAppIdeaKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkEscape then
+  begin
+    Key := 0;
+    AppSheetClose;
+  end
+  else if (Key = vkReturn) and ((ssCtrl in Shift) or (ssCommand in Shift) or
+    (Sender = FNewAppName)) then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender = FNewAppName then
+      FNewAppIdea.SetFocus
+    else
+      NewAppGoClick(FNewAppGo);
+  end;
+end;
+
+procedure TMasterDetailForm.NewAppGoClick(Sender: TObject);
+var
+  Base, Body, Idea, Token: string;
+  Field: Integer;
+  Why: string;
+begin
+  Why := NewAppCheck(FNewAppName.Text, FNewAppIdea.Lines.Text, Field);
+  if Why = '' then
+    if FSending then
+      Why := 'A turn is running: stop it or let it finish, then make the app.';
+  if Why <> '' then
+  begin
+    FNewAppErr.Text := Why;
+    if Field = 1 then
+      FNewAppName.SetFocus
+    else if Field = 2 then
+      FNewAppIdea.SetFocus;
+    Exit;
+  end;
+  Idea := Trim(FNewAppIdea.Lines.Text);
+  Body := NewAppBody(FNewAppName.Text, Idea);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FNewAppGo.Enabled := False;
+  FNewAppErr.Text := '';
+  SetStatus('making the project' + TEXT_ELLIPSIS);
+  TTask.Run(
+    procedure
+    var
+      Failure: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      Failure := '';
+      try
+        Text := HttpText(Base, Token, '', 'POST', '/v1/projects', Body,
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          Failure := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Slug, Err: string;
+        begin
+          if FNewAppGo = nil then
+            Exit;
+          FNewAppGo.Enabled := True;
+          if not NewAppCreated(Status, Text, Slug, Err) then
+          begin
+            if Failure <> '' then
+              Err := Failure;
+            FNewAppErr.Text := Err;
+            SetStatus('New app: ' + Err);
+            Exit;
+          end;
+          FNewAppName.Text := '';
+          FNewAppIdea.Lines.Clear;
+          OpenProject(Slug, Idea);
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ProjectsLoad;
+var
+  Base, Token: string;
+  Seq: Integer;
+begin
+  if FProjectsBox = nil then
+    Exit;
+  Inc(FProjectsSeq);
+  Seq := FProjectsSeq;
+  while FProjectsBox.Content.ChildrenCount > 0 do
+    FProjectsBox.Content.Children[0].Free;
+  FProjectsNote.Text := ProjectsLoadingText;
+  FProjectsNote.Visible := True;
+  AppSheetPlace;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/projects', '', '',
+          'application/json', Status);
+      except
+        Text := '';
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Card: TRectangle;
+          Current: string;
+          I: Integer;
+          Kind, Sub, Title: TLabel;
+          Rows: TStudioProjects;
+        begin
+          if (Seq <> FProjectsSeq) or (FProjectsBox = nil) then
+            Exit;
+          if not IsHttpOk(Status) or not ParseProjects(Text, Rows) then
+          begin
+            FProjectsNote.Text := ProjectsFailedText;
+            AppSheetPlace;
+            Exit;
+          end;
+          if Length(Rows) = 0 then
+          begin
+            FProjectsNote.Text := ProjectsEmptyText;
+            AppSheetPlace;
+            Exit;
+          end;
+          FProjectsNote.Text := Format('%d project(s) -- one opens its conversation and its app',
+            [Length(Rows)]);
+          Current := ChatProject;
+          for I := 0 to High(Rows) do
+          begin
+            Card := TRectangle.Create(FProjectsBox);
+            Card.Parent := FProjectsBox;
+            Card.Position.Y := I * 100;
+            Card.Align := TAlignLayout.Top;
+            Card.Height := 46;
+            if Rows[I].Name = Current then
+              StyleChromeRect(Card, UI_ACCENT_DIM, UI_ACCENT, 6, True)
+            else
+              StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+            Card.Cursor := crHandPoint;
+            Card.TagString := Rows[I].Name;
+            Card.Hint := 'Open ' + ProjectRowTitle(Rows[I]) + '''s conversation';
+            Card.ShowHint := True;
+            Card.OnClick := ProjectRowClick;
+            SetControlMargins(Card, 0, 0, GAP_XS, 4);
+            SetControlPadding(Card, 10, 4, 10, 4);
+
+            Kind := TLabel.Create(Card);
+            Kind.Parent := Card;
+            Kind.Align := TAlignLayout.Right;
+            Kind.HitTest := False;
+            Kind.Text := ProjectRowKind(Rows[I]);
+            Kind.Width := Ceil(MeasuredWidth(Kind.Text, TXT_CAPTION)) + 12;
+            Kind.TextSettings.HorzAlign := TTextAlign.Trailing;
+            StyleQuietLabel(Kind, TXT_CAPTION, False);
+
+            Title := TLabel.Create(Card);
+            Title.Parent := Card;
+            Title.Align := TAlignLayout.Top;
+            Title.Height := 19;
+            Title.HitTest := False;
+            Title.Text := ProjectRowTitle(Rows[I]);
+            StyleLabel(Title, UI_TEXT, TXT_BODY, True);
+            ClipLabel(Title);
+
+            Sub := TLabel.Create(Card);
+            Sub.Parent := Card;
+            Sub.Align := TAlignLayout.Client;
+            Sub.HitTest := False;
+            Sub.Text := ProjectRowSub(Rows[I]);
+            StyleQuietLabel(Sub, TXT_CAPTION, False);
+            ClipLabel(Sub);
+          end;
+          AppSheetPlace;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.ProjectRowClick(Sender: TObject);
+begin
+  if (Sender is TFmxObject) and (TFmxObject(Sender).TagString <> '') then
+    OpenProject(TFmxObject(Sender).TagString, '');
+end;
+
+procedure TMasterDetailForm.OpenProject(const Slug, NewIdea: string);
+(* A project's own conversation, desktop-<slug> -- the one the desktops keep
+   for it -- with its app beside it. A project just made has none stored
+   yet: it opens empty here and the idea goes as its first message. *)
+var
+  Sid: string;
+  Idea: string;
+  Go: TThreadProcedure;
+begin
+  if Slug = '' then
+    Exit;
+  Sid := ProjectSessionId(Slug);
+  Idea := NewIdea;
+  { Not from here: this runs inside a click on a row the sheet's close
+    would leave to be freed by the list it belongs to. }
+  Go :=
+    procedure
+    begin
+      AppSheetClose;
+      SelectTabByText('Chat');
+      if Idea <> '' then
+      begin
+        if FSpeaking then
+          SpeechStop;
+        SoundsCancel;
+        Inc(FChatGen);
+        SaveChatParams(FActiveSessionId);
+        { a turn running in the chat being left goes on, off screen }
+        ChatViewLeave;
+        FActiveSessionId := Sid;
+        LoadChatParams(Sid);
+        FTurns.Clear;
+        FChatWindowTurns := 0;
+        RenderSessionList;
+        RenderChat;
+        ChatContextRefresh;
+      end
+      else
+        LoadSession(Sid);
+      FAppVisible := True;
+      RenderAppButton;
+      AppPaneRefresh(True);
+      ApplyResponsiveLayout;
+      if Idea <> '' then
+      begin
+        { the idea is the conversation's first message: the agent builds
+          from it; the composer's own draft and files stay where they are }
+        SendAside(Idea);
+        SetStatus('building ' + Slug + TEXT_ELLIPSIS);
+      end
+      else
+        SetStatus('opened project ' + Slug);
+    end;
+  TThread.ForceQueue(nil, Go);
+end;
+
+function TMasterDetailForm.ProjectChatBody(const Base, Token, SessionId: string;
+  const Turns: TArray<TChatTurn>; const Body: string): string;
+(* On the turn's thread: the questions still on screen (less the one being
+   sent) against those the gateway holds, read now -- so a Retry or an Edit
+   whose last attempt failed or was stopped is still known to replace what
+   it replaces -- and the body in the project turn's shape
+   (PasclawProjects.ProjectTurnBody). *)
+var
+  Have: Boolean;
+  I, N: Integer;
+  Kept, Stored: TArray<string>;
+  Status: Integer;
+  Text: string;
+begin
+  SetLength(Kept, Length(Turns));
+  N := 0;
+  for I := 0 to High(Turns) do
+    if SameText(Turns[I].Role, 'user') then
+    begin
+      Kept[N] := Turns[I].Text;
+      Inc(N);
+    end;
+  if N > 0 then
+    Dec(N);
+  SetLength(Kept, N);
+  Have := False;
+  try
+    Text := HttpText(Base, Token, SessionId, 'GET', '/v1/sessions/' +
+      UrlEncode(SessionId) + '?if_absent=empty', '', '', 'application/json', Status);
+    Have := IsHttpOk(Status) and SessionUserTexts(Text, Stored);
+  except
+    Have := False;
+  end;
+  Result := ProjectTurnBody(Body, SessionId, Kept, Stored, Have);
+end;
+
 procedure TMasterDetailForm.BuildBackgroundPanel(AParent: TFmxObject);
 var
   ActionRow: TLayout;
@@ -24852,6 +25837,16 @@ begin
   Title.Text := 'Transcript';
   Title.TextSettings.VertAlign := TTextAlign.Center;
   StyleLabel(Title, UI_CHROME_TEXT, TXT_TITLE, True);
+
+  { the open job's questions (a script sent to the background asking to
+    use a tool), as the web's job page draws them }
+  FBgAskBox := TLayout.Create(Self);
+  FBgAskBox.Parent := DetailPane;
+  FBgAskBox.Align := TAlignLayout.Top;
+  FBgAskBox.Height := 0;
+  FBgAskBox.Visible := False;
+  FBgAskBox.OnResize := AskBoxResize;
+  SetControlMargins(FBgAskBox, 0, GAP_S, 0, 0);
 
   { A finished subagent can be asked something more: its conversation
     goes on as a new job. }
@@ -25202,6 +26197,7 @@ begin
       FBgMetaLabel.Text := 'Loading' + TEXT_ELLIPSIS;
     if FBgDetailMemo <> nil then
       FBgDetailMemo.Lines.Clear;
+    AskRenderJobs;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -25774,11 +26770,14 @@ var
   Base: string;
   Body: string;
   Obj: TJSONObject;
+  RunId: Integer;
   SessionId: string;
   Token: string;
 begin
   if FChatBgSending or not FSending or not FChatSpawnOpen then
     Exit;
+  { the open chat's turn; the answer goes to it, open or not by then }
+  RunId := FRuns.Shown.Id;
   SessionId := FChatTurnSessionId;
   if SessionId = '' then
   begin
@@ -25824,9 +26823,20 @@ begin
           Pending: Boolean;
           Reason: string;
           Root: TJSONValue;
+          Run, Gone: TChatRun;
           What: string;
         begin
-          FChatBgSending := False;
+          (* The turn it was asked for, which may no longer be the open
+             chat's; or ended meanwhile (Gone takes what is said, and the
+             handles are still kept for the chat). *)
+          Run := FRuns.ById(RunId);
+          Gone := nil;
+          if Run = nil then
+          begin
+            Gone := TChatRun.Create;
+            Run := Gone;
+          end;
+          Run.BgSending := False;
           Inc(FChatSpawnGen);
           SetLength(Handles, 0);
           Pending := False;
@@ -25852,16 +26862,16 @@ begin
           finally
             Root.Free;
           end;
-          if (FChatSpawnAgent = 'shell command') or (FChatSpawnAgent = 'script') then
+          if (Run.SpawnAgent = 'shell command') or (Run.SpawnAgent = 'script') then
             What := 'command'
           else
             What := 'subagent';
-          FChatBgNoteUntil := IncSecond(Now, 6);
+          Run.BgNoteUntil := IncSecond(Now, 6);
           if Pending then
           begin
             { not a job yet: the gateway sends it the moment it has started }
-            FChatBgNote := BgSendRefusalText('starting', '', What);
-            FChatBgNoteErr := False;
+            Run.BgNote := BgSendRefusalText('starting', '', What);
+            Run.BgNoteErr := False;
           end
           else if (ErrorText <> '') and (Reason <> '') then
           begin
@@ -25869,19 +26879,19 @@ begin
                had finished, it is in the background already, or the
                background is full. A line that says so and goes away, and
                -- but for a full background -- the button with it. *)
-            FChatBgNote := BgSendRefusalText(Reason, ErrorText, What);
-            FChatBgNoteErr := False;
+            Run.BgNote := BgSendRefusalText(Reason, ErrorText, What);
+            Run.BgNoteErr := False;
             if Reason <> 'at_cap' then
             begin
-              FChatSpawnOpen := False;
-              FChatSpawnAgent := '';
+              Run.SpawnOpen := False;
+              Run.SpawnAgent := '';
             end;
           end
           else if ErrorText <> '' then
           begin
             { no word from the gateway: the request itself failed }
-            FChatBgNote := 'It was not sent: ' + ErrorText;
-            FChatBgNoteErr := True;
+            Run.BgNote := 'It was not sent: ' + ErrorText;
+            Run.BgNoteErr := True;
           end
           else
           begin
@@ -25895,17 +26905,19 @@ begin
             end;
             if Names = '' then
               Names := 'it';
-            FChatBgNote := 'Sent ' + Names + ' to the background; the chat ' +
+            Run.BgNote := 'Sent ' + Names + ' to the background; the chat ' +
               'carries on';
-            FChatBgNoteErr := False;
+            Run.BgNoteErr := False;
             { it is not waited on any more: the offer goes with it }
-            FChatSpawnOpen := False;
-            FChatSpawnAgent := '';
+            Run.SpawnOpen := False;
+            Run.SpawnAgent := '';
           end;
-          SetStatus(FChatBgNote);
+          if (Gone <> nil) or (Run = FRuns.Shown) then
+            SetStatus(Run.BgNote);
           UpdateComposerState;
           { the chat's Jobs count, and the Background tab if it is open }
           BgRefresh;
+          Gone.Free;
         end);
     end);
 end;
@@ -26418,6 +27430,12 @@ begin
     AddHeader(Headers, 'Authorization', 'Bearer ' + Token);
   if SessionId <> '' then
     AddHeader(Headers, 'X-PasClaw-Session', SessionId);
+  (* A chat turn's questions come in its own stream and are drawn as
+     cards under the reply (AskStreamed): without this the gateway puts
+     them only on a desktop's feed, and with none open the call waits and
+     is refused. *)
+  if AskWantsInline(Method, Endpoint) then
+    AddHeader(Headers, AskInlineHeader, AskInlineValue);
   if (Body <> '') and (ContentType <> '') then
     AddHeader(Headers, 'Content-Type', ContentType);
 
@@ -27762,6 +28780,7 @@ end;
 procedure TMasterDetailForm.ChatToolsToggleClick(Sender: TObject);
 begin
   FChatToolsExpanded := not FChatToolsExpanded;
+  FChatCardOpen.Clear;   { the toggle sets every card again }
   UpdateToolsToggleCaption;
   SaveLocalSettings;   { the toggle is a persisted preference }
   RenderChat;
@@ -27771,6 +28790,7 @@ procedure TMasterDetailForm.ChatThinkToggleClick(Sender: TObject);
 { Hidden, Shown, Expanded, round and round; remembered, as Tools is }
 begin
   FChatThinkMode := ThinkModeNext(FChatThinkMode);
+  FChatCardOpen.Clear;
   RenderThinkButton;
   SaveLocalSettings;
   RenderChat;
@@ -27812,10 +28832,13 @@ begin
 end;
 
 procedure TMasterDetailForm.LoadPromptPresets;
+{ [prompt_presets] in studio.ini, through PasclawPresets: a long preset's
+  text is kept in parts (an ini line is read back only to 2 KB on Windows,
+  so a long one came back cut). The web keeps its own presets in the
+  browser, and the gateway has none: they are this computer's. }
 var
   I: Integer;
-  Ini: TIniFile;
-  Names: TStringList;
+  Names: TPresetNames;
 begin
   if FPromptPresetCombo = nil then
     Exit;
@@ -27825,17 +28848,9 @@ begin
   try
     FPromptPresetCombo.Items.Clear;
     FPromptPresetCombo.Items.Add('Preset -');
-    Names := TStringList.Create;
-    Ini := TIniFile.Create(FConfigFile);
-    try
-      Ini.ReadSection('prompt_presets', Names);
-      Names.Sort;
-      for I := 0 to Names.Count - 1 do
-        FPromptPresetCombo.Items.Add(Names[I]);
-    finally
-      Ini.Free;
-      Names.Free;
-    end;
+    Names := PresetNames(FConfigFile);
+    for I := 0 to High(Names) do
+      FPromptPresetCombo.Items.Add(Names[I]);
     FPromptPresetCombo.ItemIndex := 0;
   finally
     FPromptPresetCombo.Items.EndUpdate;
@@ -27844,37 +28859,58 @@ begin
 
   if FPresetDeleteButton <> nil then
     FPresetDeleteButton.Enabled := FPromptPresetCombo.Items.Count > 1;
+  if FPresetRenameButton <> nil then
+    FPresetRenameButton.Enabled := FPromptPresetCombo.Items.Count > 1;
+end;
+
+procedure TMasterDetailForm.SelectPreset(const Name: string);
+{ the list showing Name, without loading it again }
+var
+  Index: Integer;
+begin
+  if FPromptPresetCombo = nil then
+    Exit;
+  Index := FPromptPresetCombo.Items.IndexOf(Name);
+  FPromptPresetCombo.OnChange := nil;
+  try
+    if Index >= 0 then
+      FPromptPresetCombo.ItemIndex := Index
+    else
+      FPromptPresetCombo.ItemIndex := 0;
+  finally
+    FPromptPresetCombo.OnChange := PromptPresetChange;
+  end;
 end;
 
 procedure TMasterDetailForm.PromptPresetChange(Sender: TObject);
 var
-  EncodedText: string;
-  Ini: TIniFile;
   Name: string;
+  Text: string;
 begin
   if (FPromptPresetCombo = nil) or (FPromptPresetCombo.ItemIndex <= 0) or
     (FPromptPresetCombo.ItemIndex >= FPromptPresetCombo.Items.Count) then
     Exit;
 
   Name := FPromptPresetCombo.Items[FPromptPresetCombo.ItemIndex];
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    EncodedText := Ini.ReadString('prompt_presets', Name, '');
-  finally
-    Ini.Free;
+  if not PresetRead(FConfigFile, Name, Text) then
+  begin
+    SetStatus('preset not found: ' + Name);
+    LoadPromptPresets;
+    Exit;
   end;
-
-  FSystemMemo.Lines.Text := DecodeIniText(EncodedText);
+  FSystemMemo.Lines.Text := Text;
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := Name;
   SetStatus('loaded preset: ' + Name);
 end;
 
 procedure TMasterDetailForm.SavePresetClick(Sender: TObject);
+{ The system prompt above under the name typed, or the picked preset's:
+  a name already there in any case is replaced, and says so. }
 var
-  Ini: TIniFile;
   Name: string;
-  Index: Integer;
+  Problem: string;
+  Replaced: Boolean;
 begin
   Name := '';
   if FPresetNameEdit <> nil then
@@ -27885,33 +28921,63 @@ begin
 
   if Name = '' then
   begin
-    SetStatus('preset name required');
+    SetStatus('preset name required: type one in the box under the list');
     Exit;
   end;
 
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    Ini.WriteString('prompt_presets', Name,
-      EncodeIniText(FSystemMemo.Lines.Text));
-  finally
-    Ini.Free;
+  Problem := PresetSave(FConfigFile, Name, FSystemMemo.Lines.Text, Replaced);
+  if Problem <> '' then
+  begin
+    SetStatus('preset not saved: ' + Problem);
+    Exit;
   end;
 
   LoadPromptPresets;
-  if FPromptPresetCombo <> nil then
-  begin
-    Index := FPromptPresetCombo.Items.IndexOf(Name);
-    if Index >= 0 then
-      FPromptPresetCombo.ItemIndex := Index;
-  end;
+  SelectPreset(Name);
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := Name;
-  SetStatus('saved preset: ' + Name);
+  if Replaced then
+    SetStatus('saved preset: ' + Name + ' (replaced)')
+  else
+    SetStatus('saved preset: ' + Name);
+end;
+
+procedure TMasterDetailForm.RenamePresetClick(Sender: TObject);
+{ The picked preset under the name in the box below, keeping its text. }
+var
+  NewName: string;
+  OldName: string;
+  Problem: string;
+begin
+  OldName := '';
+  if (FPromptPresetCombo <> nil) and (FPromptPresetCombo.ItemIndex > 0) then
+    OldName := FPromptPresetCombo.Items[FPromptPresetCombo.ItemIndex];
+  if OldName = '' then
+  begin
+    SetStatus('pick the preset to rename first');
+    Exit;
+  end;
+  NewName := '';
+  if FPresetNameEdit <> nil then
+    NewName := Trim(FPresetNameEdit.Text);
+  if (NewName = '') or (NewName = OldName) then
+  begin
+    SetStatus('type its new name in the box under the list, then Rename');
+    Exit;
+  end;
+  Problem := PresetRename(FConfigFile, OldName, NewName);
+  if Problem <> '' then
+  begin
+    SetStatus('preset not renamed: ' + Problem);
+    Exit;
+  end;
+  LoadPromptPresets;
+  SelectPreset(NewName);
+  SetStatus('renamed preset: ' + OldName + ' -> ' + NewName);
 end;
 
 procedure TMasterDetailForm.DeletePresetClick(Sender: TObject);
 var
-  Ini: TIniFile;
   Name: string;
 begin
   Name := '';
@@ -27926,13 +28992,11 @@ begin
     Exit;
   end;
 
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    Ini.DeleteKey('prompt_presets', Name);
-  finally
-    Ini.Free;
+  if not PresetDelete(FConfigFile, Name) then
+  begin
+    SetStatus('no preset named ' + Name);
+    Exit;
   end;
-
   LoadPromptPresets;
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := '';
@@ -27978,6 +29042,7 @@ begin
     RenderParamsButton;
     FChatToolsExpanded := Ini.ReadBool('chat', 'tool_details_expanded',
       FChatToolsExpanded);
+    FImgHosts := HostListFromText(Ini.ReadString('images', 'hosts', ''));
     { Escape hatch: a style without the platform tool-button lookups renders
       icon-only buttons blank. icon_buttons=false restores text captions. }
     FIconButtons := Ini.ReadBool('ui', 'icon_buttons', FIconButtons);
@@ -28068,6 +29133,7 @@ begin
       choice is a per-operator preference, not per-session -- it was toggled
       at runtime but reset to collapsed on every restart. }
     Ini.WriteBool('chat', 'tool_details_expanded', FChatToolsExpanded);
+    Ini.WriteString('images', 'hosts', HostListToText(FImgHosts));
     Ini.WriteString('chat', 'thinking', ThinkModeName(FChatThinkMode));
     Ini.WriteBool('ui', 'icon_buttons', FIconButtons);
     Ini.WriteBool('onboarding', 'dismissed', FOnboardingDismissed);
@@ -31307,11 +32373,26 @@ begin
   Row := ActionRow(Card);
   AddCardButton(Row, 'Save', VoSttSaveClick, True);
 
-  { ---- the web's voice setup ---- }
-  AddSettingsCard(Page, 'Voice setup in the browser',
-    'The web UI''s voice setup, on the gateway this Studio is connected to: the ' +
-    'same engines, with a test you hear in the browser.', Row);
-  AddCardButton(Row, 'Open the web voice setup', OnboardingVoiceOpenClick).Width := 200;
+  { ---- the voice, tried here (was a card that opened the web's setup) ---- }
+  Card := AddSettingsCard(Page, 'Try the voice',
+    'Each test runs on this computer with what is saved: a sentence read aloud, ' +
+    'four seconds of your voice written down, and whether a live conversation can start.', Row);
+  Btn := AddCardButton(Row, 'Hear a sentence', VoTtsTestClick);
+  SetButtonWidth(Btn, BTN_W_M);
+  Btn.Hint := 'Saves what changed above, then reads a sentence aloud with it.';
+  Btn.ShowHint := True;
+  FVtSayBtn := AddCardButton(Row, 'Say something', VtSayClick);
+  SetButtonWidth(FVtSayBtn, BTN_W_M);
+  FVtSayBtn.Hint := 'Records four seconds from the microphone and shows what dictation heard.';
+  FVtSayBtn.ShowHint := True;
+  FVtLiveBtn := AddCardButton(Row, 'Check live', VtLiveClick);
+  SetButtonWidth(FVtLiveBtn, BTN_W_M);
+  FVtLiveBtn.Hint := 'Asks the gateway for a live conversation, without starting one.';
+  FVtLiveBtn.ShowHint := True;
+  FVtNote := VoNoteLabel(Card);
+  SetControlMargins(FVtNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FVtNote, '');
+  VoFitCard(Card);
 
   { ---- the rest of the web's Voice: the live conversation, the Gemini
     speech models, the reply sounds ---- }
@@ -31321,6 +32402,193 @@ begin
   VoSetNote(FVoSttStatus, '');
   VoTtsPaint;
   VoSttPaint;
+end;
+
+(* ---- Settings > Voice > Try the voice ----
+   The tests the web's voice setup has, run here: the sentence read aloud is
+   the Reading aloud card's Test (VoTtsTestClick); "Say something" records
+   four seconds (TVoiceMic, the conversation's microphone) and sends them
+   to POST /v1/stt as dictation does; "Check live" asks GET /v1/tts and
+   POST /v1/voice/live what a live conversation would get, and starts none. *)
+
+procedure TMasterDetailForm.VtNote(const Text: string);
+begin
+  if FVtNote = nil then
+    Exit;
+  VoSetNote(FVtNote, Text);
+  { the card as tall as the line it shows now }
+  if FVtNote.ParentControl is TLayout then
+    VoFitCard(TLayout(FVtNote.ParentControl));
+end;
+
+procedure TMasterDetailForm.VtSayClick(Sender: TObject);
+var
+  Err, WavPath: string;
+  Ok: Boolean;
+begin
+  if FVtBusy then
+    Exit;
+  if FVtMic <> nil then
+  begin
+    VtSayDone;        { pressed again: stop early, and write down what there is }
+    Exit;
+  end;
+  if FVoiceOn then
+  begin
+    VtNote('A voice conversation has the microphone: end it first.');
+    Exit;
+  end;
+  FVtMic := TVoiceMic.Create;
+  WavPath := Trim(GetEnvironmentVariable('PASCLAW_STUDIO_VOICE_WAV'));
+  if WavPath <> '' then
+    Ok := FVtMic.StartFile(WavPath, 4000, Err)
+  else
+    Ok := FVtMic.Start(VoiceRate, Err);
+  if not Ok then
+  begin
+    FreeAndNil(FVtMic);
+    VtNote('The microphone could not be used: ' + Err);
+    Exit;
+  end;
+  FVtSamples := nil;
+  FVtCount := 0;
+  FVtStarted := TThread.GetTickCount64;
+  if FVtTimer = nil then
+  begin
+    FVtTimer := TTimer.Create(Self);
+    FVtTimer.Interval := 100;
+    FVtTimer.OnTimer := VtTimerTick;
+  end;
+  FVtTimer.Enabled := True;
+  FVtSayBtn.Text := 'Stop';
+  VtNote('Listening for four seconds: say a sentence.');
+end;
+
+procedure TMasterDetailForm.VtTimerTick(Sender: TObject);
+var
+  Got: TVoiceSamples;
+  N: Integer;
+begin
+  if FVtMic = nil then
+  begin
+    FVtTimer.Enabled := False;
+    Exit;
+  end;
+  N := FVtMic.Read(Got);
+  if N > 0 then
+  begin
+    if FVtCount + N > Length(FVtSamples) then
+      SetLength(FVtSamples, Max(FVtCount + N, Length(FVtSamples) * 2));
+    Move(Got[0], FVtSamples[FVtCount], N * SizeOf(SmallInt));
+    Inc(FVtCount, N);
+  end;
+  if TThread.GetTickCount64 - FVtStarted >= 4000 then
+    VtSayDone;
+end;
+
+procedure TMasterDetailForm.VtSayDone;
+var
+  Wav: TBytes;
+  Rate: Integer;
+  Base, Token: string;
+begin
+  if FVtTimer <> nil then
+    FVtTimer.Enabled := False;
+  if FVtMic = nil then
+    Exit;
+  Rate := FVtMic.Rate;
+  FVtMic.Stop;
+  FreeAndNil(FVtMic);
+  FVtSayBtn.Text := 'Say something';
+  if FVtCount = 0 then
+  begin
+    VtNote('Nothing came from the microphone.');
+    Exit;
+  end;
+  Wav := VoiceWav(FVtSamples, FVtCount, Rate);
+  FVtSamples := nil;
+  FVtCount := 0;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FVtBusy := True;
+  VtNote('Writing it down...');
+  TTask.Run(
+    procedure
+    var
+      Mem: TMemoryStream;
+      Words, Err: string;
+      NeedsSetup: Boolean;
+    begin
+      Words := '';
+      Err := '';
+      NeedsSetup := False;
+      Mem := TMemoryStream.Create;
+      try
+        try
+          Mem.WriteBuffer(Wav[0], Length(Wav));
+          Mem.Position := 0;
+          SttTranscribe(Base, Token, Mem, Words, Err, NeedsSetup);
+        except
+          on E: Exception do Err := E.Message;
+        end;
+      finally
+        Mem.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FVtBusy := False;
+          if Err <> '' then
+            VtNote('Dictation did not work: ' + Err)
+          else if Trim(Words) = '' then
+            VtNote('Dictation worked but heard no words.')
+          else
+            VtNote('Dictation heard: ' + Trim(Words));
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VtLiveClick(Sender: TObject);
+var
+  Base, Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  VtNote('Asking the gateway...');
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Body, Line: string;
+      Offer: TLiveOffer;
+    begin
+      Offer := Default(TLiveOffer);
+      try
+        Body := HttpText(Base, Token, '', 'GET', '/v1/tts', '', '', 'application/json', Code);
+        if not IsHttpOk(Code) then
+          Line := 'The gateway did not answer (' + IntToStr(Code) + ').'
+        else if not LiveAvailable(Body) then
+          Line := 'Live is off: Live conversation below turns it on, with the ' +
+            'Gemini provider set up. Press Voice and the normal conversation is used.'
+        else
+        begin
+          Body := HttpText(Base, Token, '', 'POST', '/v1/voice/live', '{}',
+            'application/json', 'application/json', Code);
+          if LiveParseOffer(Code, Body, Offer) then
+            Line := 'Live is ready: ' + Offer.Model + ', voice ' + Offer.Voice +
+              '. Press Voice in a chat to talk.'
+          else
+            Line := 'Live is on, but could not start: ' + Offer.Error + '.';
+        end;
+      except
+        on E: Exception do Line := 'The gateway did not answer: ' + E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          VtNote(Line);
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.VoRequest(const Method, Path, Body: string;
@@ -31458,6 +32726,26 @@ begin
   FDrList.Height := 0;
   FDrList.Visible := False;
   VoFitCard(FDrCard);
+
+  { ---- Updates ---- }
+  FUpCard := AddSettingsCard(Page, 'Updates',
+    'New releases of PasClaw: check, install the release for this platform ' +
+    '(its sha256 checked first), then restart. A container, a package or a ' +
+    'source build is updated its own way.', Bar);
+  SsRegisterCard('ws-updates', FUpCard);
+  AddCardButton(Bar, 'Check for updates', UpdateCheckClick).Width := BTN_W_L + 32;
+  FUpInstallBtn := AddCardButton(Bar, 'Update now', UpdateInstallClick, True);
+  FUpInstallBtn.Width := BTN_W_L;
+  FUpInstallBtn.Hint := 'Download and install the new release (asks first)';
+  FUpInstallBtn.Visible := False;
+  FUpRestartBtn := AddCardButton(Bar, 'Restart now', UpdateRestartClick, True);
+  FUpRestartBtn.Width := BTN_W_L;
+  FUpRestartBtn.Hint := 'Restart PasClaw so the installed release runs';
+  FUpRestartBtn.Visible := False;
+  FUpNote := VoNoteLabel(FUpCard);
+  SetControlMargins(FUpNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FUpNote, '');
+  VoFitCard(FUpCard);
 
   { ---- the workspace alone, and setup ---- }
   SsRegisterCard('ws-transfer', AddSettingsCard(Page, 'Workspace transfer',
@@ -32181,7 +33469,8 @@ begin
       if (Row.Children[I] is TLayout) and (TLayout(Row.Children[I]).ChildrenCount > 0) and
         (TLayout(Row.Children[I]).Children[0] is TLabel) then
         Lbl := TLabel(TLayout(Row.Children[I]).Children[0]).Text;
-  if FSending then
+  { any chat's: the workspace holds them all }
+  if FRuns.Count > 0 then
   begin
     VoSetNote(FWsNote, 'A conversation is running; switch workspaces when it has finished.');
     VoFitCard(FWsCard);
@@ -32235,6 +33524,7 @@ begin
     SpeechStop;
   SoundsCancel;
   SaveChatParams(FActiveSessionId);
+  ChatViewLeave;
   FActiveSessionId := '';
   Inc(FChatGen);
   LoadChatParams('');
@@ -33183,6 +34473,314 @@ begin
   FComputer.Apply(GatewayBaseUrl, FTokenEdit.Text, FCuUseOn, FCuControlOn);
 end;
 
+{ ---- tools that ask before they run: the cards (PasclawAskCards) ---- }
+
+function TMasterDetailForm.AskKit: TAskCardKit;
+begin
+  Result := Default(TAskCardKit);
+  Result.Dark := FDarkStyleEnabled;
+  Result.TextColor := UI_TEXT;
+  Result.MutedColor := UI_MUTED;
+  Result.WarnColor := UI_WARN;
+  Result.ButtonH := H_INPUT;
+  Result.StyleLabel :=
+    procedure(L: TLabel; Color: TAlphaColor; Size: Single; Bold: Boolean)
+    begin
+      StyleLabel(L, Color, Size, Bold);
+    end;
+  Result.StyleButton :=
+    procedure(B: TButton; Primary: Boolean)
+    begin
+      StyleButton(B, Primary);
+    end;
+  Result.StyleDone :=
+    procedure(R: TRectangle)
+    begin
+      StyleChromeRect(R, UI_PANEL_ALT, UI_BORDER, 8, False);
+      R.Fill.Kind := TBrushKind.Solid;
+    end;
+  Result.CodeMemo :=
+    procedure(M: TMemo)
+    begin
+      UseCodeFont(M);
+    end;
+  Result.LinesFor :=
+    function(Text: string; Size, Width: Single): Integer
+    begin
+      Result := WrappedLines(Text, Size, Width);
+    end;
+  Result.TextW :=
+    function(Text: string; Size: Single; Bold: Boolean): Single
+    begin
+      Result := MeasuredWidth(Text, Size, Bold);
+    end;
+end;
+
+function TMasterDetailForm.AskChatTitle(const Session: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if FSessionCache <> nil then
+    for I := 0 to FSessionCache.Count - 1 do
+      if SameText(FSessionCache[I].Id, Session) then
+      begin
+        Result := FSessionCache[I].Title;
+        if Result = '(untitled)' then
+          Result := '';
+        Exit;
+      end;
+end;
+
+function TMasterDetailForm.AskTitleFn: TFunc<string, string>;
+{ AskChatTitle as the cards take it }
+begin
+  Result :=
+    function(Session: string): string
+    begin
+      Result := AskChatTitle(Session);
+    end;
+end;
+
+function TMasterDetailForm.AskTurnRun: string;
+{ the chat on screen, as its turns' questions are filed (by the session
+  the turn was sent under); a new chat's turn is the one running }
+begin
+  Result := FActiveSessionId;
+  if (Result = '') and FSending then
+    Result := FChatTurnSessionId;
+end;
+
+function TMasterDetailForm.AskRowPlace: Single;
+{ The open chat's turn's question cards, under its reply, at the foot of
+  the transcript (above the thinking row). Not one of the turns' rows: it
+  is no turn, the virtual transcript neither measures nor recycles it,
+  and RenderChatFrom takes it off and puts it back as it does the
+  thinking row. The height it adds; 0 when there is none. }
+var
+  Items: TAskItems;
+  W, H, CardW: Single;
+  Kit: TAskCardKit;
+  I: Integer;
+begin
+  Result := 0;
+  if (FAskBoard = nil) or (FChatFlow = nil) then
+    Exit;
+  Items := FAskBoard.TurnAsks(AskTurnRun);
+  if Length(Items) = 0 then
+  begin
+    if FAskRow <> nil then
+      FreeAndNil(FAskRow);
+    Exit;
+  end;
+  if FAskRow = nil then
+  begin
+    FAskRow := TLayout.Create(Self);
+    FAskRow.Align := TAlignLayout.None;
+    FAskRow.TagString := 'asks';
+  end;
+  W := Max(CHAT_MIN_W, FChatFlow.Width - CHAT_FLOW_PAD * 2);
+  FAskRow.Width := W;
+  Kit := AskKit;
+  CardW := W - 28;
+  if CardW > 760 then
+    CardW := 760;
+  H := FillAskBox(FAskRow, CardW, Items, AskTitleFn(), Kit, AskAnswer);
+  FAskRow.Height := H + GAP_S * 2;
+  { the cards a little in from the edge, as a reply's text is }
+  for I := 0 to FAskRow.ChildrenCount - 1 do
+    if FAskRow.Children[I] is TControl then
+      TControl(FAskRow.Children[I]).Position.Point := PointF(14,
+        TControl(FAskRow.Children[I]).Position.Y + GAP_S);
+  FAskRow.Parent := FChatFlow;
+  Result := FAskRow.Height;
+end;
+
+procedure TMasterDetailForm.AskRenderJobs;
+{ A background job's questions: above the message box whichever chat is
+  open, and on that job's page in Background. }
+var
+  Items: TAskItems;
+  H, W, MaxH: Single;
+  Kit: TAskCardKit;
+begin
+  if FAskBoard = nil then
+    Exit;
+  Kit := AskKit;
+  if (FJobAskBox <> nil) and (FJobAskList <> nil) then
+  begin
+    Items := FAskBoard.JobAsks;
+    if Length(Items) = 0 then
+    begin
+      FillAskBox(FJobAskList, 0, Items, nil, Kit, nil);
+      FJobAskBox.Visible := False;
+      FJobAskBox.Height := 0;
+    end
+    else
+    begin
+      if FComposerLayout <> nil then
+      begin
+        { the chat column's, as the message box is }
+        FJobAskBox.Padding.Left := FComposerLayout.Padding.Left;
+        FJobAskBox.Padding.Right := FComposerLayout.Padding.Right;
+      end;
+      W := Max(200, FJobAskBox.Width - FJobAskBox.Padding.Left -
+        FJobAskBox.Padding.Right - 14);
+      H := FillAskBox(FJobAskList, W, Items, AskTitleFn(), Kit, AskAnswer);
+      FJobAskList.Height := H;
+      FJobAskBox.TagFloat := FJobAskBox.Width;
+      { at most four tenths of the window, as the web's 40vh; it scrolls }
+      MaxH := ClientHeight * 0.4;
+      if MaxH < 120 then
+        MaxH := 120;
+      if H + GAP_S < MaxH then
+        MaxH := H + GAP_S;
+      FJobAskBox.Height := MaxH;
+      FJobAskBox.Visible := True;
+    end;
+  end;
+  if FBgAskBox <> nil then
+  begin
+    if FBgOpenHandle <> '' then
+      Items := FAskBoard.JobAsks(FBgOpenHandle)
+    else
+      Items := nil;
+    W := Max(200, FBgAskBox.Width);
+    H := FillAskBox(FBgAskBox, W, Items, AskTitleFn(), Kit, AskAnswer);
+    FBgAskBox.TagFloat := FBgAskBox.Width;
+    FBgAskBox.Height := H;
+    FBgAskBox.Visible := H > 0;
+  end;
+end;
+
+procedure TMasterDetailForm.AskBoxResize(Sender: TObject);
+{ built at a width: built again at another (a height change is its own) }
+begin
+  if (Sender is TControl) and TControl(Sender).Visible and
+    (Abs(TControl(Sender).Width - TControl(Sender).TagFloat) > 1) then
+  begin
+    TControl(Sender).TagFloat := TControl(Sender).Width;
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        AskRenderJobs;
+      end);
+  end;
+end;
+
+procedure TMasterDetailForm.AskRender;
+begin
+  if FAskBoard = nil then
+    Exit;
+  AskRenderJobs;
+  (* the transcript's foot: only the rows after the last turn, i.e. none
+     (an empty chat has no turn to have asked anything, and its welcome
+     row is not one to patch) *)
+  if (FChatFlow <> nil) and (FTurns <> nil) and (FTurns.Count > 0) then
+    RenderChatFrom(FTurns.Count);
+end;
+
+procedure TMasterDetailForm.AskStreamed(const Run: string;
+  const Asks, Resolved: TArray<string>);
+var
+  I: Integer;
+  V: Integer;
+begin
+  if FAskBoard = nil then
+    Exit;
+  V := FAskBoard.Version;
+  for I := 0 to High(Asks) do
+    FAskBoard.AddTurnAsk(Run, Asks[I]);
+  for I := 0 to High(Resolved) do
+    FAskBoard.TurnResolved(Resolved[I]);
+  if FAskBoard.Version <> V then
+    AskRender;
+end;
+
+procedure TMasterDetailForm.AskAnswer(const Id: string; Choice: TAskChoice);
+{ POST /v1/permissions/<id>, off the UI thread; the card says it is on its
+  way, then what came of it (PasClaw.Client.Asks' AnswerDone) }
+var
+  Base, Token: string;
+  A: TAskItem;
+begin
+  if (FAskBoard = nil) or not FAskBoard.Find(Id, A) or
+    not FAskBoard.BeginAnswer(Id) then
+    Exit;
+  AskRender;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Err: string;
+      Status: Integer;
+    begin
+      Err := '';
+      Status := 0;
+      try
+        HttpText(Base, Token, '', 'POST', AskAnswerPath(Id), AskAnswerBody(Choice),
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          Err := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if FAskBoard = nil then
+            Exit;
+          FAskBoard.AnswerDone(Id, Choice, Status, Err);
+          AskRender;
+          { a job's call goes on (or not): its page says so }
+          if A.Job <> '' then
+            BgRefresh;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.AskResync;
+{ GET /v1/permissions: a background job's questions asked while the feed
+  was not there to say so, and those answered meanwhile (TAskBoard.Resync) }
+var
+  Base, Token: string;
+  Seq, Stamp: Integer;
+begin
+  if FAskBoard = nil then
+    Exit;
+  Inc(FAskResyncSeq);
+  Seq := FAskResyncSeq;
+  Stamp := FAskBoard.ResyncStamp;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      Text := '';
+      try
+        Text := HttpText(Base, Token, '', 'GET', '/v1/permissions', '', '',
+          'application/json', Status);
+      except
+        Status := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          V: Integer;
+        begin
+          if (FAskBoard = nil) or (Seq <> FAskResyncSeq) or not IsHttpOk(Status) then
+            Exit;
+          V := FAskBoard.Version;
+          if FAskBoard.Resync(Text, Stamp) and (FAskBoard.Version <> V) then
+            AskRenderJobs;
+        end);
+    end);
+end;
+
 procedure TMasterDetailForm.ToolsCodeLangsLoad;
 { What Automatic means on the gateway's machine and which interpreters are
   there (GET /v1/execute-code/langs), under the Code language drop-down. }
@@ -33486,6 +35084,7 @@ var
   Caps: TSsStrings;
   I: Integer;
   DescText: string;
+  Ed: TSsListEditor;
 begin
   F := SS_FIELDS[Idx];
   R := TSsRow.Create;
@@ -33524,7 +35123,21 @@ begin
   R.Holder.Height := H_INPUT;
 
   DescText := F.Desc;
-  if F.Where = swLink then
+  if F.Where = swEditor then
+  begin
+    { one of Studio's list editors (PasclawSettingsLists), in place of the
+      web UI's control: its text is JSON, saved with the page }
+    Ed := TSsListEditor.CreateFor(Self, F.Card, SsEditorStyleLabel, SsEditorStyleButton);
+    Ed.OnChanged := SsControlChanged;
+    Ed.OnHeight := SsEditorHeight;
+    if F.Card = 'sounds' then
+    begin
+      Ed.OnPreview := SoundsPreview;
+      Ed.Load('', '');
+    end;
+    R.Ctl := Ed;
+  end
+  else if F.Where = swLink then
   begin
     Btn := TButton.Create(Self);
     Btn.Text := F.Button;
@@ -33622,7 +35235,12 @@ begin
     end;
   R.Ctl.Parent := R.Holder;
   R.Ctl.Tag := FSsRows.Count - 1;
-  if (R.Ctl is TMemo) then
+  if R.Ctl is TSsListEditor then
+  begin
+    R.Ctl.Align := TAlignLayout.Top;
+    R.Holder.Height := R.Ctl.Height;
+  end
+  else if (R.Ctl is TMemo) then
   begin
     R.Ctl.Align := TAlignLayout.Left;
     R.Ctl.Width := SS_INPUT_W;
@@ -33758,6 +35376,12 @@ begin
           R.Ctl.Width := Min(SS_INPUT_W, BodyW)
         else
           R.Ctl.Width := Min(SS_JSON_W, BodyW);
+      end
+      else if R.Ctl is TSsListEditor then
+      begin
+        { a list editor as tall as its entries at this width }
+        TSsListEditor(R.Ctl).FitTo(BodyW);
+        R.Holder.Height := R.Ctl.Height;
       end;
       H := R.Holder.Height;
       if R.Desc.Visible then
@@ -33857,7 +35481,9 @@ var
   I: Integer;
 begin
   Result := '';
-  if R.Ctl is TSwitch then
+  if R.Ctl is TSsListEditor then
+    Result := TSsListEditor(R.Ctl).Text
+  else if R.Ctl is TSwitch then
   begin
     if TSwitch(R.Ctl).IsChecked then Result := 'true' else Result := 'false';
   end
@@ -33882,14 +35508,41 @@ var
   CB: TComboBox;
   Names, Caps: TSsStrings;
   I, At: Integer;
+  Prov, Models: TArray<string>;
+  Base: string;
 begin
   F := SS_FIELDS[R.Field];
   if F.Where = swLink then
+    Exit;
+  if (R.Ctl is TSsListEditor) and (F.Card = 'sounds') then
     Exit;
   T := FSsConfig.ValueText(R.Field);
   { a change not saved yet (one made while a save was on its way) wins }
   if FSsEdits.Has(F.Path) then
     T := FSsEdits.TextOf(F.Path);
+  if R.Ctl is TSsListEditor then
+  begin
+    { the providers config.json has, and the models the box above offers }
+    Names := FSsConfig.Names('providers', 'name');
+    SetLength(Prov, Length(Names));
+    for I := 0 to High(Names) do
+      Prov[I] := Names[I];
+    SetLength(Models, 0);
+    if FModelCombo <> nil then
+    begin
+      SetLength(Models, FModelCombo.Items.Count);
+      for I := 0 to FModelCombo.Items.Count - 1 do
+        Models[I] := FModelCombo.Items[I];
+    end;
+    TSsListEditor(R.Ctl).SetChoices(Prov, Models);
+    Base := FSsConfig.Raw(F.Path);
+    if Base = '' then
+      Base := '[]';
+    TSsListEditor(R.Ctl).Load(T, Base);
+    R.Holder.Height := R.Ctl.Height;
+    R.Err.Visible := False;
+    Exit;
+  end;
   if R.Ctl is TSwitch then
     TSwitch(R.Ctl).IsChecked := T = 'true'
   else if R.Ctl is TComboBox then
@@ -34041,10 +35694,19 @@ begin
     FSsEdits.Drop(Path);
   WasErr := R.Err.Visible;
   if SsTextToRaw(R.Field, T, Raw, Why) then
+    Why := ''
+  else if (Why <> '') and (Why[1] = '!') then
+    Why := Copy(Why, 2, MaxInt)
+  else
+    Why := 'Must be ' + Why + '.';
+  { a list editor's own checks: a name for each entry, and so on }
+  if (Why = '') and (R.Ctl is TSsListEditor) then
+    Why := TSsListEditor(R.Ctl).Problem;
+  if Why = '' then
     R.Err.Visible := False
   else
   begin
-    R.Err.Text := 'Must be ' + Why + '.';
+    R.Err.Text := Why;
     R.Err.Visible := True;
   end;
   if WasErr or R.Err.Visible then
@@ -34105,13 +35767,25 @@ begin
   if FSsBusy or (FSsEdits = nil) or (FSsEdits.Count = 0) then
     Exit;
   for R in FSsRows do
-    if FSsEdits.Has(SS_FIELDS[R.Field].Path) and
-      not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
+    if FSsEdits.Has(SS_FIELDS[R.Field].Path) then
     begin
-      FSsNote := 'Not saved: ' + SS_FIELDS[R.Field].Caption + ' must be ' + Why + '.';
-      FSsNoteErr := True;
-      SsPaintBars;
-      Exit;
+      if not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
+        Why := SsRefusal(R.Field, Why)
+      else if R.Ctl is TSsListEditor then
+      begin
+        Why := TSsListEditor(R.Ctl).Problem;
+        if Why <> '' then
+          Why := SS_FIELDS[R.Field].Caption + ': ' + Why;
+      end;
+      if Why <> '' then
+      begin
+        FSsNote := 'Not saved: ' + Why;
+        if not CharInSet(FSsNote[Length(FSsNote)], ['.', '!', '?']) then
+          FSsNote := FSsNote + '.';
+        FSsNoteErr := True;
+        SsPaintBars;
+        Exit;
+      end;
     end;
   FreeAndNil(FSsSaving);
   FSsSaving := FSsEdits.Snapshot;
@@ -34198,6 +35872,74 @@ begin
   FSsNote := 'Changes undone.';
   FSsNoteErr := False;
   SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsEditorStyleLabel(L: TLabel; Muted: Boolean);
+begin
+  if Muted then
+    StyleLabel(L, UI_MUTED, TXT_BODY, False)
+  else
+    StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.SsEditorStyleButton(B: TButton; Primary: Boolean);
+begin
+  StyleButton(B, Primary);
+end;
+
+procedure TMasterDetailForm.SsEditorHeight(Sender: TObject);
+{ a list editor grew or shrank (an entry added, the page narrower): its row
+  and its page are fitted again }
+var
+  R: TSsRow;
+begin
+  if FSsRows = nil then
+    Exit;
+  for R in FSsRows do
+    if R.Ctl = Sender then
+    begin
+      R.Holder.Height := R.Ctl.Height;
+      if not R.Page.Fitting then
+        SsFitPage(R.Page);
+      Exit;
+    end;
+end;
+
+procedure TMasterDetailForm.SoundsPreview(const Kind: string);
+(* Settings > Voice's "Hear them": one sound in the style and at the volume
+   the page shows now (saved or not), as the web's preview plays it --
+   whether or not Reply audio is on. *)
+var
+  Style, Vol: string;
+  I, V: Integer;
+begin
+  Style := '';
+  Vol := '';
+  I := SsFindField('sounds.style');
+  if I >= 0 then
+  begin
+    if FSsEdits.Has('sounds.style') then
+      Style := FSsEdits.TextOf('sounds.style')
+    else
+      Style := FSsConfig.ValueText(I);
+  end;
+  I := SsFindField('sounds.volume');
+  if I >= 0 then
+  begin
+    if FSsEdits.Has('sounds.volume') then
+      Vol := FSsEdits.TextOf('sounds.volume')
+    else
+      Vol := FSsConfig.ValueText(I);
+  end;
+  Style := VoiceSoundsMode(Style);
+  if (Style <> VoiceSoundsTones) and (Style <> VoiceSoundsDroid) then
+    Style := VoiceSoundsTones;
+  V := EnsureRange(StrToIntDef(Trim(Vol), 60), 0, 100);
+  if Style = VoiceSoundsDroid then
+    SoundsPlay(Kind, Style, SlSoundSample(Kind), FSoundsEpoch, V)
+  else
+    SoundsPlay(Kind, Style, '', FSoundsEpoch, V);
+  SetStatus('playing the ' + Kind + ' sound');
 end;
 
 procedure TMasterDetailForm.SsRegisterCard(const Key: string; Card: TControl);
@@ -36583,8 +38325,14 @@ procedure TMasterDetailForm.McpRefreshClick(Sender: TObject);
   it, what its connection negotiated) and GET /v1/mcp/tools (the tools
   they registered; without it the rows leave counts out). Only the latest
   load lands. While a server is connecting and this tab is open, it looks
-  again every 3 s. }
+  again every 3 s.
+
+  The Refresh button first asks the gateway to take up config.json as it
+  is (POST /v1/mcp/apply, as the web's Refresh), when it applies changes
+  live: a hand edit to the file is then connected, changed or stopped
+  without a restart. The status line says how that went. }
 var
+  Apply: Boolean;
   Base: string;
   Seq: Integer;
   SessionId: string;
@@ -36595,6 +38343,7 @@ begin
   SessionId := FActiveSessionId;
   Inc(FMcpLoadSeq);
   Seq := FMcpLoadSeq;
+  Apply := (Sender <> nil) and FMcpLiveApply;
   if FMcpPollTimer <> nil then
     FMcpPollTimer.Enabled := False;
   if Sender <> nil then
@@ -36606,6 +38355,8 @@ begin
   TTask.Run(
     procedure
     var
+      ApplyStatus: Integer;
+      ApplyText: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
@@ -36614,6 +38365,19 @@ begin
     begin
       ToolsText := '';
       ToolsStatus := 0;
+      ApplyStatus := 0;
+      ApplyText := '';
+      if Apply then
+        try
+          ApplyText := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/apply',
+            '{}', 'application/json', 'application/json', ApplyStatus);
+        except
+          on E: Exception do
+          begin
+            ApplyStatus := -1;
+            ApplyText := E.Message;
+          end;
+        end;
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp', '',
           '', 'application/json', Status);
@@ -36633,6 +38397,7 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          ApplyErr: string;
           Arr: TJSONArray;
           I: Integer;
           K: Integer;
@@ -36687,6 +38452,9 @@ begin
                     S.ServerVersion := JsonAsString(Row, 'server_version');
                     S.Apply := JsonAsString(Row, 'apply');
                     S.Removed := JsonAsBool(Row, 'removed');
+                    S.NeedsAuth := JsonAsBool(Row, 'needs_auth');
+                    S.SignIn := JsonAsString(Row, 'sign_in');
+                    S.SignInError := JsonAsString(Row, 'sign_in_error');
                     K := Length(Servers);
                     SetLength(Servers, K + 1);
                     Servers[K] := S;
@@ -36749,7 +38517,28 @@ begin
           if McpAnyConnecting(FMcpServers) and McpTabShown and
             (FMcpPollTimer <> nil) then
             FMcpPollTimer.Enabled := True;
-          SetStatus('MCP servers loaded');
+          if not Apply then
+            SetStatus('MCP servers loaded')
+          else
+          begin
+            ApplyErr := '';
+            if ApplyStatus < 0 then
+            begin
+              ApplyErr := ApplyText;
+              ApplyStatus := 599;
+            end
+            else if not IsHttpOk(ApplyStatus) then
+            begin
+              Root := TJSONObject.ParseJSONValue(ApplyText);
+              try
+                if Root is TJSONObject then
+                  ApplyErr := JsonAsString(TJSONObject(Root), 'error');
+              finally
+                Root.Free;
+              end;
+            end;
+            SetStatus(McpApplyStatusText(ApplyStatus, ApplyErr));
+          end;
         end);
     end);
 end;
@@ -36817,6 +38606,14 @@ begin
           if FMcpTools[J].Server = FMcpServers[I].Name then
             Inc(N);
         Title := FMcpServers[I].Name + META_SEP + McpStateLabel(St);
+        { a server waiting for its OAuth sign-in has not failed: it says so }
+        if McpSignInWanted(FMcpServers[I].State, FMcpServers[I].NeedsAuth) then
+          Title := FMcpServers[I].Name + META_SEP + McpSignInLabel(
+            FMcpServers[I].State, True, FMcpServers[I].SignIn)
+        else if McpSignInLabel(FMcpServers[I].State, FMcpServers[I].NeedsAuth,
+          FMcpServers[I].SignIn) <> '' then
+          Title := Title + META_SEP + McpSignInLabel(FMcpServers[I].State,
+            FMcpServers[I].NeedsAuth, FMcpServers[I].SignIn);
         if FMcpServers[I].Apply = 'restart' then
           Title := Title + META_SEP + 'Restart to apply';
         Item := AddCardListItem(FMcpList, Title,
@@ -36896,12 +38693,18 @@ begin
       if FMcpTools[J].Server = S.Name then
         Inc(N);
     Text := S.Name + META_SEP + McpStateLabel(St);
+    if McpSignInWanted(S.State, S.NeedsAuth) then
+      Text := S.Name + META_SEP + McpSignInLabel(S.State, True, S.SignIn)
+    else if McpSignInLabel(S.State, S.NeedsAuth, S.SignIn) <> '' then
+      Text := Text + META_SEP + McpSignInLabel(S.State, S.NeedsAuth, S.SignIn);
     Facts := McpServerFacts(S);
     if Facts <> '' then
       Text := Text + META_SEP + Facts;
     if FMcpToolsKnown and ((N > 0) or (St = 'ready')) then
       Text := Text + META_SEP + CountNoun(N, 'tool', 'tools');
     Note := McpServerNote(S, FMcpLiveApply);
+    if McpSignInNote(S.Name, S.State, S.NeedsAuth, S.SignIn, S.SignInError) <> '' then
+      Note := McpSignInNote(S.Name, S.State, S.NeedsAuth, S.SignIn, S.SignInError);
     if S.Removed then
       Note := Note + ' There is nothing in config.json to edit.';
     if (St = 'failed') or (S.Apply = 'restart') then
@@ -36913,6 +38716,33 @@ begin
   FMcpServerStateLabel.Hint := Text;
   FMcpServerNoteLabel.Text := Note;
   FMcpServerNoteLabel.Hint := Note;
+  McpRefreshSignIn;
+  { its tools, as the web lists them under the server }
+  if FMcpServerToolsList <> nil then
+  begin
+    FMcpServerToolsList.OnChange := nil;
+    try
+      FMcpServerToolsList.Clear;
+      N := 0;
+      if FMcpEditName <> '' then
+        for J := 0 to High(FMcpTools) do
+          if FMcpTools[J].Server = FMcpEditName then
+          begin
+            Inc(N);
+            AddCardListItem(FMcpServerToolsList, FMcpTools[J].Name,
+              FMcpTools[J].Description, FMcpTools[J].Name, 44, True);
+          end;
+      if N = 0 then
+        SetListMessage(FMcpServerToolsList, IfThen(FMcpEditName = '',
+          'A server''s tools show here once it is saved and connected.',
+          'No tools from this server yet.'));
+    finally
+      FMcpServerToolsList.OnChange := McpServerToolPick;
+    end;
+    if FMcpServerToolsHeader <> nil then
+      FMcpServerToolsHeader.Text := 'Its tools' + IfThen(N > 0,
+        ' (' + IntToStr(N) + ')', '') + META_SEP + 'pick one to try it';
+  end;
 end;
 
 procedure TMasterDetailForm.McpFillToolCombo;
@@ -36929,14 +38759,17 @@ begin
   try
     FMcpToolCombo.Items.Clear;
     for I := 0 to High(FMcpTools) do
-      FMcpToolCombo.Items.Add(FMcpTools[I].Name);
+      if (FMcpToolSearchEdit = nil) or McpToolMatches(FMcpTools[I].Name,
+        FMcpTools[I].Description, FMcpToolSearchEdit.Text) then
+        FMcpToolCombo.Items.Add(FMcpTools[I].Name);
     FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Keep);
     if (FMcpToolCombo.ItemIndex < 0) and (FMcpToolCombo.Items.Count > 0) then
       FMcpToolCombo.ItemIndex := 0;
   finally
     FMcpToolCombo.OnChange := McpToolChange;
   end;
-  if ComboSelectedText(FMcpToolCombo) <> Keep then
+  if (ComboSelectedText(FMcpToolCombo) <> Keep) or
+    ((FMcpForm = nil) and (Keep <> '')) then
     McpToolChange(FMcpToolCombo);
 end;
 
@@ -37820,196 +39653,849 @@ begin
     end);
 end;
 
+const
+  { a field's row on the MCP tab's Tool page }
+  MCP_FIELD_H = 30;
+
 procedure TMasterDetailForm.McpToolChange(Sender: TObject);
-{ The picked tool's form, from its schema (the tools come with each
-  refresh; they no longer stand in for the server list). }
+{ The picked tool's form, from its schema (PasclawMcpForm: nested objects,
+  lists with Add and Remove, choices, required fields and defaults). A tool
+  whose schema names no fields takes its arguments as JSON. }
 var
+  Desc: string;
   I: Integer;
   Name: string;
 begin
   Name := ComboSelectedText(FMcpToolCombo);
-  if Name = '' then
-    Exit;
-  for I := 0 to High(FMcpTools) do
-    if SameText(FMcpTools[I].Name, Name) then
-    begin
-      if FMcpToolArgsMemo <> nil then
-        FMcpToolArgsMemo.Lines.Text := '{}';
-      if FMcpSchemaForm <> nil then
-        BuildSchemaForm(FMcpSchemaForm, FMcpTools[I].Schema, '{}', False);
-      FMcpToolCombo.Hint := FMcpTools[I].Description;
-      Break;
-    end;
+  FreeAndNil(FMcpForm);
+  FMcpShowProblems := False;
+  McpShowProblem('');
+  if FMcpToolArgsMemo <> nil then
+    FMcpToolArgsMemo.Lines.Text := '{}';
+  Desc := '';
+  if Name <> '' then
+    for I := 0 to High(FMcpTools) do
+      if SameText(FMcpTools[I].Name, Name) then
+      begin
+        FMcpForm := TSfForm.Create(FMcpTools[I].Schema);
+        Desc := FMcpTools[I].Description;
+        FMcpToolCombo.Hint := Desc;
+        Break;
+      end;
+  if FMcpToolDescLabel <> nil then
+  begin
+    if Name = '' then
+      FMcpToolDescLabel.Text := 'No tool matches. Refresh lists the servers'' tools.'
+    else if Desc <> '' then
+      FMcpToolDescLabel.Text := Desc
+    else
+      FMcpToolDescLabel.Text := 'This tool has no description.';
+    if (FMcpForm <> nil) and not FMcpForm.HasFields and (Name <> '') then
+      FMcpToolDescLabel.Text := FMcpToolDescLabel.Text + ' Its schema names ' +
+        'no fields: give its arguments as JSON.';
+    FMcpToolDescLabel.Hint := FMcpToolDescLabel.Text;
+  end;
+  McpSetRawMode((FMcpForm = nil) or not FMcpForm.HasFields);
 end;
 
-procedure TMasterDetailForm.McpSchemaApplyClick(Sender: TObject);
+procedure TMasterDetailForm.McpShowProblem(const Text: string);
+{ Under the form: what stops an Invoke, the whole of it on hover }
+begin
+  if FMcpProblemLabel = nil then
+    Exit;
+  FMcpProblemLabel.Text := Text;
+  FMcpProblemLabel.Hint := Text;
+  FMcpProblemLabel.Visible := Text <> '';
+  FMcpProblemLabel.Height := IfThen(Text <> '', 40, 0);
+end;
+
+procedure TMasterDetailForm.McpSetRawMode(Raw: Boolean);
+{ Raw JSON and the form are one set of arguments: going to JSON writes the
+  form out, coming back reads the JSON in (refused, with the reason, when
+  it is not an object). }
 var
-  Obj: TJSONObject;
+  HasForm: Boolean;
+  Problem: string;
+begin
+  HasForm := (FMcpForm <> nil) and FMcpForm.HasFields;
+  if not HasForm then
+    Raw := True;
+  if Raw and HasForm and not FMcpRawMode and (FMcpToolArgsMemo <> nil) then
+    FMcpToolArgsMemo.Lines.Text := JsonPrettyText(FMcpForm.ToJson(nil));
+  if not Raw and FMcpRawMode and (FMcpToolArgsMemo <> nil) then
+  begin
+    if not FMcpForm.LoadJson(FMcpToolArgsMemo.Lines.Text, Problem) then
+    begin
+      McpShowProblem('The JSON can''t go back into the form: ' + Problem);
+      Raw := True;
+    end
+    else
+      McpShowProblem('');
+  end;
+  FMcpRawMode := Raw;
+  if FMcpArgsPanel <> nil then
+    FMcpArgsPanel.Visible := Raw;
+  if FMcpSchemaPanel <> nil then
+    FMcpSchemaPanel.Visible := not Raw;
+  if FMcpRawButton <> nil then
+  begin
+    FMcpRawButton.Enabled := HasForm;
+    FMcpRawButton.StaysPressed := True;
+    FMcpRawButton.IsPressed := Raw and HasForm;
+    if Raw and HasForm then
+      SetIconButton(FMcpRawButton, 'codetoolbutton',
+        'Back to the form (the JSON is read into it)', 'Form')
+    else
+      SetIconButton(FMcpRawButton, 'codetoolbutton',
+        'Show the arguments as raw JSON, to read or edit', 'Raw JSON');
+  end;
+  if not Raw then
+    McpRenderForm;
+end;
+
+procedure TMasterDetailForm.McpRawToggleClick(Sender: TObject);
+begin
+  McpSetRawMode(not FMcpRawMode);
+end;
+
+procedure TMasterDetailForm.McpFormResize(Sender: TObject);
+{ Labels beside the fields, or narrower ones on a narrow pane }
+var
+  Narrow: Boolean;
 begin
   if FMcpSchemaForm = nil then
     Exit;
-  Obj := CollectSchemaForm(FMcpSchemaForm, False);
-  try
-    if FMcpToolArgsMemo <> nil then
-      FMcpToolArgsMemo.Lines.Text := Obj.ToJSON;
-    SetStatus('MCP args updated from form');
-  finally
-    Obj.Free;
+  Narrow := FMcpSchemaForm.Width < 420;
+  if Narrow <> FMcpFormNarrow then
+  begin
+    FMcpFormNarrow := Narrow;
+    if not FMcpRawMode then
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          if not FMcpRawMode then
+            McpRenderForm;
+        end);
   end;
 end;
 
-procedure TMasterDetailForm.McpResultCopyClick(Sender: TObject);
+function TMasterDetailForm.McpFieldOf(Sender: TObject): TSfField;
+begin
+  Result := nil;
+  if (Sender is TFmxObject) and (TFmxObject(Sender).TagObject is TSfField) then
+    Result := TSfField(TFmxObject(Sender).TagObject);
+end;
+
+procedure TMasterDetailForm.McpFieldTextChange(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) then
+    Exit;
+  if Sender is TMemo then
+    FMcpForm.SetText(F, TMemo(Sender).Lines.Text)
+  else if Sender is TEdit then
+    FMcpForm.SetText(F, TEdit(Sender).Text);
+end;
+
+procedure TMasterDetailForm.McpFieldCheckChange(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F <> nil) and (FMcpForm <> nil) and (Sender is TCheckBox) then
+    FMcpForm.SetChecked(F, TCheckBox(Sender).IsChecked);
+end;
+
+procedure TMasterDetailForm.McpFieldEnumChange(Sender: TObject);
+{ the first line is "not set" (or the default's): the choices follow }
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F <> nil) and (FMcpForm <> nil) and (Sender is TComboBox) then
+    FMcpForm.SetEnum(F, TComboBox(Sender).ItemIndex - 1);
+end;
+
+procedure TMasterDetailForm.McpFieldVariantChange(Sender: TObject);
+{ another shape: its fields, drawn once this change has returned }
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) or not (Sender is TComboBox) then
+    Exit;
+  if TComboBox(Sender).ItemIndex = F.VariantIndex then
+    Exit;
+  FMcpForm.SelectVariant(F, TComboBox(Sender).ItemIndex);
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+procedure TMasterDetailForm.McpFieldAddClick(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) then
+    Exit;
+  FMcpForm.AddItem(F);
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+procedure TMasterDetailForm.McpFieldRemoveClick(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) or (F.Parent = nil) then
+    Exit;
+  FMcpForm.RemoveItem(F.Parent, F.Index);   { F is gone now }
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+function TMasterDetailForm.McpFieldRow(AParent: TFmxObject; F: TSfField;
+  LabelW, H: Single): TLayout;
+{ A row: the field's label (its description on hover) and, for a list's
+  item, its Remove at the end. The caller puts the control in the rest. }
+var
+  Btn: TButton;
+  L: TLabel;
+begin
+  Result := TLayout.Create(Self);
+  Result.Parent := AParent;
+  StackTop(Result);
+  Result.Align := TAlignLayout.Top;
+  Result.Height := H;
+  Result.Margins.Bottom := GAP_XS;
+  if (F.Parent <> nil) and (F.Parent.Kind = fkArray) then
+  begin
+    Btn := TButton.Create(Self);
+    Btn.Parent := Result;
+    Btn.Align := TAlignLayout.Right;
+    Btn.Width := ICON_BTN_W;
+    Btn.Height := MCP_FIELD_H;
+    Btn.TagObject := F;
+    Btn.OnClick := McpFieldRemoveClick;
+    SetIconButton(Btn, 'closetoolbutton', 'Remove ' + LowerCase(F.LabelText), 'X');
+    Btn.Margins.Left := GAP_XS;
+    if H > MCP_FIELD_H then
+      Btn.Margins.Bottom := H - MCP_FIELD_H;
+  end;
+  L := TLabel.Create(Self);
+  L.Parent := Result;
+  { a box's heading takes the row: its Add, if any, is at the end }
+  if F.Kind in [fkObject, fkArray] then
+    L.Align := TAlignLayout.Client
+  else
+  begin
+    L.Align := TAlignLayout.Left;
+    L.Width := LabelW;
+  end;
+  L.Text := F.LabelText;
+  L.Margins.Right := GAP_S;
+  if H > MCP_FIELD_H then
+    L.Margins.Bottom := H - MCP_FIELD_H;
+  L.TextSettings.VertAlign := TTextAlign.Center;
+  L.TextSettings.Trimming := TTextTrimming.Character;
+  L.WordWrap := False;
+  L.HitTest := True;
+  L.ShowHint := True;
+  L.Hint := Trim(F.LabelText + sLineBreak + F.Description);
+  StyleLabel(L, UI_TEXT, TXT_BODY, F.Kind in [fkObject, fkArray, fkVariant]);
+end;
+
+function TMasterDetailForm.McpFieldProblem(AParent: TFmxObject;
+  F: TSfField): Single;
+{ the description under a field, then what is wrong with it after a
+  refused Invoke }
+var
+  L: TLabel;
+  Text: string;
+begin
+  Result := 0;
+  Text := '';
+  if FMcpShowProblems and (F.Problem <> '') then
+    Text := F.Problem
+  else if (F.Description <> '') and not (F.Kind in [fkObject, fkArray]) then
+    Text := F.Description;
+  if Text = '' then
+    Exit;
+  L := TLabel.Create(Self);
+  L.Parent := AParent;
+  StackTop(L);
+  L.Align := TAlignLayout.Top;
+  L.Height := ROW_TEXT - 4;
+  L.Text := Text;
+  L.Hint := Text;
+  L.ShowHint := True;
+  L.HitTest := True;
+  ClipLabel(L);
+  L.Margins.Bottom := GAP_XS;
+  if FMcpShowProblems and (F.Problem <> '') then
+    StyleLabel(L, UI_WARN, TXT_CAPTION, False)
+  else
+    StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+  Result := L.Height + GAP_XS;
+end;
+
+function TMasterDetailForm.McpAddField(AParent: TFmxObject; F: TSfField;
+  LabelW: Single): Single;
+{ One field, and what it holds: its height, for the box it goes in. }
+var
+  Btn: TButton;
+  Check: TCheckBox;
+  Combo: TComboBox;
+  Edit: TEdit;
+  Group: TLayout;
+  GroupH: Single;
+  I: Integer;
+  Memo: TMemo;
+  Note: TLabel;
+  Row: TLayout;
+  SubW: Single;
+begin
+  Result := 0;
+  { a nested box's labels, a step in from its parent's }
+  SubW := LabelW - GAP_M;
+  if SubW < 60 then
+    SubW := 60;
+  case F.Kind of
+    fkObject, fkArray:
+      begin
+        if F.Parent <> nil then
+        begin
+          Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+          Result := Row.Height + GAP_XS;
+          if F.Kind = fkArray then
+          begin
+            Btn := TButton.Create(Self);
+            Btn.Parent := Row;
+            Btn.Align := TAlignLayout.Right;
+            Btn.Text := 'Add';
+            Btn.Hint := 'Add an item to ' + F.Title;
+            Btn.ShowHint := True;
+            Btn.TagString := 'noicon';
+            Btn.Width := ButtonFitW(BTN_W_S, Ceil(MeasuredWidth('Add', 12.5)),
+              ICON_LABEL_ROOM);
+            Btn.TagObject := F;
+            Btn.OnClick := McpFieldAddClick;
+            SetIconLabel(Btn, 'addiconbutton', 'Add');
+            Btn.Margins.Left := GAP_XS;
+          end;
+          Result := Result + McpFieldProblem(AParent, F);
+          if F.Description <> '' then
+            Row.Hint := F.Description;
+        end;
+        if Length(F.Children) = 0 then
+        begin
+          if F.Kind = fkArray then
+          begin
+            Row := TLayout.Create(Self);
+            Row.Parent := AParent;
+            StackTop(Row);
+            Row.Align := TAlignLayout.Top;
+            Row.Height := ROW_TEXT - 4;
+            Row.Margins.Left := GAP_M;
+            Row.Margins.Bottom := GAP_XS;
+            Note := TLabel.Create(Self);
+            Note.Parent := Row;
+            Note.Align := TAlignLayout.Client;
+            Note.Text := 'No items' + IfThen(F.MinItems > 0,
+              Format(' (at least %d)', [F.MinItems]), '') + '. Add puts one in.';
+            StyleLabel(Note, UI_MUTED, TXT_CAPTION, False);
+            Result := Result + Row.Height + GAP_XS;
+          end;
+          Exit;
+        end;
+        Group := TLayout.Create(Self);
+        Group.Parent := AParent;
+        StackTop(Group);
+        Group.Align := TAlignLayout.Top;
+        if F.Parent <> nil then
+          Group.Margins.Left := GAP_M;
+        GroupH := 0;
+        for I := 0 to High(F.Children) do
+          if F.Parent <> nil then
+            GroupH := GroupH + McpAddField(Group, F.Children[I], SubW)
+          else
+            GroupH := GroupH + McpAddField(Group, F.Children[I], LabelW);
+        Group.Height := GroupH;
+        Result := Result + GroupH;
+      end;
+    fkVariant:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Combo := TComboBox.Create(Self);
+        Combo.Parent := Row;
+        Combo.Align := TAlignLayout.Client;
+        Combo.Margins.Bottom := 0;
+        for I := 0 to High(F.VariantLabels) do
+          Combo.Items.Add(F.VariantLabels[I]);
+        Combo.ItemIndex := F.VariantIndex;
+        Combo.Hint := 'Its shape: the fields below follow the one picked';
+        Combo.ShowHint := True;
+        Combo.TagObject := F;
+        Combo.OnChange := McpFieldVariantChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+        if Length(F.Children) > 0 then
+        begin
+          Group := TLayout.Create(Self);
+          Group.Parent := AParent;
+          StackTop(Group);
+          Group.Align := TAlignLayout.Top;
+          Group.Margins.Left := GAP_M;
+          GroupH := McpAddField(Group, F.Children[0], SubW);
+          Group.Height := GroupH;
+          Result := Result + GroupH;
+        end;
+      end;
+    fkBool:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Check := TCheckBox.Create(Self);
+        Check.Parent := Row;
+        Check.Align := TAlignLayout.Client;
+        Check.IsChecked := F.Checked;
+        if F.DefaultText <> '' then
+          Check.Text := 'Default: ' + F.DefaultText
+        else
+          Check.Text := '';
+        Check.Hint := F.Description;
+        Check.ShowHint := F.Description <> '';
+        Check.TagObject := F;
+        Check.OnChange := McpFieldCheckChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+    fkEnum:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Combo := TComboBox.Create(Self);
+        Combo.Parent := Row;
+        Combo.Align := TAlignLayout.Client;
+        if F.DefaultText <> '' then
+          Combo.Items.Add('Not set (default: ' + F.DefaultText + ')')
+        else if F.Required then
+          Combo.Items.Add('Pick one')
+        else
+          Combo.Items.Add('Not set');
+        for I := 0 to High(F.EnumLabels) do
+          Combo.Items.Add(F.EnumLabels[I]);
+        Combo.ItemIndex := F.EnumIndex + 1;
+        Combo.Hint := F.Description;
+        Combo.ShowHint := F.Description <> '';
+        Combo.TagObject := F;
+        Combo.OnChange := McpFieldEnumChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+    fkJson:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, 72);
+        Memo := TMemo.Create(Self);
+        Memo.Parent := Row;
+        Memo.Align := TAlignLayout.Client;
+        UseCodeFont(Memo);
+        Memo.WordWrap := True;
+        Memo.Lines.Text := F.Text;
+        Memo.TextPrompt := 'JSON';
+        if F.DefaultText <> '' then
+          Memo.TextPrompt := 'Default: ' + F.DefaultText;
+        Memo.Hint := Trim('Any JSON value. ' + F.Description);
+        Memo.ShowHint := True;
+        Memo.TagObject := F;
+        Memo.OnChangeTracking := McpFieldTextChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+  else
+    { text, number, whole number }
+    if F.Long then
+    begin
+      Row := McpFieldRow(AParent, F, LabelW, 72);
+      Memo := TMemo.Create(Self);
+      Memo.Parent := Row;
+      Memo.Align := TAlignLayout.Client;
+      Memo.WordWrap := True;
+      Memo.Lines.Text := F.Text;
+      if F.DefaultText <> '' then
+        Memo.TextPrompt := 'Default: ' + F.DefaultText;
+      Memo.Hint := F.Description;
+      Memo.ShowHint := F.Description <> '';
+      Memo.TagObject := F;
+      Memo.OnChangeTracking := McpFieldTextChange;
+    end
+    else
+    begin
+      Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+      Edit := TEdit.Create(Self);
+      Edit.Parent := Row;
+      Edit.Align := TAlignLayout.Client;
+      Edit.Text := F.Text;
+      if F.DefaultText <> '' then
+        Edit.TextPrompt := 'Default: ' + F.DefaultText
+      else if F.Kind = fkInteger then
+        Edit.TextPrompt := 'A whole number'
+      else if F.Kind = fkNumber then
+        Edit.TextPrompt := 'A number';
+      Edit.Hint := F.Description;
+      Edit.ShowHint := F.Description <> '';
+      Edit.TagObject := F;
+      Edit.OnChangeTracking := McpFieldTextChange;
+    end;
+    Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+  end;
+end;
+
+procedure TMasterDetailForm.McpRenderForm;
+{ The form drawn again from FMcpForm: after a list's Add or Remove, another
+  shape picked, JSON read in, or a refused Invoke (its problems shown). The
+  old rows go after the event that asked for this, as BuildSchemaForm's. }
+var
+  Doomed: TFmxObject;
+  FocusObj: TFmxObject;
+  Host: TFmxObject;
+  LabelW: Single;
+begin
+  if FMcpSchemaForm = nil then
+    Exit;
+  FocusObj := nil;
+  if Focused <> nil then
+    FocusObj := Focused.GetObject;
+  while (FocusObj <> nil) and (FocusObj <> FMcpSchemaForm) do
+    FocusObj := FocusObj.Parent;
+  if FocusObj = FMcpSchemaForm then
+    Focused := nil;
+  Host := FMcpSchemaForm;
+  if TScrollBoxAccess(FMcpSchemaForm).Content <> nil then
+    Host := TScrollBoxAccess(FMcpSchemaForm).Content;
+  while Host.ChildrenCount > 0 do
+  begin
+    Doomed := Host.Children[0];
+    Doomed.Parent := nil;
+    Doomed.Release;
+  end;
+  if (FMcpForm = nil) or not FMcpForm.HasFields then
+    Exit;
+  FMcpFormNarrow := FMcpSchemaForm.Width < 420;
+  LabelW := IfThen(FMcpFormNarrow, 96, FORM_LABEL_W + 30);
+  McpAddField(FMcpSchemaForm, FMcpForm.Root, LabelW);
+end;
+
+procedure TMasterDetailForm.McpToolSearchChange(Sender: TObject);
+begin
+  McpFillToolCombo;
+end;
+
+procedure TMasterDetailForm.McpCopyText(const Text, What: string);
 var
   Clipboard: IFMXClipboardService;
 begin
-  if (FMcpResultDetailMemo = nil) or (Trim(FMcpResultDetailMemo.Lines.Text) = '') then
+  if Trim(Text) = '' then
   begin
-    SetStatus('no MCP result detail to copy');
+    SetStatus('nothing to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FMcpResultDetailMemo.Lines.Text));
-    SetStatus('MCP result copied');
+    Clipboard.SetClipboard(TValue.From<string>(Text));
+    SetStatus(What + ' copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
-procedure TMasterDetailForm.McpResultSelect(Sender: TObject);
-var
-  Detail: string;
-  Root: TJSONValue;
-  TextValue: string;
+procedure TMasterDetailForm.McpResultCopyClick(Sender: TObject);
 begin
-  if (FMcpResultList = nil) or (FMcpResultList.Selected = nil) or
-    (FMcpResultDetailMemo = nil) then
+  McpCopyText(McpResultCopyText(FMcpResult), 'MCP result');
+end;
+
+procedure TMasterDetailForm.McpResultBlockCopyClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := StrToIntDef(TFmxObject(Sender).TagString, -1);
+  if (I >= 0) and (I <= High(FMcpResult.Blocks)) then
+    McpCopyText(McpBlockCopyText(FMcpResult.Blocks[I]), 'MCP result part');
+end;
+
+procedure TMasterDetailForm.McpResultBlockOpenClick(Sender: TObject);
+{ http and https only: the address came from a tool }
+var
+  I: Integer;
+begin
+  I := StrToIntDef(TFmxObject(Sender).TagString, -1);
+  if (I < 0) or (I > High(FMcpResult.Blocks)) then
     Exit;
-  Detail := FMcpResultList.Selected.TagString;
-  if Trim(Detail) = '' then
-    Detail := FMcpResultList.Selected.Text;
-  Root := TJSONObject.ParseJSONValue(Detail);
-  try
-    if Root is TJSONObject then
-    begin
-      (* An MCP text content block is the payload the operator actually wants
-         to read. Pretty-printing the whole block buries it in escapes --
-         render the text itself, with the raw block underneath for anything a
-         caller still needs (annotations, mime types). Paren-star delimiters:
-         a JSON example inside a curly-brace comment ends it at the first
-         '}', which is what broke the dcc64 build. *)
-      TextValue := JsonAsString(TJSONObject(Root), 'text');
-      if (TextValue <> '') and
-        SameText(JsonAsString(TJSONObject(Root), 'type'), 'text') then
-        Detail := TextValue + sLineBreak + sLineBreak +
-          '--- raw block ---' + sLineBreak + JsonPretty(Root)
-      else
-        Detail := JsonPretty(Root);
-    end
-    else if Root <> nil then
-      Detail := JsonPretty(Root);
-  finally
-    Root.Free;
+  if McpLinkOpenable(FMcpResult.Blocks[I].Uri) then
+  begin
+    OpenToolImageInBrowser(FMcpResult.Blocks[I].Uri);
+    SetStatus('opened in the browser');
   end;
-  FMcpResultDetailMemo.Lines.Text := Detail;
-  SetStatus('MCP result selected');
+end;
+
+procedure TMasterDetailForm.McpAddResultBlock(const B: TMcpBlock; Index: Integer);
+{ A card: the part's title with Copy (and Open for a web address), then a
+  picture, or its text in a box that wraps. }
+var
+  Bmp: TBitmap;
+  BodyH: Single;
+  Btn: TButton;
+  Bytes: TBytes;
+  Card: TLayout;
+  Head: TLayout;
+  Img: TImage;
+  L: TLabel;
+  Lines: Integer;
+  Memo: TMemo;
+  PerLine: Integer;
+  S: string;
+  Stream: TMemoryStream;
+  Text: string;
+begin
+  Text := '';
+  Card := TLayout.Create(Self);
+  Card.Parent := FMcpResultBox;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  Card.Margins.Bottom := GAP_S;
+  SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_S);
+  AddPanelChrome(Card, True);
+
+  Head := TLayout.Create(Self);
+  Head.Parent := Card;
+  StackTop(Head);
+  Head.Align := TAlignLayout.Top;
+  Head.Height := ROW_FORM;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Head;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.TagString := IntToStr(Index);
+  Btn.OnClick := McpResultBlockCopyClick;
+  SetIconButton(Btn, 'actiontoolbutton', 'Copy this part', 'Copy');
+  Btn.TagString := IntToStr(Index);
+  Btn.Margins.Left := GAP_XS;
+
+  if McpLinkOpenable(B.Uri) then
+  begin
+    Btn := TButton.Create(Self);
+    Btn.Parent := Head;
+    Btn.Align := TAlignLayout.Right;
+    Btn.Width := BTN_W_S;
+    Btn.OnClick := McpResultBlockOpenClick;
+    SetIconButton(Btn, 'opentoolbutton', 'Open ' + B.Uri + ' in your browser',
+      'Open');
+    Btn.TagString := IntToStr(Index);
+    Btn.Margins.Left := GAP_XS;
+  end;
+
+  L := TLabel.Create(Self);
+  L.Parent := Head;
+  L.Align := TAlignLayout.Client;
+  S := B.Title;
+  if B.MimeType <> '' then
+    S := S + META_SEP + B.MimeType;
+  if B.Data <> '' then
+    S := S + META_SEP + McpSizeText(McpBase64Size(B.Data));
+  L.Text := S;
+  L.Hint := S;
+  L.ShowHint := True;
+  L.HitTest := True;
+  ClipLabel(L);
+  if B.Kind = mbError then
+    StyleLabel(L, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, True);
+
+  BodyH := 0;
+  if (B.Kind = mbImage) and Base64DecodeText(B.Data, Bytes) and
+    (Length(Bytes) > 0) then
+  begin
+    Bmp := nil;
+    Stream := TMemoryStream.Create;
+    try
+      Stream.WriteBuffer(Bytes[0], Length(Bytes));
+      Stream.Position := 0;
+      try
+        Bmp := TBitmap.Create;
+        Bmp.LoadFromStream(Stream);
+      except
+        FreeAndNil(Bmp);
+      end;
+    finally
+      Stream.Free;
+    end;
+    if (Bmp <> nil) and (Bmp.Width > 0) then
+    begin
+      Img := TImage.Create(Self);
+      Img.Parent := Card;
+      StackTop(Img);
+      Img.Align := TAlignLayout.Top;
+      Img.WrapMode := TImageWrapMode.Fit;
+      Img.Height := Min(320, Max(24, Bmp.Height));
+      Img.Bitmap.Assign(Bmp);
+      Img.Hint := 'A picture the tool returned';
+      Img.ShowHint := True;
+      BodyH := Img.Height;
+      Bmp.Free;
+    end
+    else
+    begin
+      Bmp.Free;
+      Text := 'The picture could not be shown: its data is not one Studio reads.';
+    end;
+  end
+  else if B.Kind = mbImage then
+    Text := 'The picture''s data is not base64 Studio can read.'
+  else if B.Kind = mbAudio then
+    Text := 'Audio: Studio does not play it here. Copy takes the part as it came.'
+  else
+  begin
+    Text := B.Text;
+    if (B.Kind = mbLink) or ((B.Kind = mbResource) and (Text = '')) then
+      Text := Trim(B.Uri + sLineBreak + B.Text);
+    if Text = '' then
+      Text := B.Raw;
+  end;
+
+  if BodyH = 0 then
+  begin
+    Memo := TMemo.Create(Self);
+    Memo.Parent := Card;
+    StackTop(Memo);
+    Memo.Align := TAlignLayout.Top;
+    Memo.ReadOnly := True;
+    Memo.WordWrap := True;
+    if B.Kind in [mbJson, mbStructured, mbOther] then
+      UseCodeFont(Memo);
+    Memo.Lines.Text := Text;
+    { as tall as its lines, wrapped at the card's width, to a point; a
+      longer one scrolls in itself }
+    PerLine := Max(20, Trunc((FMcpResultBox.Width - 4 * GAP_S - 20) / 7));
+    Lines := 0;
+    for S in Text.Split([#10]) do
+      Inc(Lines, 1 + Length(S) div PerLine);
+    Memo.Height := Min(18, Max(2, Lines)) * 17 + 14;
+    if B.Kind = mbError then
+    begin
+      Memo.StyledSettings := Memo.StyledSettings - [TStyledSetting.FontColor];
+      Memo.TextSettings.FontColor := LabelInkFor(UI_WARN, FDarkStyleEnabled);
+    end;
+    BodyH := Memo.Height;
+  end;
+  Card.Height := ROW_FORM + BodyH + GAP_XS + GAP_S;
+end;
+
+procedure TMasterDetailForm.McpDrawResult;
+var
+  Doomed: TFmxObject;
+  Host: TFmxObject;
+  I: Integer;
+  L: TLabel;
+begin
+  if FMcpResultBox = nil then
+    Exit;
+  Host := FMcpResultBox;
+  if TScrollBoxAccess(FMcpResultBox).Content <> nil then
+    Host := TScrollBoxAccess(FMcpResultBox).Content;
+  while Host.ChildrenCount > 0 do
+  begin
+    Doomed := Host.Children[0];
+    Doomed.Parent := nil;
+    Doomed.Release;
+  end;
+  FMcpResultW := FMcpResultBox.Width;
+  if FMcpResultStatusLabel <> nil then
+  begin
+    if FMcpResult.Headline = '' then
+      FMcpResultStatusLabel.Text := 'No answer yet'
+    else
+      FMcpResultStatusLabel.Text := FMcpResult.Headline;
+    FMcpResultStatusLabel.Hint := FMcpResultStatusLabel.Text;
+    if FMcpResult.IsError then
+      StyleLabel(FMcpResultStatusLabel, UI_WARN, TXT_TITLE, True)
+    else
+      StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+  end;
+  if Length(FMcpResult.Blocks) = 0 then
+  begin
+    L := TLabel.Create(Self);
+    L.Parent := FMcpResultBox;
+    L.Align := TAlignLayout.Top;
+    L.Height := ROW_TEXT * 2;
+    L.WordWrap := True;
+    L.Text := 'Invoke a tool on the Tool page: its answer shows here a part ' +
+      'at a time, pictures as pictures.';
+    StyleLabel(L, UI_MUTED, TXT_BODY, False);
+    Exit;
+  end;
+  for I := 0 to High(FMcpResult.Blocks) do
+    McpAddResultBlock(FMcpResult.Blocks[I], I);
+end;
+
+procedure TMasterDetailForm.McpResultResize(Sender: TObject);
+{ the text boxes' heights follow the width they wrap at }
+begin
+  if (FMcpResultBox = nil) or (Abs(FMcpResultBox.Width - FMcpResultW) < 60) then
+    Exit;
+  FMcpResultW := FMcpResultBox.Width;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpDrawResult;
+    end);
 end;
 
 procedure TMasterDetailForm.McpRenderInvokeResult(const JsonText: string;
   Status: Integer);
-var
-  Arr: TJSONArray;
-  Detail: string;
-  I: Integer;
-  Obj: TJSONObject;
-  ResultObj: TJSONObject;
-  Root: TJSONValue;
-  Row: TJSONObject;
-  Title: string;
-  Value: TJSONValue;
+{ The answer to tools/call, a part a card (McpResultView): text, JSON,
+  pictures, resources and links, with a tool's own error marked. }
 begin
-  if FMcpResultList = nil then
-    Exit;
   if FMcpTabs <> nil then
     FMcpTabs.TabIndex := 2;
-  FMcpResultList.Clear;
-  if FMcpResultStatusLabel <> nil then
-    FMcpResultStatusLabel.Text := 'MCP invoke result - HTTP ' + Status.ToString;
-
-  Root := TJSONObject.ParseJSONValue(JsonText);
-  try
-    if not (Root is TJSONObject) then
-    begin
-      AddCardListItem(FMcpResultList, 'MCP response', Copy(Trim(JsonText), 1, 220),
-        JsonText, 52, False);
-      Exit;
-    end;
-
-    Obj := TJSONObject(Root);
-    Value := Obj.GetValue('error');
-    if Value is TJSONObject then
-    begin
-      Row := TJSONObject(Value);
-      Detail := JsonAsString(Row, 'message');
-      if Detail = '' then
-        Detail := JsonPretty(Row);
-      AddCardListItem(FMcpResultList, 'Tool error', Copy(Detail, 1, 220),
-        JsonPretty(Row), 58, False);
-    end
-    else
-    begin
-      Value := Obj.GetValue('result');
-      if Value is TJSONObject then
-      begin
-        ResultObj := TJSONObject(Value);
-        AddCardListItem(FMcpResultList, 'Tool completed',
-          IfThen(JsonAsBool(ResultObj, 'isError'), 'Result flagged as error',
-          'Result returned successfully'), JsonPretty(ResultObj), 54,
-          not JsonAsBool(ResultObj, 'isError'));
-        Value := ResultObj.GetValue('content');
-        if Value is TJSONArray then
-        begin
-          Arr := TJSONArray(Value);
-          for I := 0 to Arr.Count - 1 do
-            if Arr.Items[I] is TJSONObject then
-            begin
-              Row := TJSONObject(Arr.Items[I]);
-              Title := JsonAsString(Row, 'type');
-              if Title = '' then
-                Title := 'content ' + (I + 1).ToString;
-              Detail := JsonAsString(Row, 'text');
-              if Detail = '' then
-                Detail := JsonPretty(Row);
-              AddCardListItem(FMcpResultList, Title, Copy(Detail, 1, 220),
-                JsonPretty(Row), 58, not JsonAsBool(ResultObj, 'isError'));
-            end;
-        end;
-      end
-      else
-        AddCardListItem(FMcpResultList, 'Tool response', Copy(JsonText, 1, 220),
-          JsonText, 58, True);
-    end;
-
-    if FMcpResultList.Count > 0 then
-    begin
-      FMcpResultList.ItemIndex := 0;
-      McpResultSelect(FMcpResultList);
-    end;
-  finally
-    Root.Free;
-  end;
+  if (Status = 0) and StartsText('Error: ', JsonText) then
+  begin
+    FMcpResult.IsError := True;
+    FMcpResult.Headline := 'The gateway could not be reached';
+    SetLength(FMcpResult.Blocks, 1);
+    FMcpResult.Blocks[0].Kind := mbError;
+    FMcpResult.Blocks[0].Title := 'Error';
+    FMcpResult.Blocks[0].Text := Copy(JsonText, 8, MaxInt);
+    FMcpResult.Blocks[0].MimeType := '';
+    FMcpResult.Blocks[0].Data := '';
+    FMcpResult.Blocks[0].Uri := '';
+    FMcpResult.Blocks[0].Raw := JsonText;
+  end
+  else
+    FMcpResult := McpResultView(JsonText, Status);
+  McpDrawResult;
 end;
 
 procedure TMasterDetailForm.McpToolInvokeClick(Sender: TObject);
+{ The form is checked first: a missing required field, a number that is
+  not one, a list too short, and the like are shown at their fields, and
+  nothing is sent. Raw JSON goes as written, once it is an object. }
 var
   Args: TJSONValue;
+  ArgsText: string;
   Body: string;
-  FormArgs: TJSONObject;
   Name: string;
   Obj: TJSONObject;
   Params: TJSONObject;
-  RawArgsText: string;
+  Problems: TStringList;
 begin
   Name := ComboSelectedText(FMcpToolCombo);
   if Name = '' then
@@ -38018,24 +40504,43 @@ begin
     Exit;
   end;
 
-  if SchemaFormHasFields(FMcpSchemaForm) then
+  if not FMcpRawMode and (FMcpForm <> nil) and FMcpForm.HasFields then
   begin
-    FormArgs := CollectSchemaForm(FMcpSchemaForm, False);
+    Problems := TStringList.Create;
     try
-      RawArgsText := FormArgs.ToJSON;
-      if FMcpToolArgsMemo <> nil then
-        FMcpToolArgsMemo.Lines.Text := RawArgsText;
+      ArgsText := FMcpForm.ToJson(Problems);
+      if Problems.Count > 0 then
+      begin
+        FMcpShowProblems := True;
+        McpShowProblem(Format('Not sent: %s to put right. %s', [CountNoun(
+          Problems.Count, 'field', 'fields'), StringReplace(Trim(Problems.Text),
+          sLineBreak, '; ', [rfReplaceAll])]));
+        McpRenderForm;
+        SetStatus('the tool''s form has fields to put right');
+        Exit;
+      end;
     finally
-      FormArgs.Free;
+      Problems.Free;
     end;
+    if FMcpShowProblems then
+    begin
+      FMcpShowProblems := False;
+      McpRenderForm;
+    end;
+    if FMcpToolArgsMemo <> nil then
+      FMcpToolArgsMemo.Lines.Text := JsonPrettyText(ArgsText);
   end
   else
-    RawArgsText := Trim(FMcpToolArgsMemo.Lines.Text);
+    ArgsText := Trim(FMcpToolArgsMemo.Lines.Text);
+  McpShowProblem('');
+  if ArgsText = '' then
+    ArgsText := '{}';
 
-  Args := TJSONObject.ParseJSONValue(RawArgsText);
+  Args := TJSONObject.ParseJSONValue(ArgsText);
   if not (Args is TJSONObject) then
   begin
     Args.Free;
+    McpShowProblem('Not sent: the arguments must be a JSON object, { ... }.');
     SetStatus('tool arguments must be a JSON object');
     Exit;
   end;
@@ -38054,6 +40559,10 @@ begin
     Body := Obj.ToJSON;
     if FEndpointBodyMemos.ContainsKey('mcp') then
       FEndpointBodyMemos['mcp'].Lines.Text := Body;
+    FMcpResult.IsError := False;
+    FMcpResult.Headline := 'Calling ' + Name + TEXT_ELLIPSIS;
+    SetLength(FMcpResult.Blocks, 0);
+    McpDrawResult;
     if FMcpTabs <> nil then
       FMcpTabs.TabIndex := 2;
     FetchEndpoint('mcp', 'POST', '/v1/mcp/rpc', Body);
@@ -38061,6 +40570,203 @@ begin
     Args.Free;
     Params.Free;
     Obj.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.McpRefreshSignIn;
+{ The Sign in row, for a server that needs one: as the web's, Sign in opens
+  its page in the browser; the paste box finishes one made elsewhere. }
+var
+  S: TMcpServer;
+  Show: Boolean;
+begin
+  if FMcpSignInRow = nil then
+    Exit;
+  Show := (FMcpEditName <> '') and McpFindServer(FMcpEditName, S) and
+    (McpSignInWanted(S.State, S.NeedsAuth) or (S.SignIn = 'pending'));
+  FMcpSignInRow.Visible := Show;
+  FMcpSignInRow.Height := IfThen(Show, ROW_BAR, 0);
+  if not Show then
+    Exit;
+  if S.SignIn = 'pending' then
+    FMcpSignInButton.Text := 'Open the sign-in page'
+  else if S.SignIn = 'done' then
+    FMcpSignInButton.Text := 'Sign in again'
+  else
+    FMcpSignInButton.Text := 'Sign in';
+end;
+
+procedure TMasterDetailForm.McpSignInClick(Sender: TObject);
+{ POST /v1/mcp/auth: the gateway starts the OAuth flow and answers with the
+  server's sign-in page, which opens in the browser (http and https only).
+  The address and what comes back are not logged or shown. }
+var
+  Base: string;
+  Body: string;
+  Name: string;
+  SessionId: string;
+  Token: string;
+begin
+  Name := FMcpEditName;
+  if Name = '' then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Body := '{"name":' + MjQuote(Name) + '}';
+  SetStatus('starting the sign-in to ' + Name + TEXT_ELLIPSIS);
+  FMcpSignInButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/auth', Body,
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Err: string;
+          Root: TJSONValue;
+          Url: string;
+        begin
+          if FMcpSignInButton <> nil then
+            FMcpSignInButton.Enabled := True;
+          Url := '';
+          Err := ErrorText;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Url := JsonAsString(TJSONObject(Root), 'authorize_url');
+              if Err = '' then
+                Err := JsonAsString(TJSONObject(Root), 'error');
+            end;
+          finally
+            Root.Free;
+          end;
+          if (Err = '') and not IsHttpOk(Status) then
+            Err := Format('HTTP %d', [Status]);
+          if (Err = '') and not (StartsText('https://', Url) or
+            StartsText('http://', Url)) then
+            Err := 'the gateway gave no sign-in page';
+          if Err <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t start the sign-in to ' + Name + ': ' + Err);
+            SetStatus('MCP sign-in not started');
+            Exit;
+          end;
+          ShowTabNotice('mcp', '', False);
+          OpenToolImageInBrowser(Url);
+          SetStatus('sign in to ' + Name + ' in your browser');
+          McpRefreshClick(nil);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpSignInPasteClick(Sender: TObject);
+{ POST /v1/mcp/auth/redirect: the address a sign-in in another computer's
+  browser ended on, which the gateway reads the answer from. }
+var
+  Address: string;
+  Base: string;
+  Body: string;
+  Name: string;
+  SessionId: string;
+  Token: string;
+begin
+  Name := FMcpEditName;
+  Address := Trim(FMcpSignInPasteEdit.Text);
+  if (Name = '') or (Address = '') then
+  begin
+    ShowTabNotice('mcp', 'Paste the address the sign-in page ended on first.');
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Body := '{"name":' + MjQuote(Name) + ',"address":' + MjQuote(Address) + '}';
+  SetStatus('finishing the sign-in to ' + Name + TEXT_ELLIPSIS);
+  FMcpSignInPasteButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/auth/redirect',
+          Body, 'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Err: string;
+          Root: TJSONValue;
+        begin
+          if FMcpSignInPasteButton <> nil then
+            FMcpSignInPasteButton.Enabled := True;
+          Err := ErrorText;
+          if (Err = '') and not IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if Root is TJSONObject then
+                Err := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+            if Err = '' then
+              Err := Format('HTTP %d', [Status]);
+          end;
+          if Err <> '' then
+          begin
+            ShowTabNotice('mcp', 'That address didn''t finish the sign-in to ' +
+              Name + ': ' + Err);
+            SetStatus('MCP sign-in not finished');
+            Exit;
+          end;
+          FMcpSignInPasteEdit.Text := '';
+          ShowTabNotice('mcp', '', False);
+          SetStatus('signed in to ' + Name + '; connecting');
+          McpRefreshClick(nil);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerToolPick(Sender: TObject);
+{ a tool under the server: opened on the Tool page }
+var
+  Name: string;
+begin
+  if (FMcpServerToolsList = nil) or (FMcpServerToolsList.Selected = nil) then
+    Exit;
+  Name := FMcpServerToolsList.Selected.TagString;
+  if (Name = '') or (FMcpToolCombo = nil) then
+    Exit;
+  if (FMcpToolSearchEdit <> nil) and (FMcpToolSearchEdit.Text <> '') then
+  begin
+    FMcpToolSearchEdit.Text := '';
+    McpFillToolCombo;
+  end;
+  if FMcpToolCombo.Items.IndexOf(Name) >= 0 then
+  begin
+    FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Name);
+    if FMcpTabs <> nil then
+      FMcpTabs.TabIndex := 1;
   end;
 end;
 
@@ -39751,6 +42457,25 @@ begin
       sLineBreak + sLineBreak + Parts[4];
 end;
 
+procedure TMasterDetailForm.SearchHitKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Enter on a Memory note or hit: open it (choosing it already does; Enter
+  opens it again, as a click on the web's row does). On a KB hit: its file
+  in the Files tab, as Open file and a double click do. }
+begin
+  if Key <> vkReturn then
+    Exit;
+  Key := 0;
+  KeyChar := #0;
+  if Sender = FKBResultsList then
+  begin
+    if FKBResultsList.Selected <> nil then
+      KbResultOpenFileClick(Sender);
+  end
+  else if Sender = FMemoryFileList then
+    MemoryListChange(Sender);
+end;
+
 procedure TMasterDetailForm.KbDocsChange(Sender: TObject);
 { A document: where it is, its source, its chunks, when it changed. }
 var
@@ -40240,7 +42965,7 @@ begin
     end);
 end;
 
-procedure TMasterDetailForm.LoadSessions;
+procedure TMasterDetailForm.LoadSessions(Land: Boolean);
 var
   Base: string;
   Token: string;
@@ -40346,7 +43071,7 @@ begin
           SetStatus('connected');
           { land in the newest conversation, not the empty placeholder card
             -- connecting should drop you into your chat like the web UI }
-          if (FActiveSessionId = '') and (FSessionCache.Count > 0) then
+          if Land and (FActiveSessionId = '') and (FSessionCache.Count > 0) then
             LoadSession(FSessionCache[0].Id);
         end);
     end);
@@ -40393,11 +43118,13 @@ var
     PinHit: TRectangle;
     Title: string;
     TitleLabel: TLabel;
-    Active, Pinned: Boolean;
+    Active, Pinned, Running: Boolean;
+    Dot: TCircle;
   begin
     Title := Session.Title;
     Active := Session.Id = FActiveSessionId;
     Pinned := Session.PinnedAt > 0;
+    Running := (FRuns <> nil) and FRuns.Running(Session.Id);
     Item := TListBoxItem.Create(FSessionList);
     Item.Parent := FSessionList;
     Item.Text := '';
@@ -40457,7 +43184,22 @@ var
     end;
 
     { No leading glyph: the web's session list is titles alone, and the
-      active one is told by its ground (below), not by a mark. }
+      active one is told by its ground (below), not by a mark. The one
+      mark it has: a chat with a turn running in it, open or not, gets the
+      accent dot before its title (the web's pulses; a still one here, as
+      a clock would repaint the list for the whole turn). }
+    if Running then
+    begin
+      Dot := TCircle.Create(Card);
+      Dot.Parent := Card;
+      Dot.Align := TAlignLayout.Left;
+      Dot.Width := 7;
+      Dot.HitTest := False;
+      Dot.Stroke.Kind := TBrushKind.None;
+      Dot.Fill.Kind := TBrushKind.Solid;
+      Dot.Fill.Color := ThemePaintColor(UI_ACCENT);
+      SetControlMargins(Dot, 0, 0, GAP_S, 0);
+    end;
 
     TitleLabel := TLabel.Create(Card);
     TitleLabel.Parent := Card;
@@ -40479,6 +43221,8 @@ var
     if Pinned then
       MetaText := MetaText + '  |  pinned';
     Card.Hint := Title + sLineBreak + MetaText;
+    if Running then
+      Card.Hint := 'A turn is running' + sLineBreak + Card.Hint;
     Card.ShowHint := True;
 
     if Active then
@@ -40495,12 +43239,68 @@ var
 
   function Matches(const Session: TPasClawSession): Boolean;
   begin
-    Result := (Filter = '') or (Pos(Filter, LowerCase(Session.Title)) > 0);
+    Result := (Filter = '') or SessionTitleMatches(Session.Title, Filter);
+  end;
+
+  { A chat found by what was said in it (GET /v1/sessions/search), as the
+    web's "In messages" rows: its title, and under it the snippet, the
+    match in quotes, with how many messages matched. }
+  procedure HitRow(const Hit: TSessionHit);
+  var
+    Card: TRectangle;
+    Item: TListBoxItem;
+    SnipLabel: TLabel;
+    TitleLabel: TLabel;
+    TitleText: string;
+  begin
+    TitleText := Hit.Title;
+    if TitleText = '' then
+      TitleText := '(untitled)';
+    Item := TListBoxItem.Create(FSessionList);
+    Item.Parent := FSessionList;
+    Item.Text := '';
+    Item.TagString := Hit.Id;
+    Item.Height := ROW_LIST + 12;
+    Item.HitTest := True;
+    Item.OnClick := CardListItemClick;
+    Card := TRectangle.Create(Item);
+    Card.Parent := Item;
+    Card.Align := TAlignLayout.Client;
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+    Card.Stroke.Kind := TBrushKind.None;
+    Card.OnClick := CardListItemClick;
+    SetControlMargins(Card, 0, 1, 0, 1);
+    SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_XS);
+    Card.Hint := TitleText + sLineBreak + SessionSnippetText(Hit.Snippet);
+    Card.ShowHint := True;
+    TitleLabel := TLabel.Create(Card);
+    TitleLabel.Parent := Card;
+    TitleLabel.Align := TAlignLayout.Top;
+    TitleLabel.Height := ROW_TEXT;
+    TitleLabel.HitTest := False;
+    TitleLabel.Text := TitleText;
+    StyleLabel(TitleLabel, UI_CHROME_TEXT, TXT_TITLE, False);
+    ClipLabel(TitleLabel);
+    SnipLabel := TLabel.Create(Card);
+    SnipLabel.Parent := Card;
+    SnipLabel.Align := TAlignLayout.Client;
+    SnipLabel.HitTest := False;
+    SnipLabel.Text := SessionHitLine(Hit);
+    StyleQuietLabel(SnipLabel, TXT_CAPTION, False);
+    ClipLabel(SnipLabel);
+    if Hit.Id = FActiveSessionId then
+    begin
+      Card.Fill.Kind := TBrushKind.Solid;
+      Card.Fill.Color := ThemePaintColor(UI_SURFACE3);
+      SelectedIndex := FSessionList.Count - 1;
+    end;
   end;
 
 var
+  Hits: TSessionHits;
   I, J: Integer;
   Item: TListBoxItem;
+  Known, ShownIds: array of string;
   Pinned: TList<TPasClawSession>;
   Session: TPasClawSession;
   TitleLabel: TLabel;
@@ -40550,7 +43350,31 @@ begin
       SessionRow(Session);
     end;
     Shown := Pinned.Count + Rest;
-    if Shown = 0 then
+    { what was said: the chats the title filter left out, once the
+      gateway's answer for this very query is in }
+    Hits := nil;
+    if (Filter <> '') and (FSessionHitsQuery = Filter) then
+    begin
+      SetLength(Known, FSessionCache.Count);
+      SetLength(ShownIds, 0);
+      for I := 0 to FSessionCache.Count - 1 do
+      begin
+        Known[I] := FSessionCache[I].Id;
+        if Matches(FSessionCache[I]) then
+        begin
+          SetLength(ShownIds, Length(ShownIds) + 1);
+          ShownIds[High(ShownIds)] := FSessionCache[I].Id;
+        end;
+      end;
+      Hits := SessionHitsToShow(FSessionHits, Known, ShownIds);
+      if Length(Hits) > 0 then
+      begin
+        GroupRow('In messages');
+        for I := 0 to High(Hits) do
+          HitRow(Hits[I]);
+      end;
+    end;
+    if (Shown = 0) and (Length(Hits) = 0) then
     begin
       { empty state: say what belongs here and how to get one, instead of
         presenting a silent blank column }
@@ -40582,12 +43406,7 @@ begin
     begin
       FSessionCountLabel.Visible := Filter <> '';
       StyleQuietLabel(FSessionCountLabel, TXT_CAPTION, False);
-      if Shown = 0 then
-        FSessionCountLabel.Text := 'No matches'
-      else if Total = 1 then
-        FSessionCountLabel.Text := Format('%d of 1 chat', [Shown])
-      else
-        FSessionCountLabel.Text := Format('%d of %d chats', [Shown, Total]);
+      FSessionCountLabel.Text := SessionSearchCount(Shown, Total, Length(Hits));
     end;
   finally
     Pinned.Free;
@@ -40600,8 +43419,73 @@ begin
 end;
 
 procedure TMasterDetailForm.SessionSearchChange(Sender: TObject);
+(* Titles filter at once; what was said is asked of the gateway once the
+   typing pauses (the web's 220 ms), from two characters on. *)
 begin
   RenderSessionList;
+  if FSessionSearchTimer = nil then
+  begin
+    FSessionSearchTimer := TTimer.Create(Self);
+    FSessionSearchTimer.Interval := 220;
+    FSessionSearchTimer.OnTimer := SessionSearchTick;
+  end;
+  FSessionSearchTimer.Enabled := False;
+  FSessionSearchTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.SessionSearchTick(Sender: TObject);
+var
+  Base: string;
+  Query: string;
+  Seq: Integer;
+  Token: string;
+begin
+  FSessionSearchTimer.Enabled := False;
+  Query := SessionSearchQuery(FSessionSearch.Text);
+  Inc(FSessionSearchSeq);
+  if not SessionSearchAsks(Query) then
+  begin
+    if FSessionHitsQuery <> '' then
+    begin
+      FSessionHits := nil;
+      FSessionHitsQuery := '';
+      RenderSessionList;
+    end;
+    Exit;
+  end;
+  if Query = FSessionHitsQuery then
+    Exit;
+  Seq := FSessionSearchSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Body: string;
+      Status: Integer;
+    begin
+      Status := 0;
+      try
+        Body := HttpText(Base, Token, '', 'GET', SessionSearchPath(Query), '',
+          '', 'application/json', Status);
+      except
+        Body := '';
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          { a later keystroke asked again: this answer is for text gone }
+          if (Seq <> FSessionSearchSeq) or
+            (SessionSearchQuery(FSessionSearch.Text) <> Query) then
+            Exit;
+          if IsHttpOk(Status) then
+            FSessionHits := ParseSessionHits(Body)
+          else
+            FSessionHits := nil;
+          FSessionHitsQuery := Query;
+          RenderSessionList;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.SessionListChange(Sender: TObject);
@@ -40632,6 +43516,8 @@ begin
   SoundsCancel;
   Inc(FChatGen);
   SaveChatParams(FActiveSessionId);
+  { a turn running in the chat being left goes on, off screen }
+  ChatViewLeave;
   FActiveSessionId := '';
   LoadChatParams('');
   FTurns.Clear;
@@ -40639,6 +43525,8 @@ begin
   FPromptMemo.Lines.Clear;
   if FAttachments <> nil then
     FAttachments.Clear;
+  { the composer starts empty, so a Send waiting for uploads has gone too }
+  FAttachPending := TrayPendingNone;
   if FQueuedPrompts <> nil then
     FQueuedPrompts.Clear;
   RenderAttachments;
@@ -40666,6 +43554,14 @@ begin
   end;
   if not ConfirmAction('Delete this chat? Its messages are removed from the gateway.') then
     Exit;
+  { As the web: a turn still running in it stops, and is neither recorded
+    nor saved -- saving it would bring the chat straight back. }
+  if FRuns.Deleted(SessionId) <> nil then
+  begin
+    if FComputer <> nil then
+      FComputer.StopConversation(SessionId);
+    UpdateComposerState;
+  end;
 
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -40706,6 +43602,7 @@ begin
           begin
             if FSpeaking then
               SpeechStop;
+            ChatViewLeave;
             FActiveSessionId := '';
             Inc(FChatGen);
             LoadChatParams('');
@@ -41502,6 +44399,8 @@ begin
       SpeechStop;
     SoundsCancel;
     Inc(FChatGen);
+    { a turn running in the chat being left goes on, off screen }
+    ChatViewLeave;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -41517,6 +44416,10 @@ begin
         RenderSessionList;
       end);
   end;
+  { a turn running in it: shown from the turn's own copy, ahead of the
+    gateway's, and streaming on into it }
+  if ChatViewEnter(SessionId) then
+    Exit;
   SetStatus('loading session...');
   TTask.Run(
     procedure
@@ -41527,9 +44430,12 @@ begin
       Turns: TArray<TChatTurn>;
     begin
       try
+        { a project's conversation (desktop-<slug>) before its first turn
+          reads as empty, as the web opens it }
         Text := HttpText(Base, Token, SessionId, 'GET',
-          '/v1/sessions/' + UrlEncode(SessionId), '', '', 'application/json',
-          Status);
+          '/v1/sessions/' + UrlEncode(SessionId) +
+          IfThen(ProjectOfSession(SessionId) <> '', '?if_absent=empty', ''), '', '',
+          'application/json', Status);
         if not IsHttpOk(Status) then
           raise Exception.CreateFmt('session HTTP %d: %s', [Status, Text]);
         Turns := ParseSessionTurns(Text);
@@ -41543,6 +44449,11 @@ begin
           I: Integer;
         begin
           if SessionId <> FActiveSessionId then
+            Exit;
+          (* a turn started in it meanwhile (or it was left and opened
+             again while its turn ran): the transcript on screen is that
+             turn's, newer than what was read *)
+          if FSending then
             Exit;
           if ErrorText <> '' then
           begin
@@ -41854,52 +44765,67 @@ begin
 end;
 
 procedure TMasterDetailForm.AddAttachment(const Name, Content: string);
-const
-  ATTACH_MAX_CHARS = 256 * 1024;
+{ Text as an attachment (a Vault entry, a long paste): it goes with the
+  message, cut at the web's inline limit (PasclawChatFiles). }
 var
-  Attachment: TChatAttachment;
+  N: string;
 begin
   if Content = '' then
     Exit;
-  if Name <> '' then
-    Attachment.Name := Name
-  else
-    Attachment.Name := 'attachment-' + (FAttachments.Count + 1).ToString + '.txt';
-  Attachment.Content := Content;
-  if Length(Attachment.Content) > ATTACH_MAX_CHARS then
-    Attachment.Content := Copy(Attachment.Content, 1, ATTACH_MAX_CHARS) +
-      sLineBreak + '...(truncated)';
-  FAttachments.Add(Attachment);
+  N := Name;
+  if N = '' then
+    N := 'attachment-' + (FAttachments.Count + 1).ToString + '.txt';
+  Inc(FAttachNextId);
+  AddAttachItem(TrayFromText(FAttachNextId, N, Content), False);
+end;
+
+procedure TMasterDetailForm.AddAttachItem(const It: TChatAttachment;
+  NeedsUpload: Boolean);
+{ An item into the tray; one that is not text starts its upload at once,
+  on the uploader's thread (POST /v1/uploads with the bearer token), into
+  the open chat's folder -- "chat" for a chat with no id yet, as the web's. }
+begin
+  FAttachments.Add(It);
+  if NeedsUpload then
+    FAttachUploader.Start(It.Id, GatewayBaseUrl, FTokenEdit.Text,
+      TrayUploadSession(FActiveSessionId), It.Name, It.FileName, It.TempFile);
   RenderAttachments;
 end;
 
-function TMasterDetailForm.AttachmentSummary: string;
+procedure TMasterDetailForm.AddAttachFiles(const Files: array of string);
+{ Picked, dropped or pasted files: each read here (a text file whole up to
+  1 MB, anything else only its first 8 KB) and inlined, uploaded or
+  refused by the web's rule (TrayFromFile); a folder is no file to send. }
 var
-  I: Integer;
-  Names: TStringBuilder;
+  Failed, I, Up: Integer;
+  It: TChatAttachment;
+  NeedsUpload: Boolean;
 begin
-  if FAttachments.Count = 0 then
-    Exit('');
-  Names := TStringBuilder.Create;
-  try
-    for I := 0 to FAttachments.Count - 1 do
-    begin
-      if I > 0 then
-        Names.Append(', ');
-      if I >= 3 then
-      begin
-        Names.Append('+').Append((FAttachments.Count - I).ToString).Append(' more');
-        Break;
-      end;
-      Names.Append(FAttachments[I].Name);
-    end;
-    Result := FAttachments.Count.ToString + ' attachment';
-    if FAttachments.Count <> 1 then
-      Result := Result + 's';
-    Result := Result + ': ' + Names.ToString;
-  finally
-    Names.Free;
+  Failed := 0;
+  Up := 0;
+  for I := 0 to High(Files) do
+  begin
+    if (Files[I] = '') or TDirectory.Exists(Files[I]) then
+      Continue;
+    Inc(FAttachNextId);
+    It := TrayFromFile(FAttachNextId, Files[I], '', NeedsUpload);
+    if It.State = atError then
+      Inc(Failed);
+    if NeedsUpload then
+      Inc(Up);
+    AddAttachItem(It, NeedsUpload);
   end;
+  if Failed > 0 then
+    SetStatus(Format('%d file(s) could not be attached -- see the chips', [Failed]))
+  else if Up > 0 then
+    SetStatus(Format('uploading %d file(s) to the workspace', [Up]))
+  else
+    SetStatus(Format('attached %d file(s)', [Length(Files)]));
+end;
+
+function TMasterDetailForm.AttachmentSummary: string;
+begin
+  Result := TraySummary(FAttachments.ToArray);
 end;
 
 procedure TMasterDetailForm.RenderAttachments;
@@ -41912,8 +44838,12 @@ var
   NameText: string;
   RemoveButton: TButton;
   TitleLabel: TLabel;
+  Sweep: TThreadProcedure;
 begin
   HasAttachments := (FAttachments <> nil) and (FAttachments.Count > 0);
+  { no files left (sent, cleared, another workspace): no Send waits on them }
+  if not HasAttachments then
+    FAttachPending := TrayPendingNone;
   if FAttachmentLabel <> nil then
   begin
     FAttachmentLabel.Visible := HasAttachments;
@@ -41950,32 +44880,50 @@ begin
         Chip.Width := Min(260, Max(152, Length(NameText) * 7 + 96));
         SetControlMargins(Chip, 0, 3, GAP_S, 3);
         SetControlPadding(Chip, 10, 5, GAP_S, 5);
-        StyleChromeRect(Chip, UI_ACCENT_DIM, UI_ACCENT, 6, False);
+        { the web's chips: a failed one in the warning ink, one going up
+          dimmer until it is there }
+        if Attachment.State = atError then
+          StyleChromeRect(Chip, UI_PANEL, UI_WARN, 6, False)
+        else
+          StyleChromeRect(Chip, UI_ACCENT_DIM, UI_ACCENT, 6, False);
+        if Attachment.State = atUploading then
+          Chip.Opacity := 0.75;
+        Chip.Hint := TrayHint(Attachment);
+        Chip.ShowHint := True;
+        Chip.OnDragOver := ChatFilesDragOver;
+        Chip.OnDragDrop := ChatFilesDragDrop;
 
         RemoveButton := TButton.Create(Chip);
         RemoveButton.Parent := Chip;
         RemoveButton.Align := TAlignLayout.Right;
         RemoveButton.Width := 26;
         RemoveButton.Text := 'X';
-        RemoveButton.TagString := I.ToString;
+        { by id: an upload's answer can land while the strip is redrawn }
+        RemoveButton.TagString := Attachment.Id.ToString;
         RemoveButton.OnClick := AttachmentRemoveClick;
         SetControlMargins(RemoveButton, GAP_S, 1, 0, 1);
         StyleButton(RemoveButton, False);
+        RemoveButton.Hint := 'Remove ' + Attachment.Name;
+        RemoveButton.ShowHint := True;
 
         TitleLabel := TLabel.Create(Chip);
         TitleLabel.Parent := Chip;
         TitleLabel.Align := TAlignLayout.Top;
         TitleLabel.Height := 16;
         TitleLabel.HitTest := False;
-        TitleLabel.Text := Format('%d  %s', [I + 1, NameText]);
+        TitleLabel.Text := NameText;
         StyleLabel(TitleLabel, UI_TEXT, TXT_BODY, True);
 
         DetailLabel := TLabel.Create(Chip);
         DetailLabel.Parent := Chip;
         DetailLabel.Align := TAlignLayout.Client;
         DetailLabel.HitTest := False;
-        DetailLabel.Text := FormatBytes(Length(Attachment.Content));
-        StyleLabel(DetailLabel, UI_MUTED, TXT_CAPTION, False);
+        DetailLabel.Text := TraySub(Attachment);
+        DetailLabel.TextSettings.Trimming := TTextTrimming.Character;
+        if Attachment.State = atError then
+          StyleLabel(DetailLabel, UI_WARN, TXT_CAPTION, False)
+        else
+          StyleLabel(DetailLabel, UI_MUTED, TXT_CAPTION, False);
       end;
     end
     else
@@ -41986,6 +44934,240 @@ begin
     FClearAttachmentsButton.Enabled := HasAttachments;
   UpdateClearAttachmentsButton;
   UpdateComposerState;
+  (* An upload whose chip went (removed, the tray cleared, a new chat) is
+     stopped -- once the event that changed the tray is over: a send that
+     sets the composer's files aside and puts them back (SendAside) is not
+     a removal. *)
+  if FAttachUploader <> nil then
+  begin
+    Sweep :=
+      procedure
+      begin
+        AttachSweep;
+      end;
+    TThread.ForceQueue(nil, Sweep);
+  end;
+end;
+
+procedure TMasterDetailForm.AttachSweep;
+var
+  Ids: TArray<Integer>;
+  I, N: Integer;
+begin
+  if (FAttachUploader = nil) or (FAttachments = nil) then
+    Exit;
+  SetLength(Ids, FAttachments.Count);
+  N := 0;
+  for I := 0 to FAttachments.Count - 1 do
+    if FAttachments[I].State = atUploading then
+    begin
+      Ids[N] := FAttachments[I].Id;
+      Inc(N);
+    end;
+  SetLength(Ids, N);
+  FAttachUploader.KeepOnly(Ids);
+end;
+
+procedure TMasterDetailForm.AttachUploadProgress(Id, Percent: Integer);
+var
+  I: Integer;
+  It: TChatAttachment;
+begin
+  I := TrayIndexOf(FAttachments.ToArray, Id);
+  if I < 0 then
+    Exit;
+  It := FAttachments[I];
+  if (It.State <> atUploading) or (It.Percent = Percent) then
+    Exit;
+  It.Percent := Percent;
+  FAttachments[I] := It;
+  RenderAttachments;
+end;
+
+procedure TMasterDetailForm.AttachUploadDone(Id: Integer; Ok: Boolean;
+  const Path, Err: string);
+{ An upload's answer: its chip is ready (the message will name its path)
+  or says why it failed. A Send that waited for the uploads goes now, or
+  is refused while one failed, as the web's ready() decides. }
+var
+  I: Integer;
+  It: TChatAttachment;
+begin
+  I := TrayIndexOf(FAttachments.ToArray, Id);
+  if I < 0 then
+    Exit;
+  It := FAttachments[I];
+  TrayUploadDone(It, Ok, Path, Err);
+  FAttachments[I] := It;
+  RenderAttachments;
+  if not Ok then
+    SetStatus(It.Name + ': ' + It.Err);
+  case TrayPendingNext(FAttachPending, FActiveSessionId, FChatGen,
+    TraySendState(FAttachments.ToArray)) of
+    trayPendingMoved:
+      begin
+        { pressed in another chat: sent nowhere, as the web does; the
+          composer stays, to be sent here }
+        FAttachPending := TrayPendingNone;
+        if (Trim(FPromptMemo.Lines.Text) <> '') or (FAttachments.Count > 0) then
+          ComposerNotice(TRAY_MOVED_NOTE);
+        UpdateComposerState;
+      end;
+    trayPendingSend:
+      if not FSending then
+      begin
+        FAttachPending := TrayPendingNone;
+        SendClick(FSendButton);
+      end;
+    trayPendingRefused:
+      begin
+        FAttachPending := TrayPendingNone;
+        SetStatus(TraySendNote(FAttachments.ToArray));
+      end;
+  end;
+end;
+
+procedure TMasterDetailForm.ChatFilesDragOver(Sender: TObject;
+  const Data: TDragObject; const Point: TPointF; var Operation: TDragOperation);
+begin
+  if Length(Data.Files) > 0 then
+    Operation := TDragOperation.Copy;
+end;
+
+procedure TMasterDetailForm.ChatFilesDragDrop(Sender: TObject;
+  const Data: TDragObject; const Point: TPointF);
+begin
+  if Length(Data.Files) = 0 then
+    Exit;
+  SelectTabByText('Chat');
+  AddAttachFiles(Data.Files);
+end;
+
+function TMasterDetailForm.AttachPaste: Boolean;
+(* Ctrl+V in the composer, as the web's paste: files copied in Explorer
+   attach; a picture (a screenshot) becomes pasted-<n>.png, uploaded like
+   any other file; a text longer than 1500 characters becomes
+   pasted-<n>.txt rather than a wall in the box. Anything else is the
+   memo's own paste (False). *)
+var
+  Clip: IFMXClipboardService;
+  Files: TArray<string>;
+  Value: TValue;
+  Surface: TBitmapSurface;
+  Bmp: TBitmap;
+  Tmp, Txt: string;
+  It: TChatAttachment;
+  NeedsUpload: Boolean;
+begin
+  Result := False;
+  Files := ClipboardFileNames;
+  if Length(Files) > 0 then
+  begin
+    AddAttachFiles(Files);
+    Exit(True);
+  end;
+  if not TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+    IInterface(Clip)) then
+    Exit;
+  try
+    Value := Clip.GetClipboard;
+  except
+    Exit;
+  end;
+  if Value.IsType<TBitmapSurface> then
+  begin
+    Surface := Value.AsType<TBitmapSurface>;
+    try
+      Inc(FAttachPasteN);
+      Tmp := System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetTempPath, 'pasclaw-paste-' +
+        TGUID.NewGuid.ToString.Replace('{', '').Replace('}', '') + '.png');
+      Bmp := TBitmap.Create;
+      try
+        Bmp.Assign(Surface);
+        Bmp.SaveToFile(Tmp);
+      finally
+        Bmp.Free;
+      end;
+    finally
+      Surface.Free;
+    end;
+    Inc(FAttachNextId);
+    It := TrayFromFile(FAttachNextId, Tmp, PastedName(FAttachPasteN, 'png'), NeedsUpload);
+    It.TempFile := True;
+    AddAttachItem(It, NeedsUpload);
+    SetStatus('pasted a picture: uploading ' + It.Name);
+    Exit(True);
+  end;
+  if Value.IsType<string> then
+  begin
+    Txt := Value.AsString;
+    if PasteTextIsFile(Txt) then
+    begin
+      Inc(FAttachPasteN);
+      Inc(FAttachNextId);
+      AddAttachItem(TrayFromText(FAttachNextId, PastedName(FAttachPasteN, 'txt'), Txt), False);
+      SetStatus(Format('a long paste (%d characters) is attached as a file', [Length(Txt)]));
+      Exit(True);
+    end;
+  end;
+end;
+
+function TMasterDetailForm.ComposePrompt(const TypedPrompt: string): string;
+{ The message the web writes: each attachment's block (a text file inline
+  in a fence, an uploaded one by its workspace path), then what was typed. }
+begin
+  if (FAttachments = nil) or (FAttachments.Count = 0) then
+    Exit(TypedPrompt);
+  Result := TrayCompose(FAttachments.ToArray, TypedPrompt);
+end;
+
+procedure TMasterDetailForm.AttachFilesClick(Sender: TObject);
+var
+  Dialog: TOpenDialog;
+begin
+  Dialog := TOpenDialog.Create(Self);
+  try
+    Dialog.Title := 'Attach files';
+    { any file, as the web takes: text goes with the message, the rest is
+      uploaded into the workspace }
+    Dialog.Filter := 'All files|*.*|Text and code files|*.txt;*.md;*.pas;*.json;*.yaml;*.yml;*.csv;*.html;*.js;*.ts;*.py;*.sql;*.sh|Images|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp';
+    Dialog.Options := Dialog.Options + [TOpenOption.ofAllowMultiSelect,
+      TOpenOption.ofFileMustExist];
+    if not Dialog.Execute then
+      Exit;
+    AddAttachFiles(Dialog.Files.ToStringArray);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.AttachmentRemoveClick(Sender: TObject);
+var
+  Id, Index: Integer;
+  It: TChatAttachment;
+  Again: TThreadProcedure;
+begin
+  if not (Sender is TButton) then
+    Exit;
+  Id := StrToIntDef(TButton(Sender).TagString, -1);
+  Index := TrayIndexOf(FAttachments.ToArray, Id);
+  if Index < 0 then
+    Exit;
+  It := FAttachments[Index];
+  FAttachments.Delete(Index);
+  if It.State = atUploading then
+    FAttachUploader.Cancel(It.Id)     { it removes a pasted picture's copy itself }
+  else if It.TempFile and (It.FileName <> '') then
+    DeleteFile(It.FileName);
+  SetStatus('attachment removed');
+  { Redrawn once this click is over: the redraw frees the chip, and this
+    button with it. }
+  Again :=
+    procedure
+    begin
+      RenderAttachments;
+    end;
+  TThread.ForceQueue(nil, Again);
 end;
 
 procedure TMasterDetailForm.RenderQueue;
@@ -42140,6 +45322,19 @@ begin
       StatusColor := UI_WARN;
       StatusText := Format('%d queued', [QueueCount]);
     end
+    else if HasAttachments and TrayFailed(FAttachments.ToArray) then
+    begin
+      StatusColor := UI_WARN;
+      StatusText := 'An attachment failed';
+    end
+    else if HasAttachments and TrayBusy(FAttachments.ToArray) then
+    begin
+      StatusColor := UI_ACCENT;
+      if FAttachPending.Armed then
+        StatusText := TraySendNote(FAttachments.ToArray)
+      else
+        StatusText := Format('Uploading %d file(s)', [TrayUploading(FAttachments.ToArray)]);
+    end
     else if HasAttachments then
     begin
       StatusColor := UI_ACCENT;
@@ -42179,6 +45374,13 @@ begin
     UpdateComposerState;
     Exit;
   end;
+  { queued with a file still going up (or failed), it would go without it }
+  if (FAttachments <> nil) and (FAttachments.Count > 0) and
+    (TraySendState(FAttachments.ToArray) <> traySendNow) then
+  begin
+    SetStatus(TraySendNote(FAttachments.ToArray));
+    Exit;
+  end;
 
   Prompt := ComposePrompt(Prompt);
   FPromptMemo.Lines.Clear;
@@ -42189,90 +45391,6 @@ begin
   FQueuedPrompts.Enqueue(Prompt);
   RenderQueue;
   SetStatus(Format('queued %d message(s)', [FQueuedPrompts.Count]));
-end;
-
-function TMasterDetailForm.ComposePrompt(const TypedPrompt: string): string;
-var
-  Attachment: TChatAttachment;
-  Text: TStringBuilder;
-begin
-  if (FAttachments = nil) or (FAttachments.Count = 0) then
-    Exit(TypedPrompt);
-
-  Text := TStringBuilder.Create;
-  try
-    for Attachment in FAttachments do
-    begin
-      Text.AppendLine('Attached file: ' + Attachment.Name);
-      Text.AppendLine('```');
-      Text.AppendLine(Attachment.Content);
-      Text.AppendLine('```');
-      Text.AppendLine;
-    end;
-    if TypedPrompt <> '' then
-      Text.Append(TypedPrompt);
-    Result := Text.ToString;
-  finally
-    Text.Free;
-  end;
-end;
-
-procedure TMasterDetailForm.AttachFilesClick(Sender: TObject);
-const
-  ATTACH_MAX_BYTES = 4 * 1024 * 1024;
-var
-  Added: Integer;
-  Dialog: TOpenDialog;
-  FilePath: string;
-  Skipped: Integer;
-begin
-  Dialog := TOpenDialog.Create(Self);
-  try
-    Dialog.Filter := 'Text and code files|*.txt;*.md;*.markdown;*.pas;*.pp;*.inc;*.dpr;*.lpr;*.json;*.yaml;*.yml;*.toml;*.ini;*.csv;*.html;*.htm;*.css;*.js;*.ts;*.py;*.rb;*.php;*.sql;*.sh;*.bat;*.ps1|All files|*.*';
-    Dialog.Options := Dialog.Options + [TOpenOption.ofAllowMultiSelect,
-      TOpenOption.ofFileMustExist];
-    if not Dialog.Execute then
-      Exit;
-
-    Added := 0;
-    Skipped := 0;
-    for FilePath in Dialog.Files do
-    begin
-      if TFile.GetSize(FilePath) > ATTACH_MAX_BYTES then
-      begin
-        Inc(Skipped);
-        Continue;
-      end;
-      try
-        AddAttachment(ExtractFileName(FilePath),
-          TFile.ReadAllText(FilePath, TEncoding.UTF8));
-        Inc(Added);
-      except
-        Inc(Skipped);
-      end;
-    end;
-  finally
-    Dialog.Free;
-  end;
-
-  if Skipped > 0 then
-    SetStatus(Format('attached %d file(s), skipped %d', [Added, Skipped]))
-  else
-    SetStatus(Format('attached %d file(s)', [Added]));
-end;
-
-procedure TMasterDetailForm.AttachmentRemoveClick(Sender: TObject);
-var
-  Index: Integer;
-begin
-  if not (Sender is TButton) then
-    Exit;
-  Index := StrToIntDef(TButton(Sender).TagString, -1);
-  if (Index < 0) or (Index >= FAttachments.Count) then
-    Exit;
-  FAttachments.Delete(Index);
-  RenderAttachments;
-  SetStatus('attachment removed');
 end;
 
 procedure TMasterDetailForm.ClearAttachmentsClick(Sender: TObject);
@@ -42434,6 +45552,12 @@ var
     TranscriptItem: TListBoxItem;
     TranscriptRow: TLayout;
     RowHeight: Single;
+    { a reply's inline Markdown (PasclawInline): the sources it cites, in
+      the order of first use, and the URLs its tools returned (a picture
+      at one of them shows without asking) }
+    IsReply: Boolean;
+    TurnCites: TUrlList;
+    TurnTrusted: TUrlList;
 
     function EstimateTextLines(const Text: string; CharsPerLine: Integer): Integer;
     var
@@ -42524,6 +45648,190 @@ var
       Result := StringReplace(Result, '__', '', [rfReplaceAll]);
     end;
 
+    procedure CollectTrusted;
+    { the URLs in the results of the turn's tools, as the web's mdUrlsIn }
+    var
+      Root: TJSONValue;
+      V: TJSONValue;
+      I: Integer;
+    begin
+      TurnTrusted := nil;
+      if Trim(ToolDetailsValue) = '' then
+        Exit;
+      Root := TJSONObject.ParseJSONValue(ToolDetailsValue);
+      try
+        if Root is TJSONArray then
+          for I := 0 to TJSONArray(Root).Count - 1 do
+            if TJSONArray(Root).Items[I] is TJSONObject then
+            begin
+              V := TJSONObject(TJSONArray(Root).Items[I]).GetValue('result');
+              if V <> nil then
+                AddUrlsIn(V.Value, TurnTrusted);
+            end;
+      finally
+        Root.Free;
+      end;
+    end;
+
+    procedure AddImageBlock(const Url, Alt: string);
+    { A picture the reply wrote: shown, when the web's rule lets it
+      (ImageShownByRule) or Show did; else held, with Show and Always
+      from <host>. A fixed height either way, so the row measures the
+      same before and after the picture comes. }
+    const
+      IMG_H = 180;
+      HOLD_H = 34;
+    var
+      Frame: TRectangle;
+      Pic: TImage;
+      PicNote: TLabel;
+      Hold: TRectangle;
+      L: TLabel;
+      B: TButton;
+      Host, Caption: string;
+    begin
+      Host := UrlHostOf(Url);
+      if ImageShownByRule(Url, UrlHostOf(GatewayBaseUrl), TurnTrusted, FImgHosts) or
+        FImgShown.ContainsKey(Url) then
+      begin
+        Frame := TRectangle.Create(BodyHost);
+        Frame.Parent := BodyHost;
+        Frame.Align := TAlignLayout.Top;
+        Frame.Height := IMG_H;
+        StyleChromeRect(Frame, UI_PANEL, UI_BORDER, 6, False);
+        SetControlMargins(Frame, 0, GAP_XS, Max(0, MaxBubbleWidth - 320), GAP_XS);
+        Frame.TagString := 'tvimg' + #9 + Url;
+        if Host <> '' then
+        begin
+          Frame.HitTest := True;
+          Frame.Cursor := crHandPoint;
+          Frame.Hint := Url;
+          Frame.ShowHint := True;
+          Frame.OnClick := ToolImageClick;
+        end
+        else
+          Frame.HitTest := False;
+        Pic := TImage.Create(Frame);
+        Pic.Parent := Frame;
+        Pic.Align := TAlignLayout.Client;
+        Pic.HitTest := False;
+        Pic.WrapMode := TImageWrapMode.Fit;
+        SetControlMargins(Pic, 3, 3, 3, 3);
+        PicNote := TLabel.Create(Frame);
+        PicNote.Parent := Frame;
+        PicNote.Align := TAlignLayout.Client;
+        PicNote.HitTest := False;
+        PicNote.TextSettings.HorzAlign := TTextAlign.Center;
+        PicNote.TextSettings.VertAlign := TTextAlign.Center;
+        StyleLabel(PicNote, UI_MUTED, TXT_CAPTION, False);
+        PicNote.Text := 'loading picture';
+        RequestToolImage(Url);
+        FillToolImageFrame(Frame);
+        ContentHeight := ContentHeight + IMG_H + GAP_XS * 2;
+        Exit;
+      end;
+      Hold := TRectangle.Create(BodyHost);
+      Hold.Parent := BodyHost;
+      Hold.Align := TAlignLayout.Top;
+      Hold.Height := HOLD_H;
+      StyleChromeRect(Hold, UI_PANEL_ALT, UI_BORDER, 6, False);
+      SetControlMargins(Hold, 0, GAP_XS, 0, GAP_XS);
+      SetControlPadding(Hold, GAP_S, 3, 3, 3);
+      Hold.HitTest := False;
+      Caption := 'Always from ' + Host;
+      B := TButton.Create(Hold);
+      B.Parent := Hold;
+      B.Align := TAlignLayout.Right;
+      B.Width := ButtonFitW(0, Round(MeasuredWidth(Caption, 12.5)), 20);
+      B.Text := Caption;
+      B.Hint := 'Show pictures from ' + Host + ' without asking';
+      B.ShowHint := True;
+      B.TagString := 'imgalways' + #9 + Index.ToString + #9 + Url;
+      B.OnClick := ChatImageGateClick;
+      StyleButton(B, False);
+      B := TButton.Create(Hold);
+      B.Parent := Hold;
+      B.Align := TAlignLayout.Right;
+      B.Width := ButtonFitW(52, Round(MeasuredWidth('Show', 12.5)), 20);
+      B.Text := 'Show';
+      B.Hint := 'Show this picture (it is fetched from ' + Host + ')';
+      B.ShowHint := True;
+      B.TagString := 'imgshow' + #9 + Index.ToString + #9 + Url;
+      B.OnClick := ChatImageGateClick;
+      SetControlMargins(B, 0, 0, GAP_XS, 0);
+      StyleButton(B, False);
+      L := TLabel.Create(Hold);
+      L.Parent := Hold;
+      L.Align := TAlignLayout.Client;
+      L.HitTest := False;
+      if Alt <> '' then
+        L.Text := Alt + ' ' + #$2014 + ' image from ' + Host
+      else
+        L.Text := 'Image from ' + Host;
+      StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+      ClipLabel(L);
+      ContentHeight := ContentHeight + HOLD_H + GAP_XS * 2;
+    end;
+
+    function AddRichPara(const Spans: TInlineSpans; Size: Single;
+      Bold: Boolean; Ink: TAlphaColor; Indent, Height, MarginV: Single): TRichPara;
+    begin
+      Result := TRichPara.Create(BodyHost);
+      Result.Parent := BodyHost;
+      Result.Align := TAlignLayout.Top;
+      Result.Height := Height;
+      SetControlMargins(Result, Indent, MarginV, 0, MarginV);
+      Result.SetContent(Spans, '', CODE_FONT_FAMILY, Size, Bold,
+        LabelInkFor(Ink, FDarkStyleEnabled),
+        LabelInkFor(UI_ACCENT, FDarkStyleEnabled),
+        LabelInkFor($FFAEB5C2, FDarkStyleEnabled));   { --text-2 }
+      Result.OnLink := ChatLinkOpen;
+      Result.OnHover := ChatLinkHover;
+      if Result.HitTest then
+      begin
+        Result.OnMouseEnter := ChatCardMouseEnter;
+        Result.OnMouseLeave := ChatCardMouseLeave;
+      end;
+    end;
+
+    procedure AddSourcesBlock;
+    { the sources the reply cited, numbered as its citations are }
+    var
+      I: Integer;
+      Host, Rest: string;
+      Spans: TInlineSpans;
+      Head: TLabel;
+    begin
+      if Length(TurnCites) = 0 then
+        Exit;
+      Head := TLabel.Create(BodyHost);
+      Head.Parent := BodyHost;
+      Head.Align := TAlignLayout.Top;
+      Head.Height := ROW_TEXT;
+      Head.HitTest := False;
+      Head.Text := 'SOURCES';
+      SetControlMargins(Head, 0, GAP_S, 0, 0);
+      StyleLabel(Head, UI_MUTED, TXT_CAPTION, True);
+      ContentHeight := ContentHeight + ROW_TEXT + GAP_S;
+      for I := 0 to High(TurnCites) do
+      begin
+        SourceParts(TurnCites[I], Host, Rest);
+        SetLength(Spans, 2);
+        Spans[0] := Default(TInlineSpan);
+        Spans[0].Kind := ikText;
+        Spans[0].Text := IntToStr(I + 1) + '  ';
+        Spans[0].Bold := True;
+        Spans[1] := Default(TInlineSpan);
+        Spans[1].Kind := ikLink;
+        Spans[1].Url := TurnCites[I];
+        Spans[1].Text := Host;
+        if Rest <> '' then
+          Spans[1].Text := Host + '  ' + ShortUrl('https://x' + Rest).Substring(1);
+        AddRichPara(Spans, TXT_BODY, False, UI_CHAT_TEXT, 0, TXT_BODY + 10, 1);
+        ContentHeight := ContentHeight + TXT_BODY + 12;
+      end;
+    end;
+
     procedure AddTextLabel(const Text: string; Size: Single; Bold: Boolean;
       Accent: Boolean = False; Indent: Single = 0; Tight: Boolean = False);
     var
@@ -42531,10 +45839,49 @@ var
       SegmentHeight: Single;
       SegmentLabel: TLabel;
       SegmentText: string;
+      Spans: TInlineSpans;
+      Plain: string;
+      Ink: TAlphaColor;
+      K: Integer;
     begin
       SegmentText := Trim(Text);
       if SegmentText = '' then
         Exit;
+      { a reply's paragraph with links, code or emphasis: drawn with its
+        spans (the web's inline()), at the height the plain text measures
+        -- the same estimate as a label, so the row measures as before }
+      if IsReply and HasInlineMarkup(SegmentText) then
+      begin
+        Spans := InlineSpans(SegmentText, TurnCites);
+        Plain := Trim(SpansText(Spans));
+        if Plain <> '' then
+        begin
+          Lines := EstimateTextLines(Plain,
+            Max(12, Trunc(CharsPerLine * TXT_CHAT / Max(Size, 1))));
+          SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 20,
+            Lines * (Size + 8) + 12));
+          if Tight then
+            SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 10, Lines * (Size + 8) + 2));
+          if Accent then
+            Ink := UI_ACCENT
+          else
+            Ink := UI_CHAT_TEXT;
+          if Tight then
+          begin
+            AddRichPara(Spans, Size, Bold, Ink, Indent, SegmentHeight, 1);
+            ContentHeight := ContentHeight + SegmentHeight + 2;
+          end
+          else
+          begin
+            AddRichPara(Spans, Size, Bold, Ink, Indent, SegmentHeight, 4);
+            ContentHeight := ContentHeight + SegmentHeight + 8;
+          end;
+        end;
+        for K := 0 to High(Spans) do
+          if Spans[K].Kind = ikImage then
+            AddImageBlock(Spans[K].Url, Spans[K].Text);
+        Exit;
+      end;
       { CharsPerLine is counted at the chat size; a heading's larger glyphs
         fit fewer to a line }
       Lines := EstimateTextLines(SegmentText,
@@ -43403,6 +46750,7 @@ var
       DetailObj: TJSONObject;
       ErrList: TArray<string>;
       Expand: Boolean;      { this card open: Tools' toggle, or Thinking's }
+      OpenByHand: Boolean;  { or as it was opened or shut by hand }
       Header: TLayout;
       HeaderLabel: TLabel;
       I: Integer;
@@ -43522,6 +46870,10 @@ var
           Expand := FChatThinkMode = tmExpanded
         else
           Expand := FChatToolsExpanded;
+        { opened or shut by hand, as the web's <details>: the toolbar's
+          toggles set them all again }
+        if FChatCardOpen.TryGetValue(PartKey(I, 'OPEN'), OpenByHand) then
+          Expand := OpenByHand;
         Panel := TRectangle.Create(BodyHost);
         Panel.Parent := BodyHost;
         Panel.Align := TAlignLayout.Top;
@@ -43544,7 +46896,16 @@ var
         Header.Parent := Panel;
         Header.Align := TAlignLayout.Top;
         Header.Height := ROW_TEXT;
-        Header.HitTest := False;
+        Header.HitTest := True;
+        Header.Cursor := crHandPoint;
+        Header.TagString := 'cardopen' + #9 + BoolToStr(Expand, True) + #9 +
+          PartKey(I, 'OPEN');
+        if Expand then
+          Header.Hint := 'Hide the details'
+        else
+          Header.Hint := 'Show the details';
+        Header.ShowHint := True;
+        Header.OnClick := ChatCardOpenClick;
 
         { the web's card summary: a dot -- the accent, or the danger red
           when the call failed -- then the call as it was made, name(args),
@@ -43660,6 +47021,17 @@ var
     { One predicate, shared rules -- see MarkdownNeedsBlockRenderer. }
     HasRichText := HasToolCards or HasToolDetails or
       (Pos('```', BodyText) > 0) or MarkdownNeedsBlockRenderer(BodyText);
+    { a reply's links and emphasis are drawn by the block renderer's
+      paragraphs (AddTextLabel), never by the plain label }
+    IsReply := SameText(RoleValue, 'assistant') and (Total > 0);
+    TurnCites := nil;
+    TurnTrusted := nil;
+    if IsReply then
+    begin
+      if HasInlineMarkup(BodyText) then
+        HasRichText := True;
+      CollectTrusted;
+    end;
 
     AvailableWidth := 640;
     if (FChatFlow <> nil) and (FChatFlow.Width > 0) then
@@ -43877,6 +47249,7 @@ var
         RenderToolCardBlocks
       else
         RenderBodyBlocks;
+      AddSourcesBlock;
       if HasToolDetails then
         RenderToolDetailBlocks;
     end
@@ -44061,9 +47434,8 @@ begin
   { the parts' texts are put back as the rows are built }
   if FromIndex = -1 then
     FToolPartRaw.Clear;
-  { the running turn is this chat's: a new chat's, or the one it was sent in }
-  ThinkingHere := FSending and ((FActiveSessionId = '') or
-    (FActiveSessionId = FChatTurnSessionId));
+  { a turn running in the chat on screen (FRuns.Shown): its row at the foot }
+  ThinkingHere := FSending;
   AssistantCount := 0;
   OtherCount := 0;
   UserCount := 0;
@@ -44156,6 +47528,8 @@ begin
       { kept across the rebuild, and put back at the foot below }
       if FThinkingRow <> nil then
         FThinkingRow.Parent := nil;
+      if FAskRow <> nil then
+        FAskRow.Parent := nil;
       Patch := (FromIndex >= 0) and (FromIndex >= FChatRenderedFirst) and
         (FromIndex <= FTurns.Count) and (FChatFlow.ChildrenCount > 0);
       if Patch then
@@ -44228,6 +47602,8 @@ begin
         if FChatFlow.Children[I] is TControl then
           ChatFlowHeight := ChatFlowHeight +
             TControl(FChatFlow.Children[I]).Height;
+      { the turn's questions, under its reply }
+      ChatFlowHeight := ChatFlowHeight + AskRowPlace;
       if ThinkingHere then
       begin
         EnsureThinkingRow;
@@ -44322,77 +47698,49 @@ begin
   end;
 end;
 
-procedure TMasterDetailForm.UpdateLastAssistantTurn(const Text: string);
-var
-  I: Integer;
-  Turn: TChatTurn;
-begin
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') then
-    begin
-      Turn := FTurns[I];
-      Turn.Text := Text;
-      FTurns[I] := Turn;
-      { only this turn's row is built again, not the whole transcript }
-      RenderChatFrom(I);
-      Exit;
-    end;
-  AddTurn('assistant', Text);
-  RenderChatFrom(FTurns.Count - 1);
-end;
-
-procedure TMasterDetailForm.UpdateLastAssistantToolDetails(
-  const ToolDetails: string);
-var
-  I: Integer;
-  Turn: TChatTurn;
-begin
-  if Trim(ToolDetails) = '' then
-    Exit;
-  for I := FTurns.Count - 1 downto 0 do
-    if SameText(FTurns[I].Role, 'assistant') then
-    begin
-      Turn := FTurns[I];
-      Turn.ToolDetails := ToolDetails;
-      FTurns[I] := Turn;
-      RenderChatFrom(I);
-      Exit;
-    end;
-end;
-
-procedure TMasterDetailForm.QueueLiveThinking(const Text: string);
+procedure TMasterDetailForm.QueueLiveThinking(Run: TChatRun; const Text: string);
 { From the stream's thread, once per piece of thinking: the thinking row's
-  line shows the newest. As QueueAssistantUpdate, an older one finding a
-  newer behind it does nothing. }
+  line shows the newest -- the run's own, drawn only while its chat is
+  open. As QueueAssistantUpdate, an older one finding a newer behind it
+  does nothing. }
 var
   Seq: Integer;
 begin
-  Seq := AtomicIncrement(FLiveThinkSeq);
+  if Run = nil then
+    Exit;
+  Seq := AtomicIncrement(Run.LiveSeq);
   TThread.Queue(nil,
     procedure
     begin
-      if Seq <> FLiveThinkSeq then
+      if Seq <> Run.LiveSeq then
         Exit;
-      FLiveThinking := Text;
-      UpdateThinkingRow;
+      Run.LiveThinking := Text;
+      if Run = FRuns.Shown then
+        UpdateThinkingRow;
     end);
 end;
 
-procedure TMasterDetailForm.QueueAssistantUpdate(const Text: string);
+procedure TMasterDetailForm.QueueAssistantUpdate(Run: TChatRun;
+  const Text: string);
 { From the stream's thread, once per chunk. Chunks can come faster than a
   reply can be drawn, and each carries all the text so far, so only the
   newest queued one is drawn: an older one finding a newer behind it does
-  nothing. }
+  nothing. Into the run's own chat: the transcript while it is open, its
+  copy while it is not (nothing is drawn then). }
 var
   Seq: Integer;
 begin
-  Seq := AtomicIncrement(FStreamUpdateSeq);
+  Seq := AtomicIncrement(Run.UpdateSeq);
   TThread.Queue(nil,
     procedure
+    var
+      Row: Integer;
     begin
-      if Seq <> FStreamUpdateSeq then
+      if Seq <> Run.UpdateSeq then
         Exit;
-      UpdateLastAssistantTurn(Text);
+      Row := FRuns.SetText(Run, Text);
+      if Row >= 0 then
+        RenderChatFrom(Row);
     end);
 end;
 
@@ -44447,7 +47795,6 @@ begin
   FThinkingTasks.HitTest := False;
   SetControlMargins(FThinkingTasks, 0, GAP_S, 0, 0);
   FThinkingChecklist := '';
-  FLiveThinking := '';
 
   Line := TLayout.Create(FThinkingRow);
   Line.Parent := FThinkingRow;
@@ -44862,7 +48209,8 @@ begin
 end;
 
 function TMasterDetailForm.ExtractSseDeltas(var Buffer: string;
-  const ChunkText: string; out Done: Boolean; ToolDetails: TStrings): string;
+  const ChunkText: string; out Done: Boolean; ToolDetails: TStrings;
+  Run: TChatRun): string;
 var
   DataText: string;
   EventText: string;
@@ -44909,10 +48257,11 @@ begin
         if AddThinkingEvent(ToolDetails, Trim(Copy(Trim(Copy(Line, 2,
           MaxInt)), Length('pasclaw-thinking ') + 1, MaxInt)), Thought,
           Replaced) then
-          QueueLiveThinking(Thought);
-        { the round's card is drawn again, not just grown }
-        if Replaced then
-          FThinkingReplaced := True;
+          QueueLiveThinking(Run, Thought);
+        { the round's card is drawn again, not just grown (the run's own
+          flag: two chats' streams can be parsing at once) }
+        if Replaced and (Run <> nil) then
+          Run.ThinkingReplaced := True;
       end;
     end;
 
@@ -45151,7 +48500,7 @@ begin
   AddCommand('new', 'start a new session');
   AddCommand('onboard', 'configure provider and memory');
   AddCommand('plan', 'switch to plan mode');
-  AddCommand('preset', 'load, save, or delete prompt presets');
+  AddCommand('preset', 'load, save, rename or delete prompt presets');
   AddCommand('provider', 'open provider setup');
   AddCommand('refresh', 'connect and refresh gateway state');
   AddCommand('regen', 'regenerate from a previous turn');
@@ -45189,9 +48538,9 @@ var
   EncodedText: string;
   I: Integer;
   Index: Integer;
-  Ini: TIniFile;
   Name: string;
-  Names: TStringList;
+  PresetList: TPresetNames;
+  Replaced: Boolean;
   Text: string;
   SpacePos: Integer;
   Turn: TChatTurn;
@@ -45225,7 +48574,7 @@ begin
     AddTurn('assistant', 'Slash commands:' + sLineBreak +
       '/new, /clear, /plan, /build, /chat, /sessions, /refresh, /model [name], /provider [name], /models, /think [level], /preset' +
       sLineBreak +
-      '/preset [name], /preset save <name>, /preset delete <name>' +
+      '/preset [name], /preset save|delete <name>, /preset rename <old> -> <new>' +
       sLineBreak +
       '/remember <fact>, /edit <turn>, /regen <turn>, /chatfiles, /onboard, /memory [query], /kb [query], /files [path], /mcp, /tools, /cron, /skills, /workflow [id], /vault [query], /logs, /stats, /checkpoints, /relay, /settings');
     RenderChat;
@@ -45426,44 +48775,40 @@ begin
 
   if (Cmd = 'preset') or (Cmd = 'presets') then
   begin
+    { /preset lists; /preset <name> loads; save, rename (old -> new) and
+      delete as the Details column's buttons, through PasclawPresets }
     Action := '';
-    Name := Arg;
-    if Arg <> '' then
+    Name := Trim(Arg);
+    SpacePos := Pos(' ', Name);
+    if SpacePos > 0 then
+      Action := LowerCase(Copy(Name, 1, SpacePos - 1))
+    else
+      Action := LowerCase(Name);
+    if (Action = 'save') or (Action = 'delete') or (Action = 'del') or
+      (Action = 'rename') or (Action = 'load') or (Action = 'list') then
     begin
-      SpacePos := Pos(' ', Arg);
       if SpacePos > 0 then
-      begin
-        Action := LowerCase(Copy(Arg, 1, SpacePos - 1));
-        Name := Trim(Copy(Arg, SpacePos + 1, MaxInt));
-      end
+        Name := Trim(Copy(Name, SpacePos + 1, MaxInt))
+      else
+        Name := '';
+    end
+    else if Name <> '' then
+      Action := 'load';
+
+    if (Name = '') and ((Action = '') or (Action = 'list')) then
+    begin
+      PresetList := PresetNames(FConfigFile);
+      if Length(PresetList) = 0 then
+        Text := 'No prompt presets saved.'
       else
       begin
-        Action := 'load';
-        Name := Arg;
+        Text := 'Prompt presets:';
+        for I := 0 to High(PresetList) do
+          Text := Text + sLineBreak + '- ' + PresetList[I];
       end;
-    end;
-
-    if (Arg = '') or ((Action <> 'load') and (Action <> 'save') and
-      (Action <> 'delete') and (Action <> 'del')) then
-    begin
-      Names := TStringList.Create;
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.ReadSection('prompt_presets', Names);
-        Names.Sort;
-        if Names.Count = 0 then
-          Text := 'No prompt presets saved.'
-        else
-        begin
-          Text := 'Prompt presets:';
-          for I := 0 to Names.Count - 1 do
-            Text := Text + sLineBreak + '- ' + Names[I];
-        end;
-      finally
-        Ini.Free;
-        Names.Free;
-      end;
-      AddTurn('assistant', Text);
+      AddTurn('assistant', Text + sLineBreak + sLineBreak +
+        '/preset <name> loads one; /preset save <name>, /preset rename ' +
+        '<old> -> <new>, /preset delete <name>.');
       RenderChat;
       SetStatus('presets');
       Exit;
@@ -45477,33 +48822,48 @@ begin
 
     if Action = 'save' then
     begin
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.WriteString('prompt_presets', Name,
-          EncodeIniText(FSystemMemo.Lines.Text));
-      finally
-        Ini.Free;
+      Text := PresetSave(FConfigFile, Name, FSystemMemo.Lines.Text, Replaced);
+      if Text <> '' then
+      begin
+        SetStatus('preset not saved: ' + Text);
+        Exit;
       end;
       LoadPromptPresets;
-      if FPromptPresetCombo <> nil then
-      begin
-        Index := FPromptPresetCombo.Items.IndexOf(Name);
-        if Index >= 0 then
-          FPromptPresetCombo.ItemIndex := Index;
-      end;
+      SelectPreset(Name);
       if FPresetNameEdit <> nil then
         FPresetNameEdit.Text := Name;
-      SetStatus('saved preset: ' + Name);
+      SetStatus('saved preset: ' + Name + IfThen(Replaced, ' (replaced)', ''));
+      Exit;
+    end;
+
+    if Action = 'rename' then
+    begin
+      SpacePos := Pos('->', Name);
+      if SpacePos = 0 then
+      begin
+        SetStatus('rename as: /preset rename <old> -> <new>');
+        Exit;
+      end;
+      EncodedText := Trim(Copy(Name, SpacePos + 2, MaxInt));
+      Name := Trim(Copy(Name, 1, SpacePos - 1));
+      Text := PresetRename(FConfigFile, Name, EncodedText);
+      if Text <> '' then
+      begin
+        SetStatus('preset not renamed: ' + Text);
+        Exit;
+      end;
+      LoadPromptPresets;
+      SelectPreset(EncodedText);
+      SetStatus('renamed preset: ' + Name + ' -> ' + EncodedText);
       Exit;
     end;
 
     if (Action = 'delete') or (Action = 'del') then
     begin
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.DeleteKey('prompt_presets', Name);
-      finally
-        Ini.Free;
+      if not PresetDelete(FConfigFile, Name) then
+      begin
+        SetStatus('preset not found: ' + Name);
+        Exit;
       end;
       LoadPromptPresets;
       if FPresetNameEdit <> nil then
@@ -45512,26 +48872,16 @@ begin
       Exit;
     end;
 
-    Ini := TIniFile.Create(FConfigFile);
-    try
-      EncodedText := Ini.ReadString('prompt_presets', Name, #1);
-    finally
-      Ini.Free;
-    end;
-    if EncodedText = #1 then
+    if not PresetRead(FConfigFile, Name, Text) then
     begin
       SetStatus('preset not found: ' + Name);
       Exit;
     end;
-    FSystemMemo.Lines.Text := DecodeIniText(EncodedText);
+    Name := PresetFind(FConfigFile, Name);
+    FSystemMemo.Lines.Text := Text;
     if FPresetNameEdit <> nil then
       FPresetNameEdit.Text := Name;
-    if FPromptPresetCombo <> nil then
-    begin
-      Index := FPromptPresetCombo.Items.IndexOf(Name);
-      if Index >= 0 then
-        FPromptPresetCombo.ItemIndex := Index;
-    end;
+    SelectPreset(Name);
     SetStatus('loaded preset: ' + Name);
     Exit;
   end;
@@ -46366,6 +49716,12 @@ begin
     Lbl := 'Speaking';
     Tip := 'Press to stop reading and listen again.';
   end
+  else if Phase = 'connect' then
+  begin
+    { the live conversation (VoiceLiveOffer) is being opened }
+    Lbl := 'Connecting';
+    Tip := 'Press to end it.';
+  end
   else
   begin
     Lbl := 'Voice';
@@ -46419,8 +49775,15 @@ begin
     VoiceStart;
     Exit;
   end;
+  { live, while it speaks: the rest of that answer is not played, and it
+    listens (TLiveSession.Press) }
+  if (FLive <> nil) and FLive.Press then
+  begin
+    VoiceLiveApply(FLive.Take);
+    Exit;
+  end;
   { while it reads: stop reading and listen; otherwise end the conversation }
-  if FVoicePhase = 'speak' then
+  if (FLive = nil) and (FVoicePhase = 'speak') then
   begin
     Inc(FVoiceSeq);
     SpeechStop;
@@ -46468,7 +49831,9 @@ begin
     FVoiceTimer.OnTimer := VoiceTick;
   end;
   FVoiceTimer.Enabled := True;
-  VoiceSetPhase('listen');
+  { live when the gateway offers it, else listening the normal way }
+  VoiceSetPhase('connect');
+  VoiceLiveOffer;
 end;
 
 procedure TMasterDetailForm.VoiceEnd;
@@ -46477,6 +49842,13 @@ begin
     Exit;
   FVoiceOn := False;
   Inc(FVoiceSeq);
+  { a live conversation: close it, and keep what was said }
+  if FLive <> nil then
+  begin
+    FLive.Stop;
+    VoiceLiveApply(FLive.Take);
+    VoiceLiveDrop;
+  end;
   if FVoiceTimer <> nil then
     FVoiceTimer.Enabled := False;
   if FVoiceMic <> nil then
@@ -46501,6 +49873,11 @@ var
 begin
   if not FVoiceOn or (FVoiceMic = nil) or (FVoiceEar = nil) then
     Exit;
+  if FLive <> nil then
+  begin
+    VoiceLiveTick;
+    Exit;
+  end;
   { always read, so what came while it was busy is not heard later }
   N := FVoiceMic.Read(Got);
   { the reading ended (or was stopped from elsewhere): listen again }
@@ -46631,6 +50008,543 @@ begin
       ComposerNotice('The reply was not read aloud: ' + Why);
       VoiceSetPhase('listen');
     end);
+end;
+
+{ ---- the live voice conversation ----
+  The web UI's voiceLive* (webui.html), with PasClaw.Client.VoiceLive
+  holding the state and PasClaw.Client.VoiceLiveWire the socket and the
+  speaker. The microphone is the conversation's own (FVoiceMic), read by
+  FVoiceTimer as before; the socket's messages are polled on the same tick.
+  A live conversation is talk only: the token the gateway hands out fixes
+  the model and its instruction, and no tools. }
+
+procedure TMasterDetailForm.VoiceLiveOffer;
+(* Whether this conversation can be live: GET /v1/tts says so
+   (live.available), and POST /v1/voice/live hands over a token. Neither:
+   the normal conversation, silently. Offered but no token: the normal
+   conversation, and the composer says why -- as the web does. *)
+var
+  Base, Token: string;
+  Seq: Integer;
+begin
+  Seq := FVoiceSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Body: string;
+      Offered, Ok: Boolean;
+      Offer: TLiveOffer;
+    begin
+      Offered := False;
+      Ok := False;
+      Offer := Default(TLiveOffer);
+      try
+        Body := HttpText(Base, Token, '', 'GET', '/v1/tts', '', '',
+          'application/json', Code);
+        Offered := IsHttpOk(Code) and LiveAvailable(Body);
+        if Offered then
+        begin
+          Body := HttpText(Base, Token, '', 'POST', '/v1/voice/live', '{}',
+            'application/json', 'application/json', Code);
+          Ok := LiveParseOffer(Code, Body, Offer);
+        end;
+      except
+        on E: Exception do
+        begin
+          Ok := False;
+          Offer.Error := E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if (Seq <> FVoiceSeq) or not FVoiceOn then
+            Exit;          { ended, or started again, meanwhile }
+          if Ok then
+          begin
+            VoiceLiveBegin(Offer);
+            Exit;
+          end;
+          if Offered then
+            ComposerNotice('Live conversation could not start (' + Offer.Error +
+              '), so the normal voice conversation is used.');
+          VoiceSetPhase('listen');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveBegin(const Offer: TLiveOffer);
+begin
+  FLive := TLiveSession.Create;
+  FLive.Start(Offer.OutputRate);
+  FLivePlayer := TLivePlayer.Create;
+  FLiveTurnGen := -1;
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  FLivePaintFrom := MaxInt;
+  { the socket opens on its own thread and sends the setup first }
+  FLiveLink := TLiveLink.Create(LiveConnectUrl(Offer), FLive.Opened(Offer.Setup));
+  VoiceLiveApply(FLive.Take);
+  SetStatus('voice: connecting to the live conversation');
+end;
+
+procedure TMasterDetailForm.VoiceLiveTick;
+var
+  Got: TVoiceSamples;
+  N, I: Integer;
+  Ev: TLiveLinkEvents;
+  M: TLiveMessage;
+  Outgoing: string;
+begin
+  { always read, so what came while it was busy is not sent late }
+  N := FVoiceMic.Read(Got);
+  if FLiveLink <> nil then
+  begin
+    Ev := FLiveLink.Poll;
+    for I := 0 to High(Ev) do
+    begin
+      case Ev[I].Kind of
+        lkMessage:
+          if LiveParseMessage(Ev[I].Text, FLive.OutRate, M) then
+            FLive.Message(M);
+        lkClosed:
+          FLive.Closed(Ev[I].Text);
+      end;
+      if not VoiceLiveApply(FLive.Take) then
+        Exit;              { ended, or the normal conversation took over }
+    end;
+  end;
+  if N > 0 then
+  begin
+    Outgoing := FLive.Mic(Got, N, FVoiceMic.Rate);
+    if (Outgoing <> '') and (FLiveLink <> nil) then
+      FLiveLink.Send(Outgoing);
+  end;
+  { the answer has played out: listening }
+  FLivePlayer.Tick;
+  if FLive.Playing and not FLivePlayer.Busy then
+    FLive.Drained;
+  if not VoiceLiveApply(FLive.Take) then
+    Exit;
+  { the words, redrawn a few times a second while they grow }
+  if (FLivePaintFrom < MaxInt) and (TThread.GetTickCount64 - FLivePaintAt >= 250) then
+    VoiceLivePaint;
+  LiveReap;
+end;
+
+function TMasterDetailForm.VoiceLiveApply(const A: TLiveActions): Boolean;
+{ False when the live conversation is over (ended, or fell back) }
+var
+  I: Integer;
+  Why: string;
+begin
+  Result := True;
+  for I := 0 to High(A) do
+    case A[I].Kind of
+      laPhase:
+        case A[I].Phase of
+          lpConnect: VoiceSetPhase('connect');
+          lpListen: VoiceSetPhase('listen');
+          lpHear: VoiceSetPhase('hear');
+          lpSpeak: VoiceSetPhase('speak');
+        end;
+      laTurn:
+        VoiceLiveTurn(A[I].User, A[I].Reply);
+      laPlay:
+        if FLivePlayer <> nil then
+          FLivePlayer.Play(A[I].Audio, A[I].Rate);
+      laHush:
+        if FLivePlayer <> nil then
+          FLivePlayer.Hush;
+      laCommit:
+        VoiceLiveCommit(A[I].User, A[I].Reply);
+      laNotice:
+        ComposerNotice(A[I].Text);
+      laFallback:
+        begin
+          { the live path could not be used: carry on the normal way, and say so }
+          VoiceLiveDrop;
+          Why := A[I].Text;
+          if Why <> '' then
+            Why := ' (' + Why + ')';
+          ComposerNotice('Live conversation could not start' + Why +
+            ', so the normal voice conversation is used.');
+          if FVoiceEar <> nil then
+            FVoiceEar.Reset;
+          VoiceSetPhase('listen');
+          Exit(False);
+        end;
+      laEnded:
+        begin
+          Why := A[I].Text;
+          VoiceLiveDrop;
+          VoiceEnd;
+          ComposerNotice('The live conversation ended: ' + Why +
+            '. Press Voice to start another.');
+          Exit(False);
+        end;
+    end;
+end;
+
+procedure TMasterDetailForm.VoiceLiveRows(const User, Reply: string);
+{ the turn's two rows in this chat, made as their words come: what was said
+  goes before its answer, whichever transcription came first }
+var
+  Turn: TChatTurn;
+begin
+  if (FLiveUIdx >= FTurns.Count) or (FLiveAIdx >= FTurns.Count) then
+  begin
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end;
+  Turn.ToolDetails := '';
+  if User <> '' then
+  begin
+    Turn.Role := 'user';
+    Turn.Text := User;
+    if FLiveUIdx >= 0 then
+      FTurns[FLiveUIdx] := Turn
+    else if FLiveAIdx >= 0 then
+    begin
+      FTurns.Insert(FLiveAIdx, Turn);
+      FLiveUIdx := FLiveAIdx;
+      Inc(FLiveAIdx);
+    end
+    else
+    begin
+      FTurns.Add(Turn);
+      FLiveUIdx := FTurns.Count - 1;
+    end;
+    FLivePaintFrom := Min(FLivePaintFrom, FLiveUIdx);
+  end;
+  if Reply <> '' then
+  begin
+    Turn.Role := 'assistant';
+    Turn.Text := Reply;
+    if FLiveAIdx >= 0 then
+      FTurns[FLiveAIdx] := Turn
+    else
+    begin
+      FTurns.Add(Turn);
+      FLiveAIdx := FTurns.Count - 1;
+    end;
+    FLivePaintFrom := Min(FLivePaintFrom, FLiveAIdx);
+  end;
+end;
+
+procedure TMasterDetailForm.VoiceLiveTurn(const User, Reply: string);
+begin
+  if FLiveTurnGen < 0 then
+  begin
+    { a turn begins: the chat it belongs to, noted now, because another
+      chat may be open by the time it is kept }
+    FLiveTurnGen := FChatGen;
+    FLiveTurnSid := FActiveSessionId;
+    FLiveOwner := SnapshotTurns;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end;
+  { another chat is open, or a typed message is being answered: not shown
+    here now (VoiceLiveCommit keeps it) }
+  if (FLiveTurnGen <> FChatGen) or FSending then
+    Exit;
+  VoiceLiveRows(User, Reply);
+end;
+
+procedure TMasterDetailForm.VoiceLiveCommit(const User, Reply: string);
+{ the turn is over (answered or cut short): kept the way a typed turn is }
+var
+  Gen: Integer;
+  Sid: string;
+  Owner: TArray<TChatTurn>;
+  Rows: TArray<TChatTurn>;
+  N, Row: Integer;
+begin
+  if FLiveTurnGen < 0 then
+    VoiceLiveTurn('', '');
+  Gen := FLiveTurnGen;
+  Sid := FLiveTurnSid;
+  Owner := FLiveOwner;
+  FLiveTurnGen := -1;
+  FLiveOwner := nil;
+  if (User = '') and (Reply = '') then
+    Exit;
+  if Gen <> FChatGen then
+  begin
+    (* Said in a chat that is no longer open (PasclawTurns' LiveEndPlace).
+       A turn running there takes the rows into its own copy (or the view,
+       if the chat is on screen again) and saves them when it ends; a saved
+       chat is read again and the rows added after what it holds now; only
+       a chat never saved is made from the snapshot taken when Live began. *)
+    N := 0;
+    SetLength(Rows, 2);
+    if User <> '' then
+    begin
+      Rows[N] := ChatTurn('user', User);
+      Inc(N);
+    end;
+    if Reply <> '' then
+    begin
+      Rows[N] := ChatTurn('assistant', Reply);
+      Inc(N);
+    end;
+    SetLength(Rows, N);
+    case LiveEndPlace(Sid, False, FRuns.Running(Sid)) of
+      liveEndRun:
+        begin
+          Row := FRuns.AddAside(FRuns.BySession(Sid), Rows);
+          if Row >= 0 then
+            RenderChatFrom(Row);
+        end;
+      liveEndRefetch:
+        VoiceLiveAppendSaved(Sid, Rows);
+    else
+      VoiceLiveSaveTurns('', AppendRows(Owner, Rows));
+    end;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+    Exit;
+  end;
+  if FSending then
+  begin
+    { a typed message is being answered, and its own save would undo this
+      one: the rows that are here take their last words now, and what had
+      none is added once it is done }
+    if (FLiveUIdx >= 0) or (FLiveAIdx >= 0) then
+      VoiceLiveRows(User, Reply)
+    else
+    begin
+      FLivePending := FLivePending + [User, Reply];
+      FLivePendingGen := Gen;
+    end;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+    if FLiveFlushTimer = nil then
+    begin
+      FLiveFlushTimer := TTimer.Create(Self);
+      FLiveFlushTimer.Interval := 300;
+      FLiveFlushTimer.OnTimer := VoiceLiveFlush;
+    end;
+    FLiveFlushTimer.Enabled := True;
+    Exit;
+  end;
+  VoiceLiveRows(User, Reply);
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  VoiceLivePaint;
+  VoiceLiveSave;
+end;
+
+procedure TMasterDetailForm.VoiceLiveFlush(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FSending then
+    Exit;
+  FLiveFlushTimer.Enabled := False;
+  if FLivePendingGen = FChatGen then
+  begin
+    I := 0;
+    while I + 1 <= High(FLivePending) do
+    begin
+      FLiveUIdx := -1;
+      FLiveAIdx := -1;
+      VoiceLiveRows(FLivePending[I], FLivePending[I + 1]);
+      Inc(I, 2);
+    end;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end
+  else if Length(FLivePending) > 0 then
+    ComposerNotice('A live turn said while another chat was answering was not kept.');
+  FLivePending := nil;
+  VoiceLivePaint;
+  VoiceLiveSave;
+end;
+
+procedure TMasterDetailForm.VoiceLivePaint;
+begin
+  if FLivePaintFrom < MaxInt then
+  begin
+    if FLivePaintFrom < FTurns.Count then
+      RenderChatFrom(FLivePaintFrom)
+    else
+      RenderChatFrom(0);
+  end;
+  FLivePaintFrom := MaxInt;
+  FLivePaintAt := TThread.GetTickCount64;
+end;
+
+procedure TMasterDetailForm.VoiceLiveSave;
+(* The open chat, saved as a typed turn's is (PUT /v1/sessions/<id>, a new
+   chat made by POST /v1/sessions): one save at a time per chat, the next
+   one after it with what the chat held when it was asked for
+   (TLiveSaves). Another chat's save does not wait for this one, and is
+   not lost to it. *)
+var
+  Key, Body: string;
+begin
+  Key := LiveSaveKey(FActiveSessionId, FChatGen);
+  Body := BuildSessionPayload(SnapshotTurns);
+  if FLiveSaves.Start(Key, Body) then
+    VoiceLiveSaveSend(FActiveSessionId, FChatGen, Key, Body);
+end;
+
+procedure TMasterDetailForm.VoiceLiveSaveSend(const Sid: string; Gen: Integer;
+  const Key, Body: string);
+var
+  Base, Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text, NewId: string;
+    begin
+      NewId := Sid;
+      try
+        if Sid <> '' then
+        begin
+          Text := HttpText(Base, Token, Sid, 'PUT', '/v1/sessions/' + UrlEncode(Sid),
+            Body, 'application/json', 'application/json', Code);
+          if Code = 409 then
+            NewId := '';
+        end;
+        if NewId = '' then
+        begin
+          Text := HttpText(Base, Token, '', 'POST', '/v1/sessions', Body,
+            'application/json', 'application/json', Code);
+          if IsHttpOk(Code) then
+            NewId := ExtractSessionId(Text);
+        end;
+      except
+        { the next turn's save tries again }
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Next, NextSid, NextKey: string;
+        begin
+          if (Gen = FChatGen) and (NewId <> '') and (FActiveSessionId <> NewId) then
+            FActiveSessionId := NewId;
+          { this chat's save asked for meanwhile, under the id it has now
+            (the one it was sent with when none was given) }
+          NextSid := NewId;
+          if NextSid = '' then
+            NextSid := Sid;
+          NextKey := LiveSaveKey(NextSid, Gen);
+          if (FLiveSaves <> nil) and FLiveSaves.Finish(Key, NextKey, Next) then
+            VoiceLiveSaveSend(NextSid, Gen, NextKey, Next);
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveSaveTurns(const Sid: string;
+  const Turns: TArray<TChatTurn>);
+var
+  Base, Token, Body: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Body := BuildSessionPayload(Turns);
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      NewSid: string;
+    begin
+      NewSid := Sid;
+      Code := 0;
+      try
+        { a saved chat is PUT, never made again: a 409 (a turn holding it)
+          must not fork it into a second chat }
+        if NewSid <> '' then
+          HttpText(Base, Token, NewSid, 'PUT', '/v1/sessions/' + UrlEncode(NewSid),
+            Body, 'application/json', 'application/json', Code)
+        else
+          HttpText(Base, Token, '', 'POST', '/v1/sessions', Body,
+            'application/json', 'application/json', Code);
+      except
+        Code := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if not IsHttpOk(Code) then
+            ComposerNotice('A live turn said in another chat could not be saved there.');
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveAppendSaved(const Sid: string;
+  const Rows: TArray<TChatTurn>);
+(* A Live turn's rows for a saved chat that is not open and has no turn
+   running: its turns as the gateway holds them now, then the rows, PUT
+   back. Not the snapshot from when the Live turn began, which a turn sent
+   there since would have outdated. *)
+var
+  Base, Token, S: string;
+  Said: TArray<TChatTurn>;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  { locals, for the thread to hold }
+  S := Sid;
+  Said := Copy(Rows, 0, Length(Rows));
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text: string;
+      Saved: TArray<TChatTurn>;
+    begin
+      Code := 0;
+      try
+        Text := HttpText(Base, Token, S, 'GET', '/v1/sessions/' + UrlEncode(S),
+          '', '', 'application/json', Code);
+        if IsHttpOk(Code) then
+        begin
+          Saved := ParseSessionTurns(Text);
+          HttpText(Base, Token, S, 'PUT', '/v1/sessions/' + UrlEncode(S),
+            BuildSessionPayload(AppendRows(Saved, Said)), 'application/json',
+            'application/json', Code);
+        end;
+      except
+        Code := 0;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if not IsHttpOk(Code) then
+            ComposerNotice('A live turn said in another chat could not be saved there.')
+          { opened again meanwhile, idle: shown as saved, so its next Send
+            carries the rows }
+          else if (FActiveSessionId = S) and not FSending and (FLiveTurnGen < 0) then
+            LoadSession(S);
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveDrop;
+{ the live conversation's socket, speaker and state let go of }
+begin
+  LiveRetire(FLiveLink);
+  FreeAndNil(FLivePlayer);
+  FreeAndNil(FLive);
+  FLiveTurnGen := -1;
+  FLiveOwner := nil;
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  if FLivePaintFrom < MaxInt then
+    VoiceLivePaint;
 end;
 
 { ---- Reply audio: Off, Tones, Droid or Read aloud ---- }
@@ -47164,7 +51078,10 @@ begin
   end;
 end;
 
-procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer;
+  Volume: Integer);
+{ Volume 0..100: a Settings preview, which plays at that volume whatever
+  Reply audio is set to; -1: a reply's sound, at the setting's volume }
 var
   Base, Token, Path, Tail: string;
   Seq: Integer;
@@ -47227,7 +51144,12 @@ begin
               FSndOlderGateway := True;
             (* a newer one is on its way, or meanwhile Sounds went off, a
                conversation began or the chat changed (SoundsCancel) *)
-            if not Ok or not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
+            if not Ok then Exit;
+            if Volume >= 0 then
+            begin
+              if Seq <> FSoundsSeq then Exit;   { a newer preview is on its way }
+            end
+            else if not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
               Seq, FSoundsSeq, Epoch, FSoundsEpoch) then Exit;
             try
               if FSoundsPlayer = nil then
@@ -47243,7 +51165,10 @@ begin
                 Format('pasclaw-studio-sound-%d-%d.wav', [Int64(TThread.GetTickCount), Seq]));
               Mem.SaveToFile(FSoundsFile);
               FSoundsPlayer.FileName := FSoundsFile;
-              FSoundsPlayer.Volume := FSndVolume / 100;
+              if Volume >= 0 then
+                FSoundsPlayer.Volume := Volume / 100
+              else
+                FSoundsPlayer.Volume := FSndVolume / 100;
               FSoundsPlayer.Play;
             except
               { a sound that will not play is not worth a message }
@@ -47320,7 +51245,7 @@ begin
 end;
 
 procedure TMasterDetailForm.ChatTurnDone(const Text: string; Failed, Aborted: Boolean;
-  Gen: Integer; NewerTurn, Asking: Boolean);
+  Shown: Boolean; NewerTurn, Asking: Boolean);
 var
   Said: string;
   I, Turn: Integer;
@@ -47330,8 +51255,12 @@ begin
   begin
     if FVoicePhase = 'think' then
     begin
+      { another chat's turn: the open chat's own, if one runs, is what it
+        is waiting for }
+      if (not Shown) and FSending then
+        Exit;
       Said := '';
-      if not Failed and not Aborted and (Gen = FChatGen) then
+      if not Failed and not Aborted and Shown then
         Said := VoiceLastSaid(Text);
       if Said <> '' then
         VoiceSay(Said)
@@ -47340,8 +51269,8 @@ begin
     end;
     Exit;
   end;
-  { only a turn of the chat still open }
-  if Gen <> FChatGen then
+  { only a turn of the chat on screen }
+  if not Shown then
     Exit;
   SoundsTurnDone(Text, Failed, Aborted, Asking);
   if not FReadAloud or Failed or Aborted or NewerTurn then
@@ -47420,26 +51349,197 @@ begin
   VoLocalPaint;
 end;
 
+{ ---- a turn per chat (PasclawTurns): the open chat's, as the form reads it ---- }
+
+function TMasterDetailForm.GetSending: Boolean;
+begin
+  Result := (FRuns <> nil) and (FRuns.Shown <> nil);
+end;
+
+function TMasterDetailForm.GetChatAbort: Boolean;
+begin
+  Result := FSending and FRuns.Shown.Abort;
+end;
+
+procedure TMasterDetailForm.SetChatAbort(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.Abort := Value;
+end;
+
+function TMasterDetailForm.GetChatTurnSessionId: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.SessionId;
+end;
+
+function TMasterDetailForm.GetChatSpawnOpen: Boolean;
+begin
+  Result := FSending and FRuns.Shown.SpawnOpen;
+end;
+
+procedure TMasterDetailForm.SetChatSpawnOpen(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.SpawnOpen := Value;
+end;
+
+function TMasterDetailForm.GetChatSpawnAgent: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.SpawnAgent;
+end;
+
+procedure TMasterDetailForm.SetChatSpawnAgent(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.SpawnAgent := Value;
+end;
+
+function TMasterDetailForm.GetChatBgSending: Boolean;
+begin
+  Result := FSending and FRuns.Shown.BgSending;
+end;
+
+procedure TMasterDetailForm.SetChatBgSending(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.BgSending := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNote: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.BgNote;
+end;
+
+procedure TMasterDetailForm.SetChatBgNote(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.BgNote := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNoteErr: Boolean;
+begin
+  Result := FSending and FRuns.Shown.BgNoteErr;
+end;
+
+procedure TMasterDetailForm.SetChatBgNoteErr(Value: Boolean);
+begin
+  if FSending then
+    FRuns.Shown.BgNoteErr := Value;
+end;
+
+function TMasterDetailForm.GetChatBgNoteUntil: TDateTime;
+begin
+  Result := 0;
+  if FSending then
+    Result := FRuns.Shown.BgNoteUntil;
+end;
+
+procedure TMasterDetailForm.SetChatBgNoteUntil(Value: TDateTime);
+begin
+  if FSending then
+    FRuns.Shown.BgNoteUntil := Value;
+end;
+
+function TMasterDetailForm.GetTurnStartTick: UInt64;
+begin
+  Result := 0;
+  if FSending then
+    Result := FRuns.Shown.StartTick;
+end;
+
+function TMasterDetailForm.GetLiveThinking: string;
+begin
+  Result := '';
+  if FSending then
+    Result := FRuns.Shown.LiveThinking;
+end;
+
+procedure TMasterDetailForm.SetLiveThinking(const Value: string);
+begin
+  if FSending then
+    FRuns.Shown.LiveThinking := Value;
+end;
+
+function TMasterDetailForm.GetQueuedPrompts: TQueue<string>;
+begin
+  if FSending then
+    Result := FRuns.Shown.Queue
+  else
+    Result := FIdleQueue;
+end;
+
+procedure TMasterDetailForm.RunStopComputer(Run: TChatRun);
+{ ComputerStopChat for a turn whether or not its chat is open }
+begin
+  if (FComputer <> nil) and (Run <> nil) and (Run.SessionId <> '') then
+    FComputer.StopConversation(Run.SessionId);
+end;
+
+procedure TMasterDetailForm.ChatViewLeave;
+(* The open chat is being left (another opened, a new one, deleted, another
+   workspace). A turn running in it goes on off screen, into its own copy
+   of the chat; its clocks here stop, and an answer about what it waits on
+   that is still on its way is dropped. *)
+begin
+  if not FSending then
+    Exit;
+  FRuns.Leave;
+  FThinkingTimer.Enabled := False;
+  FChatSpawnTimer.Enabled := False;
+  Inc(FChatSpawnGen);
+  FThinkingShownSec := -1;
+  RenderQueue;
+end;
+
+function TMasterDetailForm.ChatViewEnter(const SessionId: string): Boolean;
+(* A chat is opened. With a turn running in it, it is shown from that
+   turn's copy, which is ahead of the gateway's (saved when the turn
+   ends), and the turn goes on streaming into the transcript, with its
+   thinking row, Stop and Send to background. False: no turn runs in it,
+   and it is read from the gateway as before. *)
+var
+  Run: TChatRun;
+  WasShown: TChatRun;
+begin
+  WasShown := FRuns.Shown;
+  Run := FRuns.Enter(SessionId);
+  Result := Run <> nil;
+  if not Result then
+    Exit;
+  if Run <> WasShown then
+    FChatWindowTurns := 0;
+  RenderChat;
+  LoadChatParams(SessionId);
+  FThinkingShownSec := -1;
+  FThinkingTimer.Enabled := True;
+  Inc(FChatSpawnGen);
+  FChatSpawnTimer.Enabled := True;
+  RenderQueue;
+  UpdateComposerState;
+  SetStatus('PasClaw is working...');
+  ChatContextRefresh;
+  AppPaneRefresh(False);
+end;
+
 procedure TMasterDetailForm.SendClick(Sender: TObject);
 var
-  Base: string;
-  CurrentSession: string;
-  MaxTokens: string;
-  Mode: string;
-  Model: string;
   Prompt: string;
-  SystemPrompt: string;
-  Temperature: string;
-  Thinking: string;
-  Token: string;
+  Run: TChatRun;
   Turns: TArray<TChatTurn>;
-  TurnGen: Integer;
 begin
   if FSending then
   begin
     { Mid-turn parity with the web UI: a NON-EMPTY composer steers the
       running turn (POST /v1/steer; the gateway folds it in at the next
-      loop iteration). An empty composer keeps the old behaviour: abort. }
+      loop iteration). An empty composer keeps the old behaviour: abort.
+      Both are the open chat's turn: a turn of another chat is not
+      touched from here. }
     Prompt := Trim(FPromptMemo.Lines.Text);
     if Prompt <> '' then
     begin
@@ -47460,6 +51560,19 @@ begin
     UpdateComposerState;
     Exit;
   end;
+  (* Files still going up: the message waits for them (the web's ready()),
+     and goes by itself once the last one is there (AttachUploadDone). One
+     that failed holds it until it is removed. *)
+  FAttachPending := TrayPendingNone;
+  if (FAttachments <> nil) and (FAttachments.Count > 0) and
+    (TraySendState(FAttachments.ToArray) <> traySendNow) then
+  begin
+    if TraySendState(FAttachments.ToArray) = traySendWait then
+      FAttachPending := TrayPendingArm(FActiveSessionId, FChatGen);
+    SetStatus(TraySendNote(FAttachments.ToArray));
+    UpdateComposerState;
+    Exit;
+  end;
   if ((FAttachments = nil) or (FAttachments.Count = 0)) and
     HandleSlashCommand(Prompt) then
   begin
@@ -47474,9 +51587,17 @@ begin
   if FSpeaking then
     SpeechStop;
   FComposerNotice := '';
-  TurnGen := FChatGen;
   SaveLocalSettings;
   SaveChatParams(FActiveSessionId);
+  { This chat's own turn (a new chat's id comes once the gateway has made
+    it); other chats' turns may be running meanwhile. Not one of this
+    chat's: the open chat with a turn running would have steered above. }
+  Run := FRuns.Start(FActiveSessionId);
+  if Run = nil then
+  begin
+    SetStatus('this chat has a turn running already');
+    Exit;
+  end;
   AddTurn('user', Prompt);
   FPromptMemo.Lines.Clear;
   FAttachments.Clear;
@@ -47484,41 +51605,67 @@ begin
   Turns := SnapshotTurns;
   AddTurn('assistant', '');
 
-  Base := GatewayBaseUrl;
-  Token := FTokenEdit.Text;
-  CurrentSession := FActiveSessionId;
-  SystemPrompt := FSystemMemo.Lines.Text;
-  Model := CurrentModel;
-  Mode := FMode;
-  Temperature := Trim(FTemperatureEdit.Text);
-  MaxTokens := Trim(FMaxTokensEdit.Text);
-  Thinking := FChatThink;
+  Run.Base := GatewayBaseUrl;
+  Run.Token := FTokenEdit.Text;
+  Run.SystemPrompt := FSystemMemo.Lines.Text;
+  Run.Model := CurrentModel;
+  Run.Mode := FMode;
+  Run.Temperature := Trim(FTemperatureEdit.Text);
+  Run.MaxTokens := Trim(FMaxTokensEdit.Text);
+  Run.Thinking := FChatThink;
 
-  FSending := True;
-  FChatAbort := False;
-  { The turn's chat, which Send to background names (a new chat's id
-    comes once the gateway has made it), and no subagent waited on yet. }
-  FChatTurnSessionId := CurrentSession;
-  { this chat's next turn: a stop of its last one no longer holds }
-  if (FComputer <> nil) and (FChatTurnSessionId <> '') then
-    FComputer.TurnBegun(FChatTurnSessionId);
-  FChatSpawnOpen := False;
-  FChatSpawnAgent := '';
-  FChatBgNote := '';
-  FChatBgNoteErr := False;
+  { this chat's last turn's question cards go with its next turn (filed
+    by the session the turn is sent under) }
+  if FAskBoard <> nil then
+    FAskBoard.ClearRun(Run.SessionId);
   FChatSpawnTimer.Enabled := True;
   { drawn once the turn is marked running, so it opens on the thinking row }
-  FTurnStartTick := TThread.GetTickCount64;
   FThinkingShownSec := -1;
   FThinkingTimer.Enabled := True;
+  RunTurn(Run, Turns);
   { Only the two new turns: the rows above them are as they were, and
     building the whole window again made a long chat slow to show what was
     just sent. }
   RenderChatFrom(FTurns.Count - 2);
   UpdateComposerState;
   SetStatus('PasClaw is working...');
+  { the chat is marked running in the list }
+  RenderSessionList;
   if FAppVisible then
     AppPaneRefresh(False);
+end;
+
+procedure TMasterDetailForm.RunTurn(Run: TChatRun;
+  const Turns: TArray<TChatTurn>);
+(* One turn of Run's chat, streamed on its own thread: Turns are what is
+   sent, the chat's empty reply turn is already after them (on screen, or
+   in the run's copy). Everything it shows goes through FRuns, so it lands
+   in its own chat whichever one is open by then. *)
+var
+  Base: string;
+  CurrentSession: string;
+  MaxTokens: string;
+  Mode: string;
+  Model: string;
+  SystemPrompt: string;
+  Temperature: string;
+  Thinking: string;
+  Token: string;
+begin
+  Base := Run.Base;
+  Token := Run.Token;
+  CurrentSession := Run.SessionId;
+  SystemPrompt := Run.SystemPrompt;
+  Model := Run.Model;
+  Mode := Run.Mode;
+  Temperature := Run.Temperature;
+  MaxTokens := Run.MaxTokens;
+  Thinking := Run.Thinking;
+  Run.Abort := False;
+  Run.StartTick := TThread.GetTickCount64;
+  { this chat's next turn: a stop of its last one no longer holds }
+  if (FComputer <> nil) and (CurrentSession <> '') then
+    FComputer.TurnBegun(CurrentSession);
 
   TTask.Run(
     procedure
@@ -47540,11 +51687,16 @@ begin
       WasAborted: Boolean;
       AskPending: string;
       AsksOpen, AsksCame: Integer;
+      CardPending: string;
+      CardAsks, CardResolved: TStringList;
     begin
       SessionId := CurrentSession;
       AskPending := '';
       AsksOpen := 0;
       AsksCame := 0;
+      CardPending := '';
+      CardAsks := TStringList.Create;
+      CardResolved := TStringList.Create;
       StreamToolDetails := TStringList.Create;
       WasAborted := False;
       try
@@ -47557,23 +51709,31 @@ begin
             raise Exception.CreateFmt('create session HTTP %d: %s',
               [Status, ResponseText]);
           SessionId := ExtractSessionId(ResponseText);
-          { Send to background names the turn's chat; a new one's id is
-            known from here. Queued ahead of anything the stream queues,
-            so it is in place before a subagent can be waited on. }
+          { The turn's chat has its id from here: Send to background names
+            it, and the chat joins the list as running. Queued ahead of
+            anything the stream queues, so it is in place before a subagent
+            can be waited on. The open chat takes the id only if it is
+            still this one. }
           TThread.Queue(nil,
             procedure
             begin
-              if FSending then
+              if FRuns.Adopt(Run, SessionId) then
               begin
-                FChatTurnSessionId := SessionId;
-                { stopped before the chat had its id: stopped now }
-                if FChatAbort then ComputerStopChat;
+                FActiveSessionId := SessionId;
+                SaveChatParams(SessionId);
               end;
+              { stopped before the chat had its id: stopped now }
+              if Run.Abort then
+                RunStopComputer(Run);
+              LoadSessions(False);
             end);
         end;
 
         ChatBody := BuildChatPayload(Turns, SystemPrompt, Model, Mode,
           Temperature, MaxTokens, Thinking, True);
+        { a project's conversation goes the way the desktop sends its turn }
+        if ProjectOfSession(SessionId) <> '' then
+          ChatBody := ProjectChatBody(Base, Token, SessionId, Turns, ChatBody);
         SseBuffer := '';
         SawSse := False;
         ResponseText := HttpTextStreaming(Base, Token, SessionId, 'POST',
@@ -47586,8 +51746,10 @@ begin
             OldToolCount: Integer;
             OldAsks: Integer;
             ToolJson: string;
+            NewAsks, NewResolved: TArray<string>;
+            RunKey: string;
           begin
-            Abort := FChatAbort;
+            Abort := Run.Abort;
             if Abort then
               Exit;
             if Pos('data:', ChunkText) > 0 then
@@ -47601,29 +51763,49 @@ begin
                 begin
                   SoundsCue('question', 'on_ask', '');
                 end);
+            { the same questions as cards under the reply, answered there }
+            AskScanChunk(CardPending, ChunkText, CardAsks, CardResolved);
+            if (CardAsks.Count > 0) or (CardResolved.Count > 0) then
+            begin
+              NewAsks := CardAsks.ToStringArray;
+              NewResolved := CardResolved.ToStringArray;
+              CardAsks.Clear;
+              CardResolved.Clear;
+              RunKey := SessionId;
+              TThread.Queue(nil,
+                procedure
+                begin
+                  AskStreamed(RunKey, NewAsks, NewResolved);
+                end);
+            end;
             OldToolCount := StreamToolDetails.Count;
-            FThinkingReplaced := False;
+            Run.ThinkingReplaced := False;
             Delta := ExtractSseDeltas(SseBuffer, ChunkText, Done,
-              StreamToolDetails);
-            if (StreamToolDetails.Count <> OldToolCount) or FThinkingReplaced then
+              StreamToolDetails, Run);
+            if (StreamToolDetails.Count <> OldToolCount) or Run.ThinkingReplaced then
             begin
               ToolJson := RawToolDetailsToJson(StreamToolDetails);
               if ToolJson <> '' then
                 TThread.Queue(nil,
                   procedure
+                  var
+                    Row: Integer;
                   begin
-                    UpdateLastAssistantToolDetails(ToolJson);
+                    Row := FRuns.SetTools(Run, ToolJson);
+                    if Row >= 0 then
+                      RenderChatFrom(Row);
                     { a `spawn` with no result yet: offer to send it away }
-                    ChatSpawnTrack(ToolJson);
+                    if Run = FRuns.Shown then
+                      ChatSpawnTrack(ToolJson);
                   end);
             end;
             if Delta <> '' then
             begin
               AssistantText := AssistantText + Delta;
-              QueueAssistantUpdate(AssistantText);
+              QueueAssistantUpdate(Run, AssistantText);
             end;
           end, Status);
-        WasAborted := FChatAbort;
+        WasAborted := Run.Abort;
         if (not WasAborted) and not IsHttpOk(Status) then
           raise Exception.CreateFmt('chat HTTP %d: %s', [Status, ResponseText]);
 
@@ -47632,11 +51814,11 @@ begin
         if SseBuffer <> '' then
         begin
           DeltaText := ExtractSseDeltas(SseBuffer, #10#10, Done,
-            StreamToolDetails);
+            StreamToolDetails, Run);
           if DeltaText <> '' then
           begin
             AssistantText := AssistantText + DeltaText;
-            QueueAssistantUpdate(AssistantText);
+            QueueAssistantUpdate(Run, AssistantText);
           end;
         end;
         if (not WasAborted) and (not SawSse) then
@@ -47653,7 +51835,8 @@ begin
         AllTurns := AppendTurnArray(Turns, 'assistant', AssistantText);
         if (ToolDetailsText <> '') and (Length(AllTurns) > 0) then
           AllTurns[High(AllTurns)].ToolDetails := ToolDetailsText;
-        if SessionId <> '' then
+        { a deleted chat is not saved: that would bring it straight back }
+        if (SessionId <> '') and not Run.Discard then
         begin
           PersistBody := BuildSessionPayload(AllTurns);
           ResponseText := HttpText(Base, Token, SessionId, 'PUT',
@@ -47669,7 +51852,7 @@ begin
         end;
       except
         on E: Exception do
-          if FChatAbort then
+          if Run.Abort then
           begin
             WasAborted := True;
             if AssistantText = '' then
@@ -47680,73 +51863,159 @@ begin
       end;
       ToolDetailsText := RawToolDetailsToJson(StreamToolDetails);
       StreamToolDetails.Free;
+      CardAsks.Free;
+      CardResolved.Free;
 
       TThread.Queue(nil,
         procedure
-        var
-          NextPrompt: string;
-          NewerTurn: Boolean;
         begin
-          { a stopped turn's stream has ended: its stop holds a little longer }
-          if FChatAbort and (FComputer <> nil) and (FChatTurnSessionId <> '') then
-            FComputer.TurnOver(FChatTurnSessionId);
-          FSending := False;
-          FChatAbort := False;
-          FChatSpawnOpen := False;
-          FChatSpawnAgent := '';
-          FChatBgNote := '';
-          FChatSpawnTimer.Enabled := False;
-          FThinkingTimer.Enabled := False;
-          UpdateComposerState;
-          if SessionId <> '' then
-          begin
-            FActiveSessionId := SessionId;
-            SaveChatParams(SessionId);
-          end;
-
-          if ErrorText <> '' then
-          begin
-            UpdateLastAssistantTurn('Error: ' + ErrorText);
-            SetStatus('chat failed');
-          end
-          else
-          begin
-            UpdateLastAssistantTurn(AssistantText);
-            UpdateLastAssistantToolDetails(ToolDetailsText);
-            if WasAborted then
-              SetStatus('chat stopped')
-            else
-              SetStatus('ready');
-          end;
-          LoadSessions;
-          ChatContextRefresh;
-          BgRefresh;
-          { the agent may have changed the app in this turn }
-          AppPaneRefresh(True);
-          { voice conversation, Read aloud and Sounds: before a queued
-            message goes out, which would make this reply old news }
-          NewerTurn := (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0);
-          if ErrorText <> '' then
-            ChatTurnDone('', True, WasAborted, TurnGen, NewerTurn, AsksOpen > 0)
-          else
-            ChatTurnDone(AssistantText, False, WasAborted, TurnGen, NewerTurn,
-              AsksOpen > 0);
-          if (FQueuedPrompts <> nil) and (FQueuedPrompts.Count > 0) then
-          begin
-            NextPrompt := FQueuedPrompts.Dequeue;
-            RenderQueue;
-            SendQueuedPrompt(NextPrompt);
-          end
-          else
-            RenderQueue;
-          { A subagent this turn sent to the background may be done
-            already, its result not folded into the turn: the chat carries
-            on with it. Not while a queued message has just gone out; then
-            when that turn ends. }
-          BgAwayCheck(SessionId);
-          BgAwayArm;
+          RunEnded(Run, SessionId, AssistantText, ToolDetailsText, ErrorText,
+            WasAborted, AsksOpen);
         end);
     end);
+end;
+
+procedure TMasterDetailForm.RunEnded(Run: TChatRun; const SessionId,
+  AssistantText, ToolDetailsText, ErrorText: string; WasAborted: Boolean;
+  AsksOpen: Integer);
+(* A turn's stream has ended and its chat is saved, on the UI thread. The
+   reply goes into its own chat: on screen if that chat is open, else into
+   the turn's copy (the gateway has it either way). Sounds, Read aloud and
+   voice conversation answer only a turn of the open chat; a queued message
+   goes out next in the same chat, open or not. *)
+var
+  E: TRunEnd;
+  ReplyText, Tools: string;
+  I: Integer;
+  NewerTurn: Boolean;
+  NextPrompt: string;
+  Rest: TArray<string>;
+  Send: TArray<TChatTurn>;
+  Shown: Boolean;
+begin
+  { a stopped turn's stream has ended: its stop holds a little longer }
+  if Run.Abort and (FComputer <> nil) and (Run.SessionId <> '') then
+    FComputer.TurnOver(Run.SessionId);
+  { the gateway takes back a question its stream left open }
+  if FAskBoard <> nil then
+    FAskBoard.TurnEnded(SessionId, WasAborted or Run.Abort);
+  Shown := Run = FRuns.Shown;
+  if Run.Discard then
+  begin
+    { its chat was deleted: nothing of it is shown or saved }
+    FRuns.Finish(Run, '', '');
+    FRuns.Release(Run);
+    if Shown then
+    begin
+      FChatSpawnTimer.Enabled := False;
+      FThinkingTimer.Enabled := False;
+      RenderChat;
+      UpdateComposerState;
+      RenderQueue;
+    end;
+    RenderSessionList;
+    Exit;
+  end;
+  { the gateway's id for it (a new chat's, or a fork after a 409) }
+  if (SessionId <> '') and FRuns.Adopt(Run, SessionId) then
+  begin
+    FActiveSessionId := SessionId;
+    SaveChatParams(SessionId);
+  end;
+  if ErrorText <> '' then
+  begin
+    ReplyText := 'Error: ' + ErrorText;
+    Tools := '';
+  end
+  else
+  begin
+    ReplyText := AssistantText;
+    Tools := ToolDetailsText;
+  end;
+  E := FRuns.Finish(Run, ReplyText, Tools);
+  (* A Live turn's rows were put in this chat while the turn ran: the
+     turn's own save sent what it was given at the start, so the chat is
+     saved again with them -- unless a queued message goes next, whose turn
+     sends (and saves) them. A failed turn's reply is not kept: the rows go
+     after what the gateway holds. *)
+  if Run.AsideSave and (Run.Queue.Count = 0) and (Run.SessionId <> '') then
+  begin
+    if ErrorText <> '' then
+      VoiceLiveAppendSaved(Run.SessionId, Run.AsideRows)
+    else if E.Shown then
+      VoiceLiveSaveTurns(Run.SessionId, SnapshotTurns)
+    else
+      VoiceLiveSaveTurns(Run.SessionId, Run.Turns);
+  end;
+  Run.AsideSave := False;
+  Run.AsideRows := nil;
+  if E.Shown then
+  begin
+    FChatSpawnTimer.Enabled := False;
+    FThinkingTimer.Enabled := False;
+    UpdateComposerState;
+    if E.Row >= 0 then
+      RenderChatFrom(E.Row);
+    if ErrorText <> '' then
+      SetStatus('chat failed')
+    else if WasAborted then
+      SetStatus('chat stopped')
+    else
+      SetStatus('ready');
+  end
+  else if ErrorText <> '' then
+    SetStatus('a turn in another chat failed')
+  else if not WasAborted then
+    SetStatus('a reply came in another chat');
+  LoadSessions(False);
+  if E.Shown then
+    ChatContextRefresh;
+  BgRefresh;
+  { the agent may have changed the app in this turn }
+  if E.Shown then
+    AppPaneRefresh(True);
+  { voice conversation, Read aloud and Sounds: before a queued message
+    goes out, which would make this reply old news }
+  NewerTurn := Run.Queue.Count > 0;
+  if ErrorText <> '' then
+    ChatTurnDone('', True, WasAborted, E.Shown, NewerTurn, AsksOpen > 0)
+  else
+    ChatTurnDone(AssistantText, False, WasAborted, E.Shown, NewerTurn,
+      AsksOpen > 0);
+  if NewerTurn and E.Shown then
+  begin
+    { the open chat's next message goes as typed in it }
+    NextPrompt := Run.Queue.Dequeue;
+    Rest := Run.Queue.ToArray;
+    FRuns.Release(Run);
+    SendQueuedPrompt(NextPrompt);
+    if FSending then
+      for I := 0 to High(Rest) do
+        FQueuedPrompts.Enqueue(Rest[I]);
+    RenderQueue;
+  end
+  else if NewerTurn then
+  begin
+    { a chat not on screen: its next message goes from its own copy }
+    Send := FRuns.Resume(Run, Run.Queue.Dequeue);
+    if Send <> nil then
+    begin
+      RenderSessionList;
+      RunTurn(Run, Send);
+    end
+    else
+      FRuns.Release(Run);
+  end
+  else
+  begin
+    FRuns.Release(Run);
+    RenderQueue;
+  end;
+  { A subagent this turn sent to the background may be done already, its
+    result not folded into the turn: the chat carries on with it. Not
+    while a queued message has just gone out; then when that turn ends. }
+  BgAwayCheck(SessionId);
+  BgAwayArm;
 end;
 
 procedure TMasterDetailForm.PromptKeyDown(Sender: TObject; var Key: Word;
@@ -47806,6 +52075,16 @@ begin
       EnqueuePrompt
     else
       SendClick(FSendButton);
+    Exit;
+  end;
+
+  { a paste of files, a picture or a long text attaches (AttachPaste);
+    anything else is the memo's own paste }
+  if (((Key = vkV) and ((ssCtrl in Shift) or (ssCommand in Shift))) or
+     ((Key = vkInsert) and (ssShift in Shift))) and AttachPaste then
+  begin
+    Key := 0;
+    KeyChar := #0;
   end;
 end;
 
@@ -48275,6 +52554,111 @@ begin
   P := Pos(#9, Tag);
   if P > 0 then
     OpenToolImageInBrowser(Copy(Tag, P + 1, MaxInt));
+end;
+
+{ ---- A reply's links, its pictures' gate, cards opened by hand ---------- }
+
+procedure TMasterDetailForm.ChatLinkOpen(Sender: TObject; const Url: string);
+(* A link or citation clicked: http(s) in the default browser, mailto: in
+   the mail program; nothing else (LinkUrlAllowed), whatever the reply
+   wrote. *)
+{$IFDEF MSWINDOWS}
+const
+  SW_SHOWNORMAL_ = 1;
+{$ENDIF}
+begin
+  if not LinkUrlAllowed(Url) then
+  begin
+    SetStatus('not opened: only web and mail links open from a reply');
+    Exit;
+  end;
+  if StartsText('mailto:', Url) then
+  begin
+    {$IFDEF MSWINDOWS}
+    ShellExecuteW(0, 'open', PWideChar(Url), nil, nil, SW_SHOWNORMAL_);
+    {$ELSE}
+    SetStatus(Url);
+    {$ENDIF}
+    Exit;
+  end;
+  OpenToolImageInBrowser(Url);
+  SetStatus('opened ' + Url);
+end;
+
+procedure TMasterDetailForm.ChatLinkHover(Sender: TObject; const Url: string);
+{ the address under the pointer, in the status line (the hint has it too) }
+begin
+  if Url <> '' then
+    SetStatus(Url);
+end;
+
+procedure TMasterDetailForm.ChatImageGateClick(Sender: TObject);
+{ Show: this picture, this run. Always from <host>: every picture from it,
+  kept in the INI's [images] hosts. Then the turn is drawn again, where it
+  was. }
+var
+  Parts: TArray<string>;
+  TurnIndex: Integer;
+  Host: string;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Parts := TFmxObject(Sender).TagString.Split([#9]);
+  if Length(Parts) < 3 then
+    Exit;
+  TurnIndex := StrToIntDef(Parts[1], -1);
+  if Parts[0] = 'imgalways' then
+  begin
+    Host := UrlHostOf(Parts[2]);
+    if Host = '' then
+      Exit;
+    UrlListAdd(FImgHosts, Host);
+    SaveLocalSettings;
+    SetStatus('pictures from ' + Host + ' now show without asking');
+  end
+  else
+    FImgShown.AddOrSetValue(Parts[2], True);
+  if (TurnIndex < 0) or (TurnIndex >= FTurns.Count) then
+    Exit;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if FChatScroll <> nil then
+        FChatKeepScrollY := FChatScroll.ViewportPosition.Y;
+      if Parts[0] = 'imgalways' then
+        RenderChatFrom(0)   { every turn's pictures from that host }
+      else
+        RenderChatFrom(TurnIndex);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatCardOpenClick(Sender: TObject);
+{ A tool or thinking card's header: open it, or shut it, on its own. The
+  tag is cardopen, whether it is open now, and its key (session|turn|
+  card|OPEN). }
+var
+  Parts, KeyParts: TArray<string>;
+  TurnIndex: Integer;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Parts := TFmxObject(Sender).TagString.Split([#9]);
+  if (Length(Parts) < 3) or (Parts[0] <> 'cardopen') then
+    Exit;
+  FChatCardOpen.AddOrSetValue(Parts[2], not SameText(Parts[1], 'True'));
+  KeyParts := Parts[2].Split(['|']);
+  if Length(KeyParts) < 4 then
+    Exit;
+  TurnIndex := StrToIntDef(KeyParts[High(KeyParts) - 2], -1);
+  if (TurnIndex < 0) or (TurnIndex >= FTurns.Count) then
+    Exit;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if FChatScroll <> nil then
+        FChatKeepScrollY := FChatScroll.ViewportPosition.Y;
+      RenderChatFrom(TurnIndex);
+    end);
 end;
 
 procedure TMasterDetailForm.FillToolImageFrame(Frame: TRectangle);
@@ -50658,6 +55042,451 @@ procedure TMasterDetailForm.LmRefreshClick(Sender: TObject);
 begin
   LmRenderDll;
   LmRefreshList;
+end;
+
+{ ---- Workflow: Import, Export, Make app (the web's wfImport, wfExport,
+  wfMakeApp; the answers are read by PasclawWorkflowEdit) ---- }
+
+procedure TMasterDetailForm.AddPlainMenuItem(Menu: TPopupMenu;
+  const Caption, Tag: string; Handler: TNotifyEvent);
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem.Create(Self);
+  Item.Text := Caption;
+  Item.TagString := Tag;
+  Item.OnClick := Handler;
+  Menu.AddObject(Item);
+end;
+
+procedure TMasterDetailForm.PopupBelow(Menu: TPopupMenu; Anchor: TControl);
+var
+  P: TPointF;
+begin
+  if (Menu = nil) or (Anchor = nil) then
+    Exit;
+  P := Anchor.LocalToScreen(PointF(0, Anchor.Height));
+  Menu.Popup(P.X, P.Y);
+end;
+
+procedure TMasterDetailForm.WorkflowExportClick(Sender: TObject);
+begin
+  PopupBelow(FWorkflowExportMenu, FWorkflowExportBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowExportPick(Sender: TObject);
+(* An export is of the SAVED workflow: a new or edited one says to save
+   first. GET /v1/workflows/<id>/export?lang=..., written where the person
+   says, under the name the gateway gives it. *)
+var
+  Base: string;
+  Dialog: TSaveDialog;
+  FilePath: string;
+  Id: string;
+  Lang: string;
+  Reason: string;
+  Token: string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Lang := TMenuItem(Sender).TagString;
+  Reason := WfSavedFirstReason(FWorkflowCurrentId, WorkflowIsDirty, 'export');
+  if Reason <> '' then
+  begin
+    ShowTabNotice('workflow', Reason, True);
+    Exit;
+  end;
+  Id := FWorkflowCurrentId;
+  Dialog := TSaveDialog.Create(Self);
+  try
+    if Lang = 'python' then
+      Dialog.Filter := 'Python|*.py|All files|*.*'
+    else if Lang = 'pascal' then
+      Dialog.Filter := 'Object Pascal program|*.dpr|All files|*.*'
+    else
+      Dialog.Filter := 'Workflow file|*.json|All files|*.*';
+    Dialog.FileName := WfExportFileName(Id, Lang);
+    if not Dialog.Execute then
+      Exit;
+    FilePath := Dialog.FileName;
+  finally
+    Dialog.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SetStatus('exporting the workflow...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      ErrorText := '';
+      try
+        ResponseText := HttpText(Base, Token, '', 'GET', '/v1/workflows/' +
+          WfUrlEncode(Id) + '/export?lang=' + WfUrlEncode(Lang), '', '', '*/*',
+          Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status)
+        else
+          { UTF-8 without a BOM: a .py, .dpr or workflow file as served }
+          TFile.WriteAllBytes(FilePath, TEncoding.UTF8.GetBytes(ResponseText));
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t export: ' + ErrorText, True);
+            SetStatus('workflow export failed');
+          end
+          else
+          begin
+            ShowTabNotice('workflow', 'Saved ' + ExtractFileName(FilePath) + '.', False);
+            SetStatus('workflow exported to ' + FilePath);
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowMakeAppClick(Sender: TObject);
+var
+  Reason: string;
+begin
+  Reason := WfSavedFirstReason(FWorkflowCurrentId, WorkflowIsDirty, 'app');
+  if Reason <> '' then
+  begin
+    ShowTabNotice('workflow', Reason, True);
+    Exit;
+  end;
+  PopupBelow(FWorkflowAppMenu, FWorkflowAppBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowMakeAppPick(Sender: TObject);
+(* POST /v1/workflows/<id>/app {kind, project}: a project whose app runs the
+   saved workflow; then the offer to open it on the desktop. *)
+var
+  Base: string;
+  Body: string;
+  Id: string;
+  Kind: string;
+  Project: string;
+  Token: string;
+  Values: array of string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Kind := TMenuItem(Sender).TagString;
+  SetLength(Values, 1);
+  Values[0] := '';
+  if not TDialogServiceSync.InputQuery('Make app', ['Project name (blank: ' +
+    'named after the workflow)'], Values) then
+    Exit;
+  Project := Values[0];
+  Id := FWorkflowCurrentId;
+  Body := WfAppBody(Kind, Project);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FWorkflowAppBtn.Enabled := False;
+  SetStatus('making the app...');
+  TTask.Run(
+    procedure
+    var
+      Outcome: TWfAppOutcome;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, '', 'POST', '/v1/workflows/' +
+          WfUrlEncode(Id) + '/app', Body, 'application/json',
+          'application/json', Status);
+        Outcome := WfAppOutcome(Status, ResponseText);
+      except
+        on E: Exception do
+        begin
+          Outcome := Default(TWfAppOutcome);
+          Outcome.Text := 'Couldn''t make the app: ' + E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FWorkflowAppBtn.Enabled := True;
+          ShowTabNotice('workflow', Outcome.Text, not Outcome.Ok);
+          SetStatus(Outcome.Text);
+          if Outcome.Ok and (TDialogServiceSync.MessageDialog(Outcome.Text +
+            sLineBreak + sLineBreak + 'Open it on the desktop?',
+            TMsgDlgType.mtInformation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo],
+            TMsgDlgBtn.mbYes, 0) = mrYes) then
+            OpenToolImageInBrowser(ComposeUrl(Base, '/desktop?open=' +
+              WfUrlEncode(Outcome.Project)));
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowImportClick(Sender: TObject);
+begin
+  PopupBelow(FWorkflowImportMenu, FWorkflowImportBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowImportPick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+  Dialog: TOpenDialog;
+  FilePath: string;
+  Text: string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Text := '';
+  if TMenuItem(Sender).TagString = 'clipboard' then
+  begin
+    if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+      IInterface(Clipboard)) and not Clipboard.GetClipboard.IsEmpty then
+      Text := Clipboard.GetClipboard.ToString;
+  end
+  else
+  begin
+    Dialog := TOpenDialog.Create(Self);
+    try
+      Dialog.Filter := 'Workflow files|*.json|All files|*.*';
+      if not Dialog.Execute then
+        Exit;
+      FilePath := Dialog.FileName;
+    finally
+      Dialog.Free;
+    end;
+    try
+      Text := TFile.ReadAllText(FilePath, TEncoding.UTF8);
+    except
+      on E: Exception do
+      begin
+        ShowTabNotice('workflow', 'Couldn''t read ' + ExtractFileName(FilePath) +
+          ': ' + E.Message, True);
+        Exit;
+      end;
+    end;
+  end;
+  if Trim(Text) = '' then
+  begin
+    ShowTabNotice('workflow', 'Choose a file or copy one first.', True);
+    Exit;
+  end;
+  WorkflowImportPost(Text, '', False);
+end;
+
+procedure TMasterDetailForm.WorkflowImportPost(const Text, AsId: string;
+  Replace: Boolean);
+(* POST /v1/workflows/import: the gateway stages the file for approval
+   (never saves it), so it shows in the approvals list with every step. A
+   taken id comes back 409: import it under another id, replace that one,
+   or stop. *)
+var
+  Base: string;
+  Path: string;
+  Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Path := '/v1/workflows/import' + WfImportQuery(AsId, Replace);
+  FWorkflowImportBtn.Enabled := False;
+  SetStatus('importing the workflow...');
+  TTask.Run(
+    procedure
+    var
+      Outcome: TWfImportOutcome;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, '', 'POST', Path, Text,
+          'application/json', 'application/json', Status);
+        Outcome := WfImportOutcome(Status, ResponseText);
+      except
+        on E: Exception do
+        begin
+          Outcome := Default(TWfImportOutcome);
+          Outcome.Kind := wiFailed;
+          Outcome.Text := 'Couldn''t import: ' + E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Answer: TModalResult;
+          Values: array of string;
+        begin
+          FWorkflowImportBtn.Enabled := True;
+          case Outcome.Kind of
+            wiStaged:
+              begin
+                ShowTabNotice('workflow', Outcome.Text, False);
+                SetStatus('workflow imported for approval');
+                WorkflowListRefresh;
+              end;
+            wiClash:
+              begin
+                SetStatus('that workflow id is taken');
+                Answer := TDialogServiceSync.MessageDialog(Outcome.Text +
+                  sLineBreak + sLineBreak + 'Yes: import it under another id.' +
+                  sLineBreak + 'No: replace the one here (once you approve it).',
+                  TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo,
+                  TMsgDlgBtn.mbCancel], TMsgDlgBtn.mbYes, 0);
+                if Answer = mrYes then
+                begin
+                  SetLength(Values, 1);
+                  Values[0] := Outcome.Suggested;
+                  if TDialogServiceSync.InputQuery('Import under another id',
+                    ['Workflow id'], Values) and (Trim(Values[0]) <> '') then
+                    WorkflowImportPost(Text, Trim(Values[0]), False);
+                end
+                else if Answer = mrNo then
+                  WorkflowImportPost(Text, '', True);
+              end;
+          else
+            ShowTabNotice('workflow', Outcome.Text, True);
+            SetStatus('workflow import failed');
+          end;
+        end);
+    end);
+end;
+
+{ ---- Settings > Workspace > Updates: GET/POST /v1/update and POST
+  /v1/update/restart, `pasclaw update` from Studio, as the web's Settings
+  has it. The page asks once when first shown and says something only when
+  a release is out; Check for updates asks again and says either way. The
+  answers are read by PasclawSearchUpdate. ---- }
+
+procedure TMasterDetailForm.UpdateCheck(Manual: Boolean);
+begin
+  if FUpBusy or (FUpCard = nil) then
+    Exit;
+  FUpBusy := True;
+  FUpChecked := True;
+  if Manual then
+    VoSetNote(FUpNote, 'Checking...');
+  VoFitCard(FUpCard);
+  VoRequest('GET', '/v1/update', '',
+    procedure(Code: Integer; Text: string)
+    var
+      C: TUpdateCheck;
+    begin
+      FUpBusy := False;
+      C := ParseUpdateCheck(Code, Text);
+      if Code = 0 then
+      begin
+        C.Ok := False;
+        C.Error := Text;
+      end;
+      FUpCheck := C;
+      VoSetNote(FUpNote, UpdateCheckText(C, Manual));
+      FUpInstallBtn.Visible := C.Ok and C.Available and C.CanInstall;
+      FUpRestartBtn.Visible := False;
+      VoFitCard(FUpCard);
+    end);
+end;
+
+procedure TMasterDetailForm.UpdateCheckClick(Sender: TObject);
+begin
+  UpdateCheck(True);
+end;
+
+procedure TMasterDetailForm.UpdateInstallClick(Sender: TObject);
+begin
+  if FUpBusy or not FUpCheck.Available then
+    Exit;
+  if not ConfirmAction(UpdateInstallQuestion(FUpCheck)) then
+    Exit;
+  FUpBusy := True;
+  FUpInstallBtn.Enabled := False;
+  VoSetNote(FUpNote, 'Installing PasClaw ' + FUpCheck.Latest + '...');
+  VoFitCard(FUpCard);
+  VoRequest('POST', '/v1/update', '',
+    procedure(Code: Integer; Text: string)
+    var
+      R: TUpdateInstall;
+    begin
+      FUpBusy := False;
+      FUpInstallBtn.Enabled := True;
+      R := ParseUpdateInstall(Code, Text);
+      VoSetNote(FUpNote, UpdateInstallText(R));
+      if R.Ok then
+        FUpInstallBtn.Visible := False;
+      FUpRestartBtn.Visible := R.Ok and R.Restart;
+      VoFitCard(FUpCard);
+    end);
+end;
+
+procedure TMasterDetailForm.UpdateRestartClick(Sender: TObject);
+var
+  Base: string;
+begin
+  if FUpBusy then
+    Exit;
+  FUpBusy := True;
+  FUpRestartBtn.Enabled := False;
+  VoSetNote(FUpNote, 'Restarting PasClaw...');
+  VoFitCard(FUpCard);
+  Base := GatewayBaseUrl;
+  VoRequest('POST', '/v1/update/restart', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Code <> 202 then
+      begin
+        FUpBusy := False;
+        FUpRestartBtn.Enabled := True;
+        VoSetNote(FUpNote, UpdateRestartFailText(Code, Text));
+        VoFitCard(FUpCard);
+        Exit;
+      end;
+      { the gateway goes away for a moment and comes back as the new
+        binary: wait for /v1/health, then load everything again }
+      TTask.Run(
+        procedure
+        var
+          Back: Boolean;
+          Started: TDateTime;
+          Status: Integer;
+        begin
+          Back := False;
+          Sleep(1500);
+          Started := Now;
+          while not Back and (SecondsBetween(Now, Started) < 60) do
+          begin
+            Status := 0;
+            try
+              HttpText(Base, '', '', 'GET', '/v1/health', '', '',
+                'application/json', Status);
+            except
+              Status := 0;
+            end;
+            Back := IsHttpOk(Status);
+            if not Back then
+              Sleep(500);
+          end;
+          TThread.Queue(nil,
+            procedure
+            begin
+              FUpBusy := False;
+              FUpRestartBtn.Enabled := True;
+              FUpRestartBtn.Visible := not Back;
+              if Back then
+              begin
+                VoSetNote(FUpNote, 'PasClaw is back, updated.');
+                RefreshClick(nil);
+                UpdateCheck(False);
+              end
+              else
+                VoSetNote(FUpNote, 'PasClaw has not answered since the restart. ' +
+                  'Refresh when it is back.');
+              VoFitCard(FUpCard);
+            end);
+        end);
+    end);
 end;
 
 end.

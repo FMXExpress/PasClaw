@@ -37,6 +37,14 @@
   and a few seconds more, or until the host sends the conversation's next
   turn (TurnBegun).
 
+  The feed is also the host's one connection to the event feed for
+  everything else on it (OnFeedEvent): Studio hears the questions of
+  background jobs there (PasClaw.Client.Asks). With a listener set, the
+  feed runs with the computer off too, as a passive reader that offers
+  nothing (?passive=1), and reconnects the same way; OnFeedLink says when
+  it is up (its hello) and when it dropped, so the host can catch up on
+  what it missed. One connection, whatever the computer's level.
+
   UI-free: no FMX, no forms, so it builds with Free Pascal too and its
   e2e test drives a real gateway with it (src/tests/computer_client_e2e).
 *)
@@ -57,6 +65,11 @@ uses
 type
   TComputerLevel = (clOff, clLook, clAct);
   TComputerAnswerKind = (caDeny, caOnce, caSession);
+
+  (* Every event the feed brings, and the feed coming up (True, on its
+     hello) or dropping (False). Called on the feed's thread. *)
+  TComputerFeedEvent = procedure(const Ev: TDesktopEvent) of object;
+  TComputerFeedLink = procedure(Connected: Boolean) of object;
 
   (* What the host provides. Every method is called from one of this
      unit's threads: the host marshals to its UI (TThread.Queue). *)
@@ -126,6 +139,8 @@ type
     FStopping: Boolean;       { Stop is under way: whatever runs ends now }
     FComputerId: string;
     FAskTimeoutMs: Integer;
+    FOnFeedEvent: TComputerFeedEvent;
+    FOnFeedLink: TComputerFeedLink;
     procedure Enqueue(const Raw: string);
     function Dequeue(out Raw: string): Boolean;
     procedure Handle(const Raw: string);
@@ -137,7 +152,9 @@ type
   public
     constructor Create(AHost: TComputerHost; ABackend: TScreenBackend = nil);
     destructor Destroy; override;
-    { (Re)connect and offer this computer at Level; clOff stops. }
+    (* (Re)connect and offer this computer at Level; clOff stops -- except
+       the feed itself, when a listener is set (OnFeedEvent, OnFeedLink):
+       it keeps running then, offering nothing. *)
     procedure Start(const BaseURL, Token, Name: string; Level: TComputerLevel);
     procedure Stop;
     { The person's answer to the question ShowAsk put up. Any thread. }
@@ -185,7 +202,12 @@ type
     { The id the gateway gave this offer ('' until connected). }
     function ComputerId: string;
     function Level: TComputerLevel;
+    { Is the feed running (connected, or trying again)? }
+    function Running: Boolean;
     property AskTimeoutMs: Integer read FAskTimeoutMs write FAskTimeoutMs;
+    { Set before Start; see the unit's note. }
+    property OnFeedEvent: TComputerFeedEvent read FOnFeedEvent write FOnFeedEvent;
+    property OnFeedLink: TComputerFeedLink read FOnFeedLink write FOnFeedLink;
   end;
 
 const
@@ -308,6 +330,7 @@ type
     FApiLock: TCriticalSection;
     FWake: TEvent;
     FBaseURL, FToken, FName, FOffer: string;
+    FGreeted: Boolean;   { this connection got its hello }
     procedure OnEvent(const Ev: TDesktopEvent; var StopIt: Boolean);
   protected
     procedure Execute; override;
@@ -366,8 +389,16 @@ var
 begin
   StopIt := Terminated;
   if StopIt then Exit;
+  if Assigned(FOwner.FOnFeedEvent) then
+    FOwner.FOnFeedEvent(Ev);
   if Ev.EvType = 'hello' then
   begin
+    FGreeted := True;
+    if Assigned(FOwner.FOnFeedLink) then
+      FOwner.FOnFeedLink(True);
+    { the computer offered nothing: there is nothing to say of it }
+    if FOffer = '' then
+      Exit;
     Id := '';
     O := nil;
     try
@@ -391,7 +422,7 @@ begin
       FOwner.FHost.State('PasClaw can see this computer ("' + FName + '"), not use ' +
         'its mouse or keyboard.', True);
   end
-  else if Ev.EvType = 'computer_request' then
+  else if (Ev.EvType = 'computer_request') and (FOffer <> '') then
     FOwner.Enqueue(Ev.Raw);
 end;
 
@@ -409,6 +440,7 @@ begin
       Api.Token := FToken;
       Api.ComputerOffer := FOffer;
       Api.ComputerName := FName;
+      Api.Passive := True;   { offering nothing, it only watches }
       Api.BeginEvents;
       FApiLock.Acquire;
       try
@@ -416,8 +448,13 @@ begin
       finally
         FApiLock.Release;
       end;
+      FGreeted := False;
       if not Terminated then
         Api.WatchEvents(OnEvent);
+      { a connection that was up and dropped tries again soon, not after
+        the waits the failures before it ran up }
+      if FGreeted then
+        Tries := 0;
       Err := Api.LastError;
     finally
       FApiLock.Acquire;
@@ -435,12 +472,16 @@ begin
       FOwner.FLock.Release;
     end;
     if Terminated then Break;
+    if Assigned(FOwner.FOnFeedLink) then
+      FOwner.FOnFeedLink(False);
     Inc(Tries);
     Delay := 2;
     if Tries >= 2 then Delay := 5;
     if Tries >= 4 then Delay := 15;
     if Tries >= 6 then Delay := 30;
-    if Err <> '' then
+    if FOffer = '' then
+      { only listening: the computer's state is "off", whatever the feed does }
+    else if Err <> '' then
       FOwner.FHost.State(Format('Not connected to the gateway (%s). Trying again in %d s.',
         [Err, Delay]), False)
     else
@@ -720,6 +761,8 @@ begin
   if Level = clOff then
   begin
     FHost.State('Off: PasClaw does not see or use this computer.', False);
+    if Assigned(FOnFeedEvent) or Assigned(FOnFeedLink) then
+      FFeed := TComputerFeed.Create(Self, BaseURL, Token, Name, '');
     Exit;
   end;
   if Level = clAct then Offer := 'act' else Offer := 'look';
@@ -949,6 +992,11 @@ begin
   finally
     FLock.Release;
   end;
+end;
+
+function TComputerClient.Running: Boolean;
+begin
+  Result := FFeed <> nil;
 end;
 
 function TComputerClient.Level: TComputerLevel;

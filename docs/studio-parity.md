@@ -119,7 +119,7 @@ checked against the system's trust store. Only FPC builds of
 | `pasclaw.theme.v1`        | `[ui] dark_style`             | ✅ |
 | `pasclaw.tooldetails.v1` (cards on/off) | —               | ❌ add `[chat] tool_details_visible` |
 | `pasclaw.thinking.v2` (Thinking hidden / shown / expanded) | `[chat] thinking` | ✅ same three states |
-| `pasclaw.presets.v1` (prompt presets)   | `LoadPromptPresets` exists — verify save side | ⚠️ |
+| `pasclaw.presets.v1` (prompt presets)   | `[prompt_presets]` (+ `[prompt_presets_parts]` for a long one), through `PasclawPresets`: load, save, rename, delete in the Details column and `/preset` | ✅ not shared: the web keeps its own in the browser, and the gateway has no preset store |
 | (sidebar width — web: none)| `[sidebar] width/visible`    | studio-only, fine |
 | (window size and position — web: the browser's) | `[window] width/height/left/top` | studio-only, see [Window sizes](#window-sizes) |
 | (global hotkey, tray — web: none) | `[summon] hotkey/keep_in_tray` | studio-only (Windows), see below |
@@ -215,7 +215,33 @@ changelog for what that covered.
   Windows' `waveIn` device itself (Windows only; dictation keeps FMX's
   capture). `PASCLAW_STUDIO_VOICE_WAV=<file.wav>` plays a WAV as the
   microphone, looped with 4 s between, for testing without one.
-  Not ported: the Gemini Live mode, and reading a long reply piece by piece.
+  Not ported: reading a long reply piece by piece.
+- **Live conversation** (Gemini Live, Settings > Voice > Live conversation) --
+  as the web's: when `GET /v1/tts` says `live.available`, Voice asks
+  `POST /v1/voice/live` for a short-lived token and talks to Google's Live
+  API itself over a WebSocket (setup first, then 16 kHz PCM from the
+  microphone; 24 kHz PCM answers played as they come). What was said and
+  what was answered are the transcripts, shown in the chat as they grow
+  and kept as a typed turn is (PUT `/v1/sessions/<id>`, a new chat by
+  POST). Speaking over an answer stops it (the barge-in); Voice while it
+  speaks drops the rest of that answer; Voice while it listens ends it.
+  If it cannot start, the normal conversation is used with the web's
+  notice; if Google ends it, the web's notice says so. A turn said while
+  another chat is open is saved in the chat it began in: if a typed turn
+  is running there, into that turn's own copy (or its view, if the chat is
+  open again), and the chat is saved again when that turn ends; otherwise
+  after the turns the gateway holds for it now, read again (never the
+  snapshot from when the Live turn began, and never a second chat made on
+  a 409). The rule is `LiveEndPlace` in `PasclawTurns`
+  (`make test-studio-turns`). The framing, the
+  messages and the state machine are `PasClaw.Client.VoiceLive`, the
+  socket and the speaker `PasClaw.Client.VoiceLiveWire`
+  (`make test-client-voice-live`, against a stand-in server). Windows
+  only: `wss://` goes through WinHTTP's WebSocket client (Windows 8 and
+  later), the speaker is `waveOut`. Elsewhere Voice keeps the normal
+  conversation. There is no echo cancelling on `waveIn`, so while an
+  answer plays a quiet block is sent as silence and only speaking up
+  interrupts it.
 - **Read aloud** (a Reply audio mode) -- each reply of the open chat read
   out when it finishes, what it said after its last tool line, through that
   reply's own Speak (so it shows Stop); only if that chat is still open and
@@ -225,8 +251,8 @@ changelog for what that covered.
   `POST /v1/sounds/classify` (`failed`, `asking`) and then
   `GET /v1/sounds/<kind>?style=...` at the setting's volume; also when the
   stream announces a question card (`: pasclaw-ask`). Never during a voice
-  conversation; a stopped turn plays nothing. Studio draws no question cards
-  itself yet, so the cue is the only sign of one.
+  conversation; a stopped turn plays nothing. The question itself is drawn
+  as a card (see *Question cards* in the gap matrix).
 - **Settings › Voice › This device** -- *Speak on this device*: Speak, Read
   aloud and Voice read with this computer's Windows voices
   (`PasClaw.TTS.Windows`, synthesised on a background thread) and the gateway
@@ -559,18 +585,24 @@ details (Skills, Relay) show little of each.
 | Area | Finding | Priority |
 |------|---------|----------|
 | Chat side-channel | Parser structurally correct (see contracts). Needs the live soak: long tool args crossing socket chunk boundaries, and reload-after-save alignment when system/tool turns are present (web aligns to the *flattened* user/assistant view — mirror exactly or cards shift by one). | **P1 — live test** |
+| Question cards (ask before a tool runs) | **Added (2026-12-27)**. A chat turn goes with `X-PasClaw-Asks: inline`; a `: pasclaw-ask` comment in its stream becomes a card under the reply (`PasclawAskCards`, the web's `askCardHTML`): title, reason, the exact action or a workflow's steps, Allow once / Allow for this chat / Deny (Save / ... for `workflow_save`), answered with `POST /v1/permissions/<id>` off the UI thread. `: pasclaw-ask-resolved` (or the feed's `permission_resolved`) puts the outcome on the card: Allowed once, Allowed for this chat, Denied, *(answered elsewhere)*, No answer - not allowed; a turn stopped while it asks shows the question taken back. A background job's question (`permission_request` with `ask.job` on `/v1/desktop/events`) is shown above the message box and on the job's Background page with the same card, and goes once answered here or elsewhere (`jobAskAdd`/`jobAskGone`). The feed is always on while Studio is connected: PasClaw.Client.Computer's one connection, passive (`?passive=1`) with the computer off, back after a drop with a shorter wait once it had connected, and caught up with `GET /v1/permissions` on every connect (`jobAskSync`). State and parsing: `PasClaw.Client.Asks`, `make test-client-asks` and `test-client-asks-e2e`. Keys: Tab reaches the buttons and Enter/Space presses them; the web binds no keys of its own here. **Not verified:** not compiled with Delphi and not seen running for this change (build machine offline). | Done |
 | Send to background | **Added**: beside Stop in the composer while the turn waits on a subagent ("Waiting on subagent X"), and in a Background-tab job's detail while the job is *in its turn*; the chat carries on with the result when the job is done (`/v1/background/detach`, then `GET /v1/background/<handle>`). The `spawn` call's side-channel event can sit undelivered: WinHTTP under Wine hands over a stream's last chunk only when the next one comes, and none comes while the subagent works. So during a turn the composer also asks `GET /v1/background` every 1.5 s for a job of this chat with `can_detach`, and that list alone decides whether the button shows. The button is an icon (`backgroundtoolbutton`, the web UI's `bg-send` glyph) with the hint "Send to background — the chat carries on and the result comes back when it is done"; a press that comes to nothing shows the gateway's reason as a plain line that clears itself. | **added** |
 | Setup | The web UI's setup steps, in Studio's guide card: **Providers** (its form: provider, key, model, second model; saving brings the card back), a **profile** (in the card: the gateway's profiles from `/v1/profiles`, stock first and recommended, what the picked one sets, and config.json's own values for those cleared on request), **MCP servers** (the MCP tab and its directory), **Memory** (Memory › Setup), **Safety** (in the card: where commands run, workspace restriction, checkpoints, counters, heartbeat; each row as in effect), then **Done**, recorded for every client (`POST /v1/onboarding`, by `studio`). A step that sends you to a form leaves **Continue setup** in the header, which brings the card back at the next step. Opens by itself only when `GET /v1/onboarding` says setup was never done and no provider can be used, so setup done in the CLI, the web UI or a desktop is not offered again here; Settings › Onboard and `/onboard` open it any time. | **added** |
+| Turns per chat | Was one turn for the whole app: opening another chat mid-turn showed the reply in it and renamed it to the turn's chat; typing there steered a chat with no turn. **Added** (`PasclawTurns`): a turn per chat as the web's `runs` — several at once, each streaming into its own chat on screen or off, the open chat's turn shown from its own copy, Send/Stop/steer/queue for the open chat only, a running dot in the sessions list, delete stops the turn and saves nothing. Differences: the dot does not pulse; a message queued in a chat left mid-turn goes out there with the parameters the turn was sent with; the tray's Stop and the mini bar follow the open chat. A Send waiting for its uploads belongs to the chat it was pressed in, as the web's submit does: opened elsewhere before they finish, it is not sent and the composer keeps it with the web's notice ("Not sent: another conversation was opened while the files were uploading. Press Send to send it here."); New chat empties the composer, so nothing is left to send (`TrayPendingNext` in `PasclawChatFiles`, `make test-studio-chat-files`). | **fixed** |
 | Mid-turn steering | Was absent entirely (Send during streaming = abort only). **Added**: non-empty composer mid-turn → `/v1/steer`; empty → abort (Stop) as before. | **fixed in PR 1** |
-| Sessions column | **Added**, as the web's chat list: an always-visible **Search chats** box (title only; Ctrl+K or `/` outside a text field goes to it, Esc clears, a count under it, the shortcuts put away while it filters), a **Shortcuts** block (Plugins → MCP tab, Scheduled jobs → Cron tab with the number switched on, Projects → Teams tab; folds, remembered as `[sidebar] shortcuts`, folds on its own in a column under 420 px), and **Pinned** / **Recent** groups from `pinned_at`, latest pin first. A pin is set from the pin on a pinned row or on the open row, or the Pin button under the list (`PUT /v1/sessions/<id>/pin`). Not carried over: the web's search inside messages (`GET /v1/sessions/search`), the inline list of recent projects (Studio has no project picker; the entry opens Teams), and pins on rows other than the open one. The mini bar is unchanged. | **fixed** |
+| Sessions column | **Added**, as the web's chat list: an always-visible **Search chats** box (titles at once; Ctrl+K or `/` outside a text field goes to it, Esc clears, a count under it, the shortcuts put away while it filters), a **Shortcuts** block (Plugins → MCP tab, Scheduled jobs → Cron tab with the number switched on, Projects → the project picker over the chat; folds, remembered as `[sidebar] shortcuts`, folds on its own in a column under 420 px), and **Pinned** / **Recent** groups from `pinned_at`, latest pin first. A pin is set from the pin on a pinned row or on the open row, or the Pin button under the list (`PUT /v1/sessions/<id>/pin`). Search inside messages (`GET /v1/sessions/search`) is there too: after a 220 ms pause, from two characters, an **In messages** group lists the other chats with a snippet and the match count. Not carried over: the inline list of recent projects (the Projects entry opens Studio's picker instead), and pins on rows other than the open one. The mini bar is unchanged. | **fixed** |
+| Attachments | **Added**, as the web's `ChatAttach`: any file by **Attach**, by dropping it on the chat or the composer, or by pasting (Ctrl+V / Shift+Insert: files copied in Explorer, a picture as `pasted-<n>.png`, a text over 1500 characters as `pasted-<n>.txt`). Text (UTF-8, no NUL in the first 8 KB, up to 256K characters) goes with the message in a fence; anything else up to 64 MB is uploaded off the UI thread to `POST /v1/uploads?session=<chat or "chat">&name=<name>` with the bearer token and named by its workspace path, as the web writes it. Chips show `Uploading N%`, lines and size, or the error in the warning colour, with remove (which cancels its upload). Send waits for uploads and goes by itself when they finish; a failed chip holds it until removed. Rules in `studio/PasclawChatFiles.pas` (`make test-studio-chat-files`, with an e2e of the upload route as Studio calls it). Like the web, no image parts go to the model: a picture is a file in the workspace. The paste of files from Explorer is Windows-only. | **fixed** |
+| Projects / New app | **Added**, as the web chat's sheets, over the conversation under its toolbar: **New app** (App pane head; Name up to 80, "What should it do?") makes the project (`POST /v1/projects {title, description}`), opens `desktop-<slug>` with the App pane and sends the idea as the first message; **Projects** (App pane head, and the sessions column's Projects entry) lists `GET /v1/projects` (title, idea, app kind or "no app") and a row opens that project's conversation (`GET /v1/sessions/<id>?if_absent=empty`) and its app. A turn in a `desktop-<slug>` chat goes in the web's `rcProjectTurn` shape: the last question only, `session_context`, the project system text, `session_title` "Desktop: <p>", and `session_rewind` for a Retry or Edit (`studio/PasclawProjects.pas`). Not carried over: the web's empty-chat New app / Projects buttons. | **fixed** |
+| App runtime errors | **Already worked, no Studio change**: the web chat forwards its iframe's errors because a framed app cannot post them; Studio shows the app in its own browser control, where the app SDK is standalone and posts to `/v1/apps/<p>/errors` itself, and the gateway adds them to the `desktop-<p>` chat's next turn. Not exercised in Studio here; the SDK path is covered by `make test-app-errors-e2e`. | **no gap** |
 | Session import/export | Absent. **Added**: Import/Export buttons in the sessions sidebar → the gateway endpoints above. | **fixed in PR 1** |
-| Chat markdown | Web renders tables/links/nested lists/inline+block code (`PasClaw.Markdown` renderer server-side + webui CSS). FMX rendering simpler. Needs an FMX markdown pass — biggest visual gap in chat. | P1 |
-| Generated-file affordances | Web chat inlines produced-file cards w/ download; FMX has Files-tab discovery but not transcript-integrated cards. | P2 |
-| Workflow editor | FMX has graph editing/inspectors/run. Web extras to port: derived INPUT/OUTPUT boxes with dashed wires, drag-node-output→output-field template authoring, loop editor (`max`/`until`/feedback), reserved IO gutter so nodes can't spawn under boxes. | P2 |
+| Chat markdown | Blocks (headings, lists, quotes, tables, rules, code) were already drawn. **Added** the web's inline rules for replies (`studio/PasclawInline.pas`, the web's `inline()` passes in its order): `[text](url)`, `<url>` and bare URLs are links (http, https, mailto; anything else stays text), drawn in the accent, underlined, a hand and the address on hover, opened in the default browser; `[n](url)` is a citation numbered by first use and the reply ends with **Sources**; `**bold**`, `*italic*`, `` `code` `` and `~~strike~~` are styled (strike is Studio's: the web leaves `~~` as typed); `![alt](url)` shows under its paragraph by the web's rule (data:, a URL the turn's tools returned, the gateway's host, an allowed host) or waits behind **Show** / **Always from host** (`[images] hosts` in the INI). Each paragraph keeps the label's height estimate, so the virtual transcript measures as before. Tool and thinking cards open and shut one at a time from their header (the toolbar toggles reset them). Not carried over: inline styling inside table cells and quotes (still plain text), and a picture drawn inside its line (it is drawn under the paragraph). | **added** |
+| Generated-file affordances | Stale row. The web chat has no per-turn cards for files the agent wrote: it lists them under the chat toolbar's **Files** button (`chatFiles()`: `write_file`, `append_file`, `edit_file`, `apply_patch` arguments, else the ⏺ lines), and Studio's Files menu does the same with Preview, Save, Hex and Folder. The web's transcript cards are for files the *person attached* (`ChatAttach.renderCards`: icon, name, type and size, a thumbnail, View or Download); Studio shows those as one `[attached] name` line, which is the remaining gap. | P2 (attachment cards) |
+| Workflow editor | **Present / fixed.** The web's derived INPUT/OUTPUT boxes with dashed wires, the loop editor (`max`/`until`/feedback lines, the web's own text format), the reserved IO gutter with free-slot placement, and a drop on the OUTPUT box declaring an output were already in Studio. Added: **Import...** (file or clipboard, staged for approval; Rename/Replace on a taken id), **Export...** (`.pasclaw-workflow.json`, `.py`, `.dpr`), **Make app** (html, python, fpc, delphi), Ctrl+S. Fixed: a save kept losing inputs' type/`required`, outputs' type and steps' `await`, invented a `prompt` input, and wrote unmoved box places to `ui`; it now sends the web editor's body (`studio/PasclawWorkflowEdit.pas`, `make test-studio-workflow`). Still different: Studio draws the dashed IO wires from the graph's roots and leaves, the web from the templates; a drag onto one OUTPUT field (rewriting that output's template) is not in Studio, which names the new output after the step; the run results do not list the declared outputs. | P3 |
+| Updates | **Added**, as the web Settings' update banner: Settings › Workspace › **Updates** checks `GET /v1/update`, **Update now** asks the web's question and posts `POST /v1/update`, **Restart now** posts `POST /v1/update/restart` (202) and waits for `/v1/health` before reloading. Asked once when the page is first shown; says something then only when a release is out. | **added** |
 | Relay/WebLLM | Web runs a WebLLM worker in-tab with a relay-scoped token (never the main token). FMX equivalent = LocalPal-backed worker; the **scoped-token rule must carry over** (worker gets `/v1/relay/*` only). | P2 |
 | Local models | Studio-only (Win64): a GGUF model run in-process by llama.cpp (the user's own copy of release b11985, checked at load) and served to the gateway as a relay worker with the relay-scoped token, from the **Local models** tab. The web UI's counterpart is its in-tab WebLLM worker. Text chat only; no streaming, no tools. See [local-models.md](local-models.md). | Done |
-| MCP tab | CRUD + invoke exist; gaps are nested-schema form handling and result presentation. Web renders results as MCP `content[]` text blocks — mirror that. | P3 |
-| Files/KB/Memory | Panels exist; wire click-throughs (memory/kb hit → file preview) like web's result cards. | P3 |
+| MCP tab | Add/edit/remove, enable, directory, live state as before. **Added:** the Tool page's form from the schema (`PasclawMcpForm`: nested objects, lists with Add/Remove, enums with "not set", `oneOf`/`anyOf` as a shape picker or folded when one branch or all constants, `$ref`, `allOf`, required, defaults, descriptions, checks before Invoke) with Raw JSON kept in step; results a `content[]` block a card (text, JSON, image, resource, link with Open, isError marked, Copy); OAuth sign-in (Sign in, the paste-the-address fallback, signed in / needs sign-in / expired); Refresh calls `/v1/mcp/apply` when `live_apply`; per-server tool list and tool search. Gateway limits, not Studio's: `/v1/mcp/rpc` hands an MCP server's answer on as its text blocks only (pictures, resources, links and `isError` do not come through), and exposes only read-only tools unless the gateway runs with `--mcp-allow-write`. | **fixed** |
+| Files/KB/Memory | Memory: a hit or note opens on selection (the web's row click), and Enter opens it too. KB: the web's hits open nothing; Studio's show the chunk and **Open file** goes to it in the Files tab, and now Enter or a double click on a hit does that as well. Files: neither client has a search. | Done |
 | Cron/Stats/Checkpoints/Logs | Native versions exist; polish + consistent auto-refresh cadence (web refreshes stats on tab focus + 30s). | P3 |
 | Visual QA | Full tab-by-tab pass on PasclawDark.style + PasclawLight.style after IDE save/reload. | P3 |
 
@@ -676,7 +708,7 @@ shows. Both draw from the same table: `SET_SECTIONS` in
 | Gateway | the connection (URL and token), the hotkey and tray (both Studio's own) | Gateway & security |
 | Providers | Main model, Second model | the rest of Models & providers |
 | Agent | (none) | Agent |
-| Voice | Reading aloud, This device, Dictation, the web voice setup | the rest of Voice: Gemini speech model, live conversation, Replicate address, reply sounds, Gemini transcription |
+| Voice | Reading aloud, This device, Dictation, Try the voice | the rest of Voice: Gemini speech model, live conversation, Replicate address, reply sounds, Gemini transcription |
 | Tools & safety | This computer (Studio's ini); the code language keeps its note on what Automatic is on the gateway's machine | Tools & sandbox |
 | Memory & knowledge | (none) | Memory & knowledge |
 | MCP servers | (none) | MCP servers |
@@ -694,10 +726,20 @@ shows. Both draw from the same table: `SET_SECTIONS` in
 | `crons` | Open Cron | The Cron tab adds, runs and removes jobs |
 | `mcp_servers` | Open MCP | The MCP tab adds, signs in to and removes servers |
 | `skills` | Open Skills | The Skills tab installs and removes them |
-| `fallbacks` | Open in the web UI | Providers > Second model adds one fallback; the whole chain is a card list |
-| `subagents` | Open in the web UI | A card list |
-| `channels` | Open in the web UI | A card list with write-only targets |
-| `$sounds` | Hear them in the web UI | Plays the tones in the browser |
+
+Nothing opens the browser any more (the generator refuses a `web:` target).
+Four rows that did are Studio's own list editors now
+(`studio/PasclawSettingsLists.pas`, their checks in
+`PasClaw.Client.SettingsLists`, `make test-client-settings-schema`). Each one
+is a row of its page and is saved with the page's other changes through
+`TSsEdits`:
+
+| Field | Studio editor | What it does, as the web's control does |
+|---|---|---|
+| `fallbacks` | one row per step: a provider from config.json's providers and a model picker; Add a fallback, Remove | writes `fallbacks` and `fallback_models` together. An empty chain is not written when the file had none, and `fallback_models` is written only when a model is set or the file already had it. "Choose a provider for every fallback." |
+| `subagents` | a card per subagent: Name, Model, Description, System prompt, Tools (one per line), Iteration cap (0 is the default, 4) | a new or renamed one needs a name no other has ("Give the subagent a name.", "Another subagent is already called ..."). Keys the editor has no field for are kept |
+| `channels` | a card per channel: Name, Kind (Discord, Slack, Teams, generic webhook, LINE, WhatsApp), Target (write-only) | the same name checks. A saved target shows as an empty box that keeps it, and goes back masked so the gateway restores it. A renamed channel cannot keep a masked target: the gateway matches it by name, so the editor asks for it again |
+| `$sounds` | a button per sound: yes, no, done, error, needs you, warning, background | plays `GET /v1/sounds/<kind>` in Studio, in the style and at the volume the page shows now (saved or not), with Droid's sample sentence. It plays even when Reply audio is off |
 
 ### The drift guard
 
@@ -708,7 +750,11 @@ cases:
 - the `.inc` is not what the script makes from `webui.html` now, because a
   web field was added or changed and has not reached Studio;
 - a web field has a type the renderer does not know, and has no entry in
-  `SPECIAL` (covered by a Studio card) or `LINK` (a button);
+  `SPECIAL` (covered by a Studio card), `EDITOR` (one of Studio's list
+  editors) or `LINK` (a button to another Studio tab);
+- a `LINK` sends Studio to the web UI (a `web:` target);
+- an `EDITOR` entry's evidence string (`TSsListEditor`, `SoundsPreview`) is
+  gone from `studio/MasterDetail.pas`;
 - a `SPECIAL` or `LINK` entry names a path the web table no longer has;
 - a `SPECIAL` entry's evidence string (for example `FVoTtsEngine` or
   `'replicate_via'`) is gone from `studio/MasterDetail.pas`. That means the
@@ -720,32 +766,32 @@ The fix is usually `python3 scripts/gen-studio-settings.py`, then commit the
 
 ### The table
 
-Before this change, Studio's Settings had a control for 45 of the web's 195
-fields. Now it has all 195.
+When this table was first made, Studio's Settings had a control for 45 of the web's 195
+fields. Now the web has 201, and Studio has a control for all of them.
 
-| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Button to another page |
-|---|---:|---:|---:|---|---:|---:|---:|
-| Models & providers | 29 | 7 | 29 | Providers | 22 | 6 | 1 |
-| Agent | 28 | 1 | 28 | Agent | 27 | 0 | 1 |
-| Voice | 33 | 21 | 33 | Voice | 11 | 21 | 1 |
-| Tools & sandbox | 45 | 11 | 45 | Tools & safety | 44 | 0 | 1 |
-| Memory & knowledge | 7 | 0 | 7 | Memory & knowledge | 7 | 0 | 0 |
-| MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 1 |
-| Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 |
-| Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 |
-| Scheduling | 12 | 0 | 12 | Scheduling | 11 | 0 | 1 |
-| Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 |
-| Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 |
-| Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 |
-| Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 |
-| **All** | **201** | **45** | **201** | | **162** | **32** | **7** |
+| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Studio list editor | Button to another tab |
+|---|---:|---:|---:|---|---:|---:|---:|---:|
+| Models & providers | 30 | 7 | 30 | Providers | 23 | 6 | 1 | 0 |
+| Agent | 30 | 1 | 30 | Agent | 29 | 0 | 1 | 0 |
+| Voice | 33 | 21 | 33 | Voice | 11 | 21 | 1 | 0 |
+| Tools & sandbox | 47 | 11 | 47 | Tools & safety | 46 | 0 | 0 | 1 |
+| Memory & knowledge | 7 | 0 | 7 | Memory & knowledge | 7 | 0 | 0 | 0 |
+| MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 0 | 1 |
+| Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 | 0 |
+| Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 | 0 |
+| Scheduling | 12 | 0 | 12 | Scheduling | 11 | 0 | 0 | 1 |
+| Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 | 0 |
+| Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 | 0 |
+| Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 | 0 |
+| Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 | 0 |
+| **All** | **201** | **45** | **201** | | **162** | **32** | **4** | **3** |
 
 | Section | Group | Key | How Studio shows it |
 |---|---|---|---|
 | Models & providers | Default model | `default_provider` | card: Providers > Main model |
 | Models & providers | Default model | `default_model` | card: Providers > Main model |
 | Models & providers | Providers | `providers` | card: Providers > Main model and Second model |
-| Models & providers | Fallbacks | `fallbacks` | button: web:settings |
+| Models & providers | Fallbacks | `fallbacks` | Studio editor: fallbacks |
 | Models & providers | Model tiers | `fast_model` | schema (model) |
 | Models & providers | Model tiers | `plan_model` | schema (model) |
 | Models & providers | Model tiers | `background_model` | schema (model) |
@@ -773,7 +819,7 @@ fields. Now it has all 195.
 | Models & providers | Provider-side tools | `gemini_server_tools.google_search` | schema (bool) |
 | Models & providers | Provider-side tools | `relay_wait_timeout_ms` | schema (num) |
 | Agent | Subagents | `subagents_enabled` | schema (bool) |
-| Agent | Subagents | `subagents` | button: web:settings |
+| Agent | Subagents | `subagents` | Studio editor: subagents |
 | Agent | Subagents | `background_jobs_max` | schema (num) |
 | Agent | Context | `compaction.enabled` | schema (bool) |
 | Agent | Context | `compaction.threshold_tokens` | schema (num) |
@@ -822,7 +868,7 @@ fields. Now it has all 195.
 | Voice | Reading aloud | `tts.replicate_base_url` | schema (url) |
 | Voice | Reading aloud | `tts.replicate_api_key` | card: Voice > Reading aloud |
 | Voice | Reading aloud | `tts.voice` | card: Voice > Reading aloud |
-| Voice | Reply sounds | `$sounds` | button: web:settings |
+| Voice | Reply sounds | `$sounds` | Studio editor: sounds |
 | Voice | Reply sounds | `sounds.style` | schema (select) |
 | Voice | Reply sounds | `sounds.volume` | schema (num) |
 | Voice | Reply sounds | `sounds.on_reply` | schema (bool) |
@@ -904,7 +950,7 @@ fields. Now it has all 195.
 | Gateway & security | Access | `gateway.allowed_hosts` | schema (list) |
 | Gateway & security | Access | `gateway.mcp_ask_agent` | schema (bool) |
 | Gateway & security | Access | `cli.attach` | schema (select) |
-| Channels | Outbound channels | `channels` | button: web:settings |
+| Channels | Outbound channels | `channels` | Studio editor: channels |
 | Channels | Inbound | `allow_senders` | schema (list) |
 | Scheduling | Cron jobs | `crons` | button: tab:Cron |
 | Scheduling | Heartbeat | `heartbeat.enabled` | schema (bool) |
