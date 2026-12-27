@@ -23,6 +23,10 @@ Each field also says how Studio shows it:
             which card, and the check below that the card still exists
   link      a row with a button that opens the Studio tab or the web UI
             page that edits it (lists of cards, actions)
+  editor    a row with one of Studio's own list editors in it, which edits
+            what the web's control does and saves with the rest of the
+            page (EDITOR below: the fallback chain, the named subagents,
+            the channels, the reply sounds' preview)
 
 The drift guard
 ---------------
@@ -116,17 +120,21 @@ SPECIAL = {
 
 # Fields shown as a row with a button: path: (target, button caption, note)
 #   target  tab:<Studio tab caption> | page:<Settings page> | web:<hash>
+# A web: target sends a person to the browser; none is left.
 LINK = {
-    "fallbacks": ("web:settings", "Open in the web UI",
-                  "Providers > Second model adds one fallback; the whole chain is edited in the web UI."),
-    "subagents": ("web:settings", "Open in the web UI",
-                  "Named subagents are edited in the web UI's Settings > Agent."),
     "skills": ("tab:Skills", "Open Skills", "The Skills tab installs and removes them."),
     "mcp_servers": ("tab:MCP", "Open MCP", "The MCP tab adds, signs in to and removes servers."),
-    "channels": ("web:settings", "Open in the web UI",
-                 "Channels are edited in the web UI's Settings > Channels."),
     "crons": ("tab:Cron", "Open Cron", "The Cron tab adds, runs and removes jobs."),
-    "$sounds": ("web:settings", "Hear them in the web UI", ""),
+}
+
+# Fields drawn with one of Studio's list editors (studio/PasclawSettingsLists.pas,
+# their checks in PasClaw.Client.SettingsLists): path: (editor, evidence string
+# MasterDetail.pas holds where it builds that editor)
+EDITOR = {
+    "fallbacks": ("fallbacks", "TSsListEditor"),
+    "subagents": ("subagents", "TSsListEditor"),
+    "channels": ("channels", "TSsListEditor"),
+    "$sounds": ("sounds", "SoundsPreview"),
 }
 
 # For the parity table only: the web fields Studio's Settings had a control
@@ -319,6 +327,8 @@ def placement(f):
         return "swSpecial"
     if p in LINK:
         return "swLink"
+    if p in EDITOR:
+        return "swEditor"
     return "swGeneric"
 
 
@@ -333,9 +343,13 @@ def problems(sections):
                 paths.add(f["path"])
                 if f["type"] not in KIND:
                     out.append("%s: web type %r is unknown here" % (f["path"], f["type"]))
-                elif f["type"] not in GENERIC_TYPES and f["path"] not in SPECIAL and f["path"] not in LINK:
-                    out.append("%s: type %r needs a SPECIAL or LINK entry" % (f["path"], f["type"]))
-    for p in list(SPECIAL) + list(LINK):
+                elif (f["type"] not in GENERIC_TYPES and f["path"] not in SPECIAL
+                      and f["path"] not in LINK and f["path"] not in EDITOR):
+                    out.append("%s: type %r needs a SPECIAL, LINK or EDITOR entry" % (f["path"], f["type"]))
+    for p, (target, _, _) in LINK.items():
+        if target.startswith("web:"):
+            out.append("%s: a LINK to the web UI sends Studio to the browser; give it a Studio page" % p)
+    for p in list(SPECIAL) + list(LINK) + list(EDITOR):
         if p not in paths:
             out.append("%s: marked SPECIAL/LINK but the web table has no such field" % p)
     try:
@@ -343,6 +357,10 @@ def problems(sections):
     except OSError:
         studio = None
     if studio is not None:
+        for p, (ed, ev) in EDITOR.items():
+            if ev not in studio:
+                out.append("%s: drawn by Studio's %s editor, but %r is gone from MasterDetail.pas"
+                           % (p, ed, ev))
         for p, (where, ev, card) in SPECIAL.items():
             if ev not in studio:
                 out.append("%s: marked as covered by %s, but %r is gone from MasterDetail.pas"
@@ -409,6 +427,8 @@ def generate(sections):
             card = SPECIAL[p][2]
         elif where == "swLink":
             target, caption, note = LINK[p]
+        elif where == "swEditor":
+            card = EDITOR[p][0]
         extra = ""
         if f.get("paths"):
             extra = " ".join(f["paths"])
@@ -447,13 +467,13 @@ def generate(sections):
 def table(sections):
     """The parity table: per web section, its fields and how Studio shows them."""
     out = []
-    tot = {"generic": 0, "special": 0, "link": 0}
-    out.append("| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Button to another page |")
-    out.append("|---|---:|---:|---:|---|---:|---:|---:|")
+    tot = {"generic": 0, "special": 0, "link": 0, "editor": 0}
+    out.append("| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Studio list editor | Button to another tab |")
+    out.append("|---|---:|---:|---:|---|---:|---:|---:|---:|")
     before_all = 0
     detail = []
     for s in sections:
-        c = {"generic": 0, "special": 0, "link": 0}
+        c = {"generic": 0, "special": 0, "link": 0, "editor": 0}
         for g in s["groups"]:
             for f in g["fields"]:
                 k = placement(f)[2:].lower()
@@ -461,15 +481,18 @@ def table(sections):
                 tot[k] += 1
                 how = {"generic": "schema (%s)" % f["type"],
                        "special": "card: " + SPECIAL.get(f["path"], ("",))[0],
-                       "link": "button: " + LINK.get(f["path"], ("",))[0]}[k]
+                       "link": "button: " + LINK.get(f["path"], ("",))[0],
+                       "editor": "Studio editor: " + EDITOR.get(f["path"], ("",))[0]}[k]
                 detail.append("| %s | %s | `%s` | %s |" % (s["title"], g["title"], f["path"], how))
         n = sum(c.values())
         b = sum(1 for g in s["groups"] for f in g["fields"] if f["path"] in BEFORE)
         before_all += b
-        out.append("| %s | %d | %d | %d | %s | %d | %d | %d |" % (
-            s["title"], n, b, n, SECTION_PAGE.get(s["id"], "?"), c["generic"], c["special"], c["link"]))
-    out.append("| **All** | **%d** | **%d** | **%d** | | **%d** | **%d** | **%d** |" % (
-        sum(tot.values()), before_all, sum(tot.values()), tot["generic"], tot["special"], tot["link"]))
+        out.append("| %s | %d | %d | %d | %s | %d | %d | %d | %d |" % (
+            s["title"], n, b, n, SECTION_PAGE.get(s["id"], "?"), c["generic"], c["special"],
+            c["editor"], c["link"]))
+    out.append("| **All** | **%d** | **%d** | **%d** | | **%d** | **%d** | **%d** | **%d** |" % (
+        sum(tot.values()), before_all, sum(tot.values()), tot["generic"], tot["special"],
+        tot["editor"], tot["link"]))
     out.append("")
     out.append("| Section | Group | Key | How Studio shows it |")
     out.append("|---|---|---|---|")

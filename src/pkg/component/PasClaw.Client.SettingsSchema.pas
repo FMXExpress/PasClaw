@@ -36,7 +36,8 @@ unit PasClaw.Client.SettingsSchema;
 interface
 
 uses
-  SysUtils, Classes, PasClaw.JSON;
+  SysUtils, Classes, PasClaw.JSON,
+  PasClaw.Client.SettingsLists;   { the fallback chain, subagents, channels }
 
 type
   { The control a field takes, as the web table's type names it. }
@@ -45,9 +46,11 @@ type
     sfFallbacks, sfAction);
 
   { How Studio shows it: drawn from this table, covered by one of Studio's
-    own cards (Note says which), or a row whose button opens the page that
-    edits it (Target: tab:<Studio tab>, page:<Settings page>, web:<hash>). }
-  TSsWhere = (swGeneric, swSpecial, swLink);
+    own cards (Note says which), a row whose button opens the page that
+    edits it (Target: tab:<Studio tab>, page:<Settings page>, web:<hash>),
+    or a row with one of Studio's list editors (Card names which:
+    fallbacks, subagents, channels, sounds -- PasClaw.Client.SettingsLists). }
+  TSsWhere = (swGeneric, swSpecial, swLink, swEditor);
 
   TSsFlag = (sffMono, sffRequired, sffFloat);
   TSsFlags = set of TSsFlag;
@@ -163,6 +166,11 @@ function SsRawToText(Idx: Integer; const Raw: string): string;
 function SsTextToRaw(Idx: Integer; const Text: string; out Raw, Err: string): Boolean;
 { Text differs from what the file (or the default) says. }
 function SsChanged(Root: TJsonObject; Idx: Integer; const Text: string): Boolean;
+
+(* A field's refusal in words: "<Caption> must be <Why>", or, for a Why
+   that SsTextToRaw marks with "!" (a list's own sentence),
+   "<Caption>: <sentence>". *)
+function SsRefusal(Idx: Integer; const Why: string): string;
 
 { The line a PUT /v1/config's answer comes to: what applied now and what
   waits for a restart, by label. }
@@ -416,6 +424,9 @@ function SsValueText(Root: TJsonObject; Idx: Integer): string;
 var
   Raw: string;
 begin
+  { the chain is two keys, fallbacks and fallback_models, as one text }
+  if SS_FIELDS[Idx].Kind = sfFallbacks then
+    Exit(SlFallbacksText(Root));
   Raw := SsGetRaw(Root, SS_FIELDS[Idx].Path);
   if Raw = '' then
     Raw := SS_FIELDS[Idx].Def;
@@ -476,7 +487,7 @@ end;
 function SsTextToRaw(Idx: Integer; const Text: string; out Raw, Err: string): Boolean;
 var
   F: TSsFieldDef;
-  T: string;
+  T, Why: string;
   D, Lim: Double;
   L: TStringList;
   I: Integer;
@@ -543,7 +554,37 @@ begin
           Exit;
         end;
       end;
-    sfCards, sfFallbacks, sfAction:
+    sfCards:
+      begin
+        (* a list Studio edits itself (swEditor): the editor's JSON array.
+           Its own checks (a name for each entry, ...) are the editor's;
+           here only that it is an array. *)
+        if F.Where <> swEditor then
+        begin
+          Err := 'edited on its own page';
+          Exit;
+        end;
+        if (T = '') or (T[1] <> '[') or not JsonText(T, Raw) then
+        begin
+          Err := 'a JSON list';
+          Exit;
+        end;
+      end;
+    sfFallbacks:
+      begin
+        if (T = '') or (T[1] <> '{') or not JsonText(T, Raw) then
+        begin
+          Err := 'a JSON object of fallbacks and fallback_models';
+          Exit;
+        end;
+        Why := SlCheckFallbacks(T);
+        if Why <> '' then
+        begin
+          Err := '!' + Why;
+          Exit;
+        end;
+      end;
+    sfAction:
       begin
         Err := 'edited on its own page';
         Exit;
@@ -560,6 +601,17 @@ begin
     end;
   end;
   Result := True;
+end;
+
+function SsRefusal(Idx: Integer; const Why: string): string;
+var
+  Cap: string;
+begin
+  if (Idx >= 0) and (Idx < SS_FIELD_COUNT) then Cap := SS_FIELDS[Idx].Caption else Cap := 'A setting';
+  if (Why <> '') and (Why[1] = '!') then
+    Result := Cap + ': ' + Copy(Why, 2, MaxInt)
+  else
+    Result := Cap + ' must be ' + Why;
 end;
 
 function SsChanged(Root: TJsonObject; Idx: Integer; const Text: string): Boolean;
@@ -670,14 +722,17 @@ begin
         Continue;
       if not SsTextToRaw(Idx, FTexts[I], Raw, Why) then
       begin
-        Err := SS_FIELDS[Idx].Caption + ' must be ' + Why;
+        Err := SsRefusal(Idx, Why);
         Exit;
       end;
       { changed back to what the file says: leave the key alone, so a key
         at its default stays out of the file }
       if not SsChanged(Root, Idx, FTexts[I]) then
         Continue;
-      SsSetRaw(Root, FPaths[I], Raw);
+      if SS_FIELDS[Idx].Kind = sfFallbacks then
+        SlFallbacksApply(Root, FTexts[I])
+      else
+        SsSetRaw(Root, FPaths[I], Raw);
     end;
     Merged := Root.ToJSON;
     Result := True;
