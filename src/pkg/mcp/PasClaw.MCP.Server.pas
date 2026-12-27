@@ -104,6 +104,17 @@ type
   TMCPAskAgentFn = function(const Req: TMCPAskAgentRequest;
                             out Answer, Err: string): Boolean of object;
 
+  (* A registry tool that is another MCP server's (the bridge's server__tool),
+     called for that server's own tools/call result. True when T is such a
+     tool: ResultJSON is then the server's `result` object as it came
+     (every content block, structuredContent, isError), or '' with ErrMsg
+     when the call failed before there was one (the server unreachable, a
+     JSON-RPC error). False: T is not one, and is run as a registry tool.
+     Installed by PasClaw.MCP.Bridge (MCPRawToolCall below); a process
+     without the bridge has none. *)
+  TMCPRawToolCallFn = function(const T: TTool; const ArgsJSON: string;
+    out ResultJSON, ErrMsg: string): Boolean;
+
   TMCPServerCore = class
   private
     FRegistry:      TToolRegistry;
@@ -112,6 +123,7 @@ type
     FVersion:       string;
     FAskAgent:      TMCPAskAgentFn;   { nil = ask_agent not offered }
     function IsExposed(const Name: string): Boolean;
+    function NotExposedResponse(const Id, ToolName: string): string;
     function AskAgentExposed: Boolean;
     function HandleAskAgent(const ArgsJSON, Id: string; Modern: Boolean): string;
     function ToolResultResponse(const Id: string; const Texts: array of string;
@@ -197,11 +209,16 @@ function MCPAskAgentSessionId(const Requested: string;
 (* ask_agent's inputSchema, as served by tools/list. Exposed for tests. *)
 function MCPAskAgentSchema: string;
 
+var
+  { See TMCPRawToolCallFn. Set by PasClaw.MCP.Bridge's initialization. }
+  MCPRawToolCall: TMCPRawToolCallFn = nil;
+
 implementation
 
 uses
   PasClaw.JSON,
-  PasClaw.Logger;
+  PasClaw.Logger,
+  PasClaw.MCP.Result;   { CapToolResultBlobs }
 
 const
   AskAgentDescription =
@@ -350,6 +367,59 @@ begin
   end
   else
     Result := True;
+end;
+
+(* The refusal of a tools/call for a tool this core does not serve: the
+   JSON-RPC error -32601 its callers have always had, its message still
+   starting "tool not exposed: <name>", now saying why, with the reason in
+   error.data for a client to act on:
+
+     unknown        no tool of that name
+     not_read_only  a tool that is not read-only, on a core that serves only
+                    read-only tools (every tool another MCP server provides
+                    counts as not read-only); the gateway's --mcp-allow-write
+                    (`pasclaw mcp stdio --allow-write`) serves them
+     not_listed     the operator's allow-list leaves it out
+     needs_operator a standing agent's tool, which asks the operator first,
+                    and an MCP caller has no operator to ask *)
+function TMCPServerCore.NotExposedResponse(const Id, ToolName: string): string;
+var
+  T: TTool;
+  Reason, Why: string;
+  Data: TJsonObject;
+begin
+  if (FRegistry = nil) or not FRegistry.Find(ToolName, T) then
+  begin
+    Reason := 'unknown';
+    Why := 'no tool of that name';
+  end
+  else if (not FAllowMutating) and (T.Category <> tcReadOnly) then
+  begin
+    Reason := 'not_read_only';
+    Why := 'it is not read-only, and this MCP server serves read-only tools ' +
+           'only; the gateway serves the others when started with ' +
+           '--mcp-allow-write (pasclaw mcp stdio: --allow-write)';
+  end
+  else if T.AskOutsideAgents then
+  begin
+    Reason := 'needs_operator';
+    Why := 'it asks the operator before each use, and an MCP caller has ' +
+           'nobody to ask';
+  end
+  else
+  begin
+    Reason := 'not_listed';
+    Why := 'the operator''s MCP allow-list leaves it out';
+  end;
+  Data := TJsonObject.Create;
+  try
+    Data.PutStr('reason', Reason);
+    Data.PutStr('tool', ToolName);
+    Result := ErrorResponseData(Id, -32601,
+      'tool not exposed: ' + ToolName + ' (' + Why + ')', Data.ToJSON);
+  finally
+    Data.Free;
+  end;
 end;
 
 function TMCPServerCore.ErrorResponse(const Id: string; Code: Integer;
@@ -512,7 +582,9 @@ function TMCPServerCore.HandleToolsCall(const Params, Id: string; Modern: Boolea
 var
   ParamsObj, ArgsObj, ResObj, ContentObj: TJsonObject;
   Arr: TJsonArray;
-  ToolName, ArgsJSON, Output, Err: string;
+  ToolName, ArgsJSON, Output, Err, RawJSON: string;
+  T: TTool;
+  Handled: Boolean;
 begin
   ToolName := '';
   ArgsJSON := '{}';
@@ -553,14 +625,42 @@ begin
   begin
     { -32601 is JSON-RPC "method not found"; MCP overloads it as
       "tool not exposed" since the wire shape is the same. }
-    Result := ErrorResponse(Id, -32601,
-                             'tool not exposed: ' + ToolName);
+    Result := NotExposedResponse(Id, ToolName);
     Exit;
   end;
 
   LogDebug('mcp-server: tools/call name=%s args=%s',
            [ToolName, Copy(ArgsJSON, 1, 200)]);
-  Output := FRegistry.RunTool(ToolName, ArgsJSON, Err);
+  (* Another MCP server's tool: that server's result is passed on as it
+     came -- images, audio, embedded resources, resource links,
+     structuredContent, isError -- where RunTool's text would keep only
+     the text and turn an isError answer into an error string. Only a
+     very large binary block is left out, with a note
+     (CapToolResultBlobs). A call that failed with no result is a tool
+     error below, as before. *)
+  Handled := False;
+  RawJSON := '';
+  Output := '';
+  if Assigned(MCPRawToolCall) and FRegistry.Find(ToolName, T) then
+    Handled := MCPRawToolCall(T, ArgsJSON, RawJSON, Err);
+  if Handled and (RawJSON <> '') then
+  begin
+    ResObj := JsonTryParse(CapToolResultBlobs(RawJSON));
+    if ResObj <> nil then
+    try
+      if Modern and not ResObj.Has('resultType') then
+        ResObj.PutStr('resultType', 'complete');
+      Result := SuccessResponse(Id, ResObj.ToJSON);
+      Exit;
+    finally
+      ResObj.Free;
+    end;
+    Err := 'the MCP server''s result is not a JSON object';
+  end;
+  if not Handled then
+    Output := FRegistry.RunTool(ToolName, ArgsJSON, Err)
+  else if Err = '' then
+    Err := 'the MCP server gave no result';
   if Err <> '' then
   begin
     { Surface the tool error inside an isError result content block
