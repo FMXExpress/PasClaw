@@ -1,0 +1,103 @@
+{
+  "name": "rt",
+  "description": "Draft, judge, repeat.",
+  "inputs": [
+    {
+      "name": "prompt",
+      "type": "string",
+      "required": true
+    },
+    {
+      "name": "tone",
+      "type": "string",
+      "required": false
+    }
+  ],
+  "outputs": [
+    {
+      "name": "summary",
+      "value": "{{nodes.draft}}",
+      "type": "text"
+    },
+    {
+      "name": "gen",
+      "value": "{{nodes.gen.output[0]}}",
+      "type": "string"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "draft",
+      "tool": "llm",
+      "args": {
+        "provider": "",
+        "model": "",
+        "prompt": "Write about {{inputs.prompt}} in a {{inputs.tone}} tone"
+      },
+      "x": 216,
+      "y": 48
+    },
+    {
+      "id": "judge",
+      "tool": "llm",
+      "args": {
+        "prompt": "Is this done? {{nodes.draft}}"
+      },
+      "x": 456,
+      "y": 48
+    },
+    {
+      "id": "gen",
+      "tool": "replicate__create_predictions",
+      "args": {
+        "version": "v1",
+        "input": {
+          "prompt": "{{nodes.draft}}"
+        }
+      },
+      "await": {
+        "tool": "replicate__get_predictions",
+        "args": {},
+        "status_selector": "status",
+        "interval_ms": 2000,
+        "timeout_ms": 300000,
+        "success": [
+          "succeeded"
+        ],
+        "failure": [
+          "failed",
+          "canceled"
+        ]
+      },
+      "x": 192,
+      "y": 24
+    }
+  ],
+  "edges": [
+    {
+      "from": "draft",
+      "to": "judge"
+    },
+    {
+      "from": "draft",
+      "to": "gen"
+    }
+  ],
+  "id": "rt",
+  "ui": {
+    "in_x": 24,
+    "in_y": 24,
+    "out_x": 720,
+    "out_y": 48
+  },
+  "loop": {
+    "max": 3,
+    "feedback": [
+      {
+        "output": "summary",
+        "input": "prompt"
+      }
+    ],
+    "until": "{{nodes.judge.done}}"
+  }
+}
