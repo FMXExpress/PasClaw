@@ -39,6 +39,11 @@ unit PasClaw.Client.ComputerStrip;
   the clients have been tried with. Elsewhere Supported is False and the
   switch says so.
 
+  Listen: the host's one event-feed connection, whatever the switch says
+  (and on every operating system): with a listener set, the feed runs
+  with the computer off too, offering nothing (PasClaw.Client.Computer).
+  Studio hears the questions of background jobs on it.
+
   Two clients on one computer (Studio and the Desktop, both with the
   switch on): each has its own strip and its own offer; the gateway uses
   the one that offered last (PasClaw.Desktop.Events' DesktopComputerClient)
@@ -62,6 +67,7 @@ type
     FBaseURL, FToken: string;
     FOnState: TProc<string>;
     FOnStop: TProc<string>;
+    FListening: Boolean;
     procedure StripAnswer(Kind: TComputerAnswerKind);
     procedure StripEscEsc;
   public
@@ -70,6 +76,11 @@ type
     destructor Destroy; override;
     { Off, look, or look and act, against this gateway. Main thread. }
     procedure Apply(const BaseURL, Token: string; Use, Control: Boolean);
+    (* Every feed event, and the feed coming up or dropping, from the next
+       Apply on: the feed then runs with the computer off, and where the
+       computer cannot be offered at all. Called on the feed's thread: the
+       host marshals. Set once, before Apply. *)
+    procedure Listen(OnEvent: TComputerFeedEvent; OnLink: TComputerFeedLink);
     class function Supported: Boolean;
     { What is offered now: off, look, or look and act. }
     function Level: TComputerLevel;
@@ -596,11 +607,21 @@ begin
   begin
     State('Not supported on this operating system yet: only ' + FAppName +
       ' on Windows can let PasClaw use its computer.', False);
+    { the feed is still the host's, offering nothing }
+    if FListening and not ((BaseURL = FBaseURL) and (Token = FToken) and
+      FClient.Running) then
+    begin
+      FBaseURL := BaseURL;
+      FToken := Token;
+      FClient.Start(BaseURL, Token, ThisComputerName, clOff);
+    end;
     Exit;
   end;
-  { the same again (a refresh with nothing changed): keep the connection }
+  { the same again (a refresh with nothing changed): keep the connection --
+    the feed's too, when it runs with the computer off }
   if (Use = FUse) and (Control = FControl) and (BaseURL = FBaseURL) and
-     (Token = FToken) and (FClient.Level <> clOff) then
+     (Token = FToken) and ((FClient.Level <> clOff) or
+     (FListening and FClient.Running)) then
     Exit;
   FUse := Use;
   FControl := Control;
@@ -623,6 +644,13 @@ begin
   else if Control then Level := clAct
   else Level := clLook;
   FClient.Start(BaseURL, Token, ThisComputerName, Level);
+end;
+
+procedure TClientComputer.Listen(OnEvent: TComputerFeedEvent; OnLink: TComputerFeedLink);
+begin
+  FClient.OnFeedEvent := OnEvent;
+  FClient.OnFeedLink := OnLink;
+  FListening := Assigned(OnEvent) or Assigned(OnLink);
 end;
 
 function TClientComputer.Level: TComputerLevel;

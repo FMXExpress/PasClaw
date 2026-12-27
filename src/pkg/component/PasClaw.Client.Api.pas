@@ -515,6 +515,7 @@ type
     FScreenCaps: string;
     FComputerOffer: string;
     FComputerName: string;
+    FPassive: Boolean;
     procedure TrackHttp(H: TObject);
     procedure UntrackHttp(H: TObject);
     procedure Trace(const Method, Path: string; Status, Millis: Integer;
@@ -943,6 +944,12 @@ type
        nothing. *)
     property ComputerOffer: string read FComputerOffer write FComputerOffer;
     property ComputerName: string read FComputerName write FComputerName;
+    (* Set before WatchEvents: this client only watches the feed (?passive=1)
+       -- Studio's chat, for the questions of background jobs, with its
+       computer not offered. Not a desktop then: the gateway names it for no
+       desktop command and does not count it as someone a turn's question
+       can be shown to. *)
+    property Passive: Boolean read FPassive write FPassive;
     (* The answer to computer request Id (PasClaw.ComputerUse.Act's
        CUPerformJSON). False when the gateway no longer waits on it. *)
     function ComputerAnswer(const Id, Body: string; out Err: string): Boolean;
@@ -3761,6 +3768,8 @@ begin
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps, Sink)
       else if FScreenAccess then
         Http.Get(FBaseURL + '/v1/desktop/events?ui=1', Sink)
+      else if FPassive then
+        Http.Get(FBaseURL + '/v1/desktop/events?passive=1', Sink)
       else
         Http.Get(FBaseURL + '/v1/desktop/events', Sink);
     except
@@ -3814,6 +3823,8 @@ begin
       Url := '/v1/desktop/events?ui=1&uicaps=' + FScreenCaps
     else if FScreenAccess then
       Url := '/v1/desktop/events?ui=1'
+    else if FPassive then
+      Url := '/v1/desktop/events?passive=1'
     else
       Url := '/v1/desktop/events';
     try
