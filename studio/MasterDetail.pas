@@ -38356,15 +38356,23 @@ begin
     Btn.OnClick := McpFieldRemoveClick;
     SetIconButton(Btn, 'closetoolbutton', 'Remove ' + LowerCase(F.LabelText), 'X');
     Btn.Margins.Left := GAP_XS;
-    Btn.Margins.Bottom := H - MCP_FIELD_H;
+    if H > MCP_FIELD_H then
+      Btn.Margins.Bottom := H - MCP_FIELD_H;
   end;
   L := TLabel.Create(Self);
   L.Parent := Result;
-  L.Align := TAlignLayout.Left;
-  L.Width := LabelW;
+  { a box's heading takes the row: its Add, if any, is at the end }
+  if F.Kind in [fkObject, fkArray] then
+    L.Align := TAlignLayout.Client
+  else
+  begin
+    L.Align := TAlignLayout.Left;
+    L.Width := LabelW;
+  end;
   L.Text := F.LabelText;
   L.Margins.Right := GAP_S;
-  L.Margins.Bottom := H - MCP_FIELD_H;
+  if H > MCP_FIELD_H then
+    L.Margins.Bottom := H - MCP_FIELD_H;
   L.TextSettings.VertAlign := TTextAlign.Center;
   L.TextSettings.Trimming := TTextTrimming.Character;
   L.WordWrap := False;
@@ -38420,15 +38428,21 @@ var
   GroupH: Single;
   I: Integer;
   Memo: TMemo;
+  Note: TLabel;
   Row: TLayout;
+  SubW: Single;
 begin
   Result := 0;
+  { a nested box's labels, a step in from its parent's }
+  SubW := LabelW - GAP_M;
+  if SubW < 60 then
+    SubW := 60;
   case F.Kind of
     fkObject, fkArray:
       begin
         if F.Parent <> nil then
         begin
-          Row := McpFieldRow(AParent, F, LabelW + 200, ROW_TEXT + 6);
+          Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
           Result := Row.Height + GAP_XS;
           if F.Kind = fkArray then
           begin
@@ -38461,15 +38475,12 @@ begin
             Row.Height := ROW_TEXT - 4;
             Row.Margins.Left := GAP_M;
             Row.Margins.Bottom := GAP_XS;
-            with TLabel.Create(Self) do
-            begin
-              Parent := Row;
-              Align := TAlignLayout.Client;
-              Text := 'No items' + IfThen(F.MinItems > 0,
-                Format(' (at least %d)', [F.MinItems]), '') + '. Add puts one in.';
-              StyleLabel(TLabel(Row.Children[Row.ChildrenCount - 1]), UI_MUTED,
-                TXT_CAPTION, False);
-            end;
+            Note := TLabel.Create(Self);
+            Note.Parent := Row;
+            Note.Align := TAlignLayout.Client;
+            Note.Text := 'No items' + IfThen(F.MinItems > 0,
+              Format(' (at least %d)', [F.MinItems]), '') + '. Add puts one in.';
+            StyleLabel(Note, UI_MUTED, TXT_CAPTION, False);
             Result := Result + Row.Height + GAP_XS;
           end;
           Exit;
@@ -38482,8 +38493,10 @@ begin
           Group.Margins.Left := GAP_M;
         GroupH := 0;
         for I := 0 to High(F.Children) do
-          GroupH := GroupH + McpAddField(Group, F.Children[I],
-            Max(60, LabelW - IfThen(F.Parent <> nil, GAP_M, 0)));
+          if F.Parent <> nil then
+            GroupH := GroupH + McpAddField(Group, F.Children[I], SubW)
+          else
+            GroupH := GroupH + McpAddField(Group, F.Children[I], LabelW);
         Group.Height := GroupH;
         Result := Result + GroupH;
       end;
@@ -38509,7 +38522,7 @@ begin
           StackTop(Group);
           Group.Align := TAlignLayout.Top;
           Group.Margins.Left := GAP_M;
-          GroupH := McpAddField(Group, F.Children[0], Max(60, LabelW - GAP_M));
+          GroupH := McpAddField(Group, F.Children[0], SubW);
           Group.Height := GroupH;
           Result := Result + GroupH;
         end;
@@ -38716,6 +38729,7 @@ var
   Stream: TMemoryStream;
   Text: string;
 begin
+  Text := '';
   Card := TLayout.Create(Self);
   Card.Parent := FMcpResultBox;
   StackTop(Card);
@@ -38841,7 +38855,10 @@ begin
       Inc(Lines, 1 + Length(S) div PerLine);
     Memo.Height := Min(18, Max(2, Lines)) * 17 + 14;
     if B.Kind = mbError then
+    begin
+      Memo.StyledSettings := Memo.StyledSettings - [TStyledSetting.FontColor];
       Memo.TextSettings.FontColor := LabelInkFor(UI_WARN, FDarkStyleEnabled);
+    end;
     BodyH := Memo.Height;
   end;
   Card.Height := ROW_FORM + BodyH + GAP_XS + GAP_S;
