@@ -349,6 +349,8 @@
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.LocalModel.Llama.pas"/>
         <DCCReference Include="PasclawComputer.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
+        <DCCReference Include="PasclawWorkflowEdit.pas"/>
+        <DCCReference Include="PasclawSearchUpdate.pas"/>
         <DCCReference Include="MasterDetail.pas">
             <Form>MasterDetailForm</Form>
             <FormType>fmx</FormType>

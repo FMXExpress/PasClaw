@@ -18,6 +18,8 @@ uses
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
   PasclawInline, PasclawRichText,   { a reply's links, citations, styled spans }
+  PasclawWorkflowEdit,   { the Workflow tab's spec, wires, loop, import/export/app }
+  PasclawSearchUpdate,   { search inside messages; Settings' updates }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
@@ -276,6 +278,14 @@ type
        do) and Check this install (/v1/doctor, `pasclaw doctor`). *)
     FBkCard, FBkList, FDrCard, FDrList: TLayout;
     FBkNote, FBkWhere, FDrNote: TLabel;
+    { Settings > Workspace > Updates (/v1/update): the card, its note, its
+      buttons, the last check, whether a call is out, whether the page
+      asked yet }
+    FUpCard: TLayout;
+    FUpNote: TLabel;
+    FUpInstallBtn, FUpRestartBtn: TButton;
+    FUpCheck: TUpdateCheck;
+    FUpBusy, FUpChecked: Boolean;
     FBkKeys: TCheckBox;
     FBkKeysTouched: Boolean;
     FBkSeq: Integer;
@@ -887,6 +897,12 @@ type
     FSessionCache: TList<TPasClawSession>;
     FSessionList: TListBox;
     FSessionSearch: TEdit;
+    { search inside messages: the debounce, which answer is current, and
+      the hits for FSessionHitsQuery (PasclawSearchUpdate) }
+    FSessionSearchTimer: TTimer;
+    FSessionSearchSeq: Integer;
+    FSessionHits: TSessionHits;
+    FSessionHitsQuery: string;
     { "2 of 9 chats" under the search box while it filters }
     FSessionCountLabel: TLabel;
     { the shortcuts above the list: Plugins, Scheduled jobs, Projects }
@@ -1156,7 +1172,19 @@ type
     FWorkflowNodeArgsMemo: TMemo;
     FWorkflowNodeIdEdit: TEdit;
     FWorkflowNodePositions: TDictionary<string, TPointF>;
+    { What the editor has no field for, kept from the opened file to its
+      next save: inputs' type and required, outputs' type, each step's
+      await block (by step id), and whether the INPUT / OUTPUT boxes were
+      placed by the file or moved here (else ui leaves them out). }
+    FWorkflowInMeta: TWfIoMetas;
+    FWorkflowOutMeta: TWfIoMetas;
+    FWorkflowNodeAwait: TDictionary<string, string>;
+    FWorkflowInPlaced: Boolean;
+    FWorkflowOutPlaced: Boolean;
     FWorkflowNodesList: TListBox;
+    { Import (Workflows list), Export and Make app (the editor's row) }
+    FWorkflowImportBtn, FWorkflowExportBtn, FWorkflowAppBtn: TButton;
+    FWorkflowImportMenu, FWorkflowExportMenu, FWorkflowAppMenu: TPopupMenu;
     FWorkflowOutputDirEdit: TEdit;
     FWorkflowOutputsMemo: TMemo;
     FWorkflowPickerCombo: TComboBox;
@@ -1954,6 +1982,21 @@ type
     procedure SessionImportDirClick(Sender: TObject);
     procedure SessionListChange(Sender: TObject);
     procedure SessionSearchChange(Sender: TObject);
+    procedure SessionSearchTick(Sender: TObject);
+    procedure AddPlainMenuItem(Menu: TPopupMenu; const Caption, Tag: string;
+      Handler: TNotifyEvent);
+    procedure PopupBelow(Menu: TPopupMenu; Anchor: TControl);
+    procedure WorkflowExportClick(Sender: TObject);
+    procedure WorkflowExportPick(Sender: TObject);
+    procedure WorkflowMakeAppClick(Sender: TObject);
+    procedure WorkflowMakeAppPick(Sender: TObject);
+    procedure WorkflowImportClick(Sender: TObject);
+    procedure WorkflowImportPick(Sender: TObject);
+    procedure WorkflowImportPost(const Text, AsId: string; Replace: Boolean);
+    procedure UpdateCheck(Manual: Boolean);
+    procedure UpdateCheckClick(Sender: TObject);
+    procedure UpdateInstallClick(Sender: TObject);
+    procedure UpdateRestartClick(Sender: TObject);
     procedure SessionSplitterMoved(Sender: TObject);
     procedure BuildSchemaForm(AParent: TFmxObject; const SchemaText,
       ArgsText: string; InsideInput: Boolean = False);
@@ -3808,6 +3851,7 @@ begin
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
+  FWorkflowNodeAwait := TDictionary<string, string>.Create;
   FWorkflowRunNodeOk := TDictionary<string, Boolean>.Create;
   FWorkflowRunNodePreview := TDictionary<string, string>.Create;
   FWorkflowToolSchemas := TDictionary<string, string>.Create;
@@ -3927,6 +3971,7 @@ begin
   FTurns.Free;
   FSessionCache.Free;
   FWorkflowNodePositions.Free;
+  FWorkflowNodeAwait.Free;
   FWorkflowRunNodeOk.Free;
   FWorkflowRunNodePreview.Free;
   FWorkflowToolSchemas.Free;
@@ -5151,6 +5196,10 @@ begin
   else if SameText(Cap, 'Install selected') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Save ZIP') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Import ZIP') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Import...') then Lookup := 'importiconbutton'
+  else if SameText(Cap, 'Export...') then Lookup := 'exporticonbutton'
+  else if SameText(Cap, 'Check for updates') then Lookup := 'refreshiconbutton'
+  else if SameText(Cap, 'Update now') then Lookup := 'exporticonbutton'
   else if SameText(Cap, 'Latest')  then begin Lookup := 'arrowdowniconbutton'; HintText := 'Jump to the latest line'; end
   else if SameText(Cap, 'Fit')     then begin Lookup := 'fiticonbutton'; HintText := 'Scroll the canvas to the steps'; end
   else if SameText(Cap, 'Refresh Tools') then Lookup := 'refreshiconbutton'
@@ -5617,6 +5666,18 @@ begin
     Key := 0;
     KeyChar := #0;
     SessionSearchFocus;
+    Exit;
+  end;
+  { Ctrl+S on the Workflow tab saves the workflow, as the web editor's
+    does -- from a field too, where most of the editing happens }
+  if (Shift = [ssCtrl]) and ((Key = vkS) or (UpCase(KeyChar) = 'S')) and
+    (FTabControl <> nil) and (FTabControl.TabIndex >= 0) and
+    (FTabControl.TabIndex < FTabControl.TabCount) and
+    SameText(FTabControl.Tabs[FTabControl.TabIndex].Text, 'Workflow') then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    WorkflowSaveClick(nil);
     Exit;
   end;
   if (Focused is TEdit) or (Focused is TMemo) or (Focused is TComboBox) then
@@ -7686,7 +7747,8 @@ begin
   FSessionSearch.Align := TAlignLayout.Top;
   FSessionSearch.Height := H_INPUT + 4;
   FSessionSearch.TextPrompt := 'Search chats';
-  FSessionSearch.Hint := 'Search chats by title (Ctrl+K; Esc clears)';
+  FSessionSearch.Hint := 'Search chats: titles at once, then what was said ' +
+    'in them (Ctrl+K; Esc clears)';
   FSessionSearch.ShowHint := True;
   FSessionSearch.OnChange := SessionSearchChange;
   FSessionSearch.OnChangeTracking := SessionSearchChange;
@@ -13460,6 +13522,9 @@ begin
   begin
     WorkspacesLoad;
     BackupsLoad;
+    { asked once, as the web's Settings does; it speaks only of a release }
+    if not FUpChecked then
+      UpdateCheck(False);
   end;
   if (FSettingsTabs.ActiveTab <> nil) and (FSettingsTabs.ActiveTab.Text = 'Tools & safety') then
     ToolsCodeLangsLoad;
@@ -13627,6 +13692,7 @@ end;
 
 procedure TMasterDetailForm.BuildWorkflowEditorPanel(AParent: TFmxObject);
 var
+  I: Integer;
   Body: TLayout;
   ListBar: TLayout;
   ListTab: TTabItem;
@@ -13722,6 +13788,38 @@ begin
   Btn.OnClick := WorkflowFitViewClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
+  { Export and Make app, as the web editor has them by its name: both work
+    on the SAVED workflow (a new or edited one says to save first). }
+  FWorkflowExportBtn := TButton.Create(Self);
+  FWorkflowExportBtn.Parent := Row;
+  FWorkflowExportBtn.Align := TAlignLayout.Right;
+  FWorkflowExportBtn.Width := BTN_W_M + 8;
+  FWorkflowExportBtn.Text := 'Export...';
+  FWorkflowExportBtn.Hint := 'Download the saved workflow as a file or as code';
+  FWorkflowExportBtn.ShowHint := True;
+  FWorkflowExportBtn.OnClick := WorkflowExportClick;
+  SetControlMargins(FWorkflowExportBtn, GAP_S, 0, 0, 0);
+  FWorkflowExportMenu := TPopupMenu.Create(Self);
+  FWorkflowExportMenu.Parent := Self;
+  for I := 0 to WfExportLangCount - 1 do
+    AddPlainMenuItem(FWorkflowExportMenu, WfExportCaption(I), WfExportLang(I),
+      WorkflowExportPick);
+
+  FWorkflowAppBtn := TButton.Create(Self);
+  FWorkflowAppBtn.Parent := Row;
+  FWorkflowAppBtn.Align := TAlignLayout.Right;
+  FWorkflowAppBtn.Width := BTN_W_M + 8;
+  FWorkflowAppBtn.Text := 'Make app';
+  FWorkflowAppBtn.Hint := 'Make a project whose app runs the saved workflow';
+  FWorkflowAppBtn.ShowHint := True;
+  FWorkflowAppBtn.OnClick := WorkflowMakeAppClick;
+  SetControlMargins(FWorkflowAppBtn, GAP_S, 0, 0, 0);
+  FWorkflowAppMenu := TPopupMenu.Create(Self);
+  FWorkflowAppMenu.Parent := Self;
+  for I := 0 to WfAppKindCount - 1 do
+    AddPlainMenuItem(FWorkflowAppMenu, WfAppCaption(I) + '   ' + #$2014 + '   ' +
+      WfAppHint(WfAppKind(I)), WfAppKind(I), WorkflowMakeAppPick);
+
   { The one control this tab was missing. Node CREATION lived only on the
     Settings sub-tab (the Tool combo + Add button are parented there), so the
     Designer -- the tab that opens by default, with the canvas on it -- had
@@ -13761,7 +13859,7 @@ begin
   FWorkflowNameEdit.Align := TAlignLayout.Client;
   FWorkflowNameEdit.TextPrompt := 'workflow name';
   { the document's buttons stay by its name; the canvas's go under them }
-  RegisterWrapRow(Row, 1180, [RowChildByText(Row, 'New'),
+  RegisterWrapRow(Row, 1380, [RowChildByText(Row, 'New'),
     RowChildByText(Row, 'Load Tools'), RowChildByText(Row, 'Fit'),
     RowChildByText(Row, 'Add Node'), FWorkflowPickerCombo]);
 
@@ -13791,6 +13889,23 @@ begin
   Btn.Text := 'Refresh';
   Btn.OnClick := WorkflowListRefreshClick;
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
+
+  { Import: a workflow file from this computer or the clipboard, staged
+    for approval below, as the web's Import is }
+  FWorkflowImportBtn := TButton.Create(Self);
+  FWorkflowImportBtn.Parent := ListBar;
+  FWorkflowImportBtn.Align := TAlignLayout.Right;
+  FWorkflowImportBtn.Width := BTN_W_M + 8;
+  FWorkflowImportBtn.Text := 'Import...';
+  FWorkflowImportBtn.Hint := 'Import a workflow file: it waits for your approval below';
+  FWorkflowImportBtn.ShowHint := True;
+  FWorkflowImportBtn.OnClick := WorkflowImportClick;
+  SetControlMargins(FWorkflowImportBtn, GAP_S, 0, 0, 0);
+  FWorkflowImportMenu := TPopupMenu.Create(Self);
+  FWorkflowImportMenu.Parent := Self;
+  AddPlainMenuItem(FWorkflowImportMenu, 'From a file...', 'file', WorkflowImportPick);
+  AddPlainMenuItem(FWorkflowImportMenu, 'From the clipboard', 'clipboard',
+    WorkflowImportPick);
 
   Btn := TButton.Create(Self);
   Btn.Parent := ListBar;
@@ -18485,6 +18600,12 @@ begin
     FWorkflowInputsEdit.Text := 'prompt';
   if FWorkflowNodesList <> nil then
     FWorkflowNodesList.Clear;
+  FWorkflowInMeta := nil;
+  FWorkflowOutMeta := nil;
+  if FWorkflowNodeAwait <> nil then
+    FWorkflowNodeAwait.Clear;
+  FWorkflowInPlaced := False;
+  FWorkflowOutPlaced := False;
   if FWorkflowEdgesList <> nil then
     FWorkflowEdgesList.Clear;
   if FWorkflowNodePositions <> nil then
@@ -20782,6 +20903,10 @@ begin
     if (FWorkflowNodePositions <> nil) and
       FWorkflowNodePositions.TryGetValue(FWorkflowDraggingId, Pos) then
       FWorkflowNodePositions.AddOrSetValue(FWorkflowDraggingId, WfSnap(Pos));
+    if FWorkflowDraggingId = WF_ID_INPUT then
+      FWorkflowInPlaced := True
+    else if FWorkflowDraggingId = WF_ID_OUTPUT then
+      FWorkflowOutPlaced := True;
     FWorkflowDraggingId := '';
     WorkflowRenderGraph;
   end;
@@ -20812,6 +20937,7 @@ end;
 
 procedure TMasterDetailForm.WorkflowUpdateNodeClick(Sender: TObject);
 var
+  AwaitText: string;
   EdgeItem: TListBoxItem;
   FromId: string;
   I: Integer;
@@ -20858,6 +20984,12 @@ begin
     begin
       FWorkflowNodePositions.Remove(OldId);
       FWorkflowNodePositions.AddOrSetValue(NewId, FWorkflowDragOffset);
+    end;
+    { and so does its await block }
+    if FWorkflowNodeAwait.TryGetValue(OldId, AwaitText) then
+    begin
+      FWorkflowNodeAwait.Remove(OldId);
+      FWorkflowNodeAwait.AddOrSetValue(NewId, AwaitText);
     end;
     { same node, new name: its run badge travels with it }
     if (FWorkflowRunNodeOk <> nil) and
@@ -20908,6 +21040,7 @@ begin
   Item.Free;
   if FWorkflowNodePositions <> nil then
     FWorkflowNodePositions.Remove(Id);
+  FWorkflowNodeAwait.Remove(Id);
   { the run result dies with the node -- a later node that happens to get
     the same generated id must not inherit a badge it never earned }
   if FWorkflowRunNodeOk <> nil then
@@ -21007,253 +21140,94 @@ begin
 end;
 
 function TMasterDetailForm.WorkflowBuildSpec: string;
+(* The body a save sends, as the web editor's wfBuildSpec builds it
+   (PasclawWorkflowEdit.WfSpecFromDoc): the fields, each step with its
+   place, and what the editor has no field for but the opened file had --
+   an input's type and required, an output's type, a step's await block.
+   The INPUT and OUTPUT boxes' places go in ui only once they were placed
+   by a file or moved here; Studio's pan rides there too. *)
 var
-  ArgsRoot: TJSONValue;
-  Edge: TJSONObject;
-  Edges: TJSONArray;
+  Doc: TWfDoc;
   EdgeText: string;
-  Feedback: TJSONObject;
-  FeedbackArr: TJSONArray;
+  Err: string;
   FromId: string;
-  HasLoop: Boolean;
-  I: Integer;
-  Input: TJSONObject;
-  InputName: string;
-  Inputs: TArray<string>;
-  InputsArr: TJSONArray;
+  I, N: Integer;
   Item: TListBoxItem;
-  KeyName: string;
-  LineText: string;
-  UiObj: TJSONObject;
-  Lines: TArray<string>;
-  LoopObj: TJSONObject;
-  Name: string;
-  Node: TJSONObject;
   NodeId: string;
-  Nodes: TJSONArray;
   NodePos: TPointF;
-  Output: TJSONObject;
-  OutputName: string;
-  OutputsArr: TJSONArray;
-  OutputValue: string;
   P: Integer;
-  Spec: TJSONObject;
   ToId: string;
-  ValueText: string;
 begin
-  Name := Trim(FWorkflowNameEdit.Text);
-  if Name = '' then
-    raise Exception.Create('workflow name is required');
-
-  Spec := TJSONObject.Create;
-  InputsArr := TJSONArray.Create;
-  Nodes := TJSONArray.Create;
-  Edges := TJSONArray.Create;
-  OutputsArr := nil;
-  LoopObj := nil;
-  FeedbackArr := nil;
-  try
-    Spec.AddPair('name', Name);
-    Spec.AddPair('description', FWorkflowDescEdit.Text);
-    if (FWorkflowOutputDirEdit <> nil) and
-       (Trim(FWorkflowOutputDirEdit.Text) <> '') then
-      Spec.AddPair('output_dir', Trim(FWorkflowOutputDirEdit.Text));
-
-    Inputs := FWorkflowInputsEdit.Text.Split([',']);
-    for I := 0 to Length(Inputs) - 1 do
-    begin
-      InputName := Trim(Inputs[I]);
-      if InputName = '' then
-        Continue;
-      Input := TJSONObject.Create;
-      Input.AddPair('name', InputName);
-      Input.AddPair('type', 'string');
-      AddJsonBool(Input, 'required', True);
-      InputsArr.AddElement(Input);
-    end;
-
-    OutputsArr := TJSONArray.Create;
-    if FWorkflowOutputsMemo <> nil then
-    begin
-      Lines := FWorkflowOutputsMemo.Lines.Text.Replace(#13#10, #10).
-        Replace(#13, #10).Split([#10]);
-      for I := 0 to Length(Lines) - 1 do
-      begin
-        LineText := Trim(Lines[I]);
-        if LineText = '' then
-          Continue;
-        P := Pos('=', LineText);
-        if P > 0 then
-        begin
-          OutputName := Trim(Copy(LineText, 1, P - 1));
-          OutputValue := Trim(Copy(LineText, P + 1, MaxInt));
-        end
-        else
-        begin
-          OutputName := LineText;
-          OutputValue := '';
-        end;
-        if OutputName = '' then
-          Continue;
-        Output := TJSONObject.Create;
-        Output.AddPair('name', OutputName);
-        Output.AddPair('value', OutputValue);
-        Output.AddPair('type', 'string');
-        OutputsArr.AddElement(Output);
-      end;
-    end;
-
-    LoopObj := TJSONObject.Create;
-    LoopObj.AddPair('max', TJSONNumber.Create(1));
-    FeedbackArr := TJSONArray.Create;
-    HasLoop := False;
-    if FWorkflowLoopMemo <> nil then
-    begin
-      Lines := FWorkflowLoopMemo.Lines.Text.Replace(#13#10, #10).
-        Replace(#13, #10).Split([#10]);
-      for I := 0 to Length(Lines) - 1 do
-      begin
-        LineText := Trim(Lines[I]);
-        if LineText = '' then
-          Continue;
-        P := Pos('=', LineText);
-        if P > 0 then
-        begin
-          KeyName := LowerCase(Trim(Copy(LineText, 1, P - 1)));
-          ValueText := Trim(Copy(LineText, P + 1, MaxInt));
-          if SameText(KeyName, 'max') then
-          begin
-            LoopObj.RemovePair('max').Free;
-            LoopObj.AddPair('max', TJSONNumber.Create(Max(1,
-              StrToIntDef(ValueText, 1))));
-            HasLoop := True;
-          end
-          else if SameText(KeyName, 'until') and (ValueText <> '') then
-          begin
-            LoopObj.AddPair('until', ValueText);
-            HasLoop := True;
-          end;
-          Continue;
-        end;
-        P := Pos('->', LineText);
-        if P > 0 then
-        begin
-          OutputName := Trim(Copy(LineText, 1, P - 1));
-          InputName := Trim(Copy(LineText, P + 2, MaxInt));
-          if (OutputName <> '') and (InputName <> '') then
-          begin
-            Feedback := TJSONObject.Create;
-            Feedback.AddPair('output', OutputName);
-            Feedback.AddPair('input', InputName);
-            FeedbackArr.AddElement(Feedback);
-            HasLoop := True;
-          end;
-        end;
-      end;
-    end;
-
-    for I := 0 to FWorkflowNodesList.Count - 1 do
-    begin
-      Item := FWorkflowNodesList.ListItems[I];
-      NodeId := WorkflowTextId(Item.Text);
-      Node := TJSONObject.Create;
-      ArgsRoot := nil;
-      try
-        Node.AddPair('id', NodeId);
-        Node.AddPair('tool', WorkflowTextTool(Item.Text));
-        ArgsRoot := TJSONObject.ParseJSONValue(Item.TagString);
-        if not (ArgsRoot is TJSONObject) then
-          raise Exception.CreateFmt('node "%s" args must be a JSON object',
-            [NodeId]);
-        Node.AddPair('args', ArgsRoot);
-        ArgsRoot := nil;
-        WorkflowEnsureNodePosition(NodeId, I,
-          IfThen(FWorkflowCanvas <> nil, FWorkflowCanvas.Width, 360));
-        if not FWorkflowNodePositions.TryGetValue(NodeId, NodePos) then
-          NodePos := PointF(20 + (I mod 4) * 150, 20 + (I div 4) * 78);
-        Node.AddPair('x', TJSONNumber.Create(Round(NodePos.X)));
-        Node.AddPair('y', TJSONNumber.Create(Round(NodePos.Y)));
-        Nodes.AddElement(Node);
-        { node x/y ride on the node itself -- the web client's existing
-          convention; the ui block below carries what has no node to ride }
-        Node := nil;
-      finally
-        ArgsRoot.Free;
-        Node.Free;
-      end;
-    end;
-
-    for I := 0 to FWorkflowEdgesList.Count - 1 do
-    begin
-      EdgeText := FWorkflowEdgesList.ListItems[I].Text;
-      P := Pos(' -> ', EdgeText);
-      if P <= 0 then
-        Continue;
-      FromId := Trim(Copy(EdgeText, 1, P - 1));
-      ToId := Trim(Copy(EdgeText, P + 4, MaxInt));
-      if (FromId = '') or (ToId = '') then
-        Continue;
-      Edge := TJSONObject.Create;
-      Edge.AddPair('from', FromId);
-      Edge.AddPair('to', ToId);
-      Edges.AddElement(Edge);
-    end;
-
-    Spec.AddPair('inputs', InputsArr);
-    InputsArr := nil;
-    if (OutputsArr <> nil) and (OutputsArr.Count > 0) then
-    begin
-      Spec.AddPair('outputs', OutputsArr);
-      OutputsArr := nil;
-    end;
-    Spec.AddPair('nodes', Nodes);
-    { view state: pan + the movable INPUT/OUTPUT box positions. Nodes carry
-      their own x/y (the web convention); these have no node to ride on. }
-    UiObj := TJSONObject.Create;
-    UiObj.AddPair('pan_x', TJSONNumber.Create(Round(FWorkflowPan.X)));
-    UiObj.AddPair('pan_y', TJSONNumber.Create(Round(FWorkflowPan.Y)));
-    if FWorkflowNodePositions.TryGetValue(WF_ID_INPUT, NodePos) then
-    begin
-      UiObj.AddPair('in_x', TJSONNumber.Create(Round(NodePos.X)));
-      UiObj.AddPair('in_y', TJSONNumber.Create(Round(NodePos.Y)));
-    end;
-    if FWorkflowNodePositions.TryGetValue(WF_ID_OUTPUT, NodePos) then
-    begin
-      UiObj.AddPair('out_x', TJSONNumber.Create(Round(NodePos.X)));
-      UiObj.AddPair('out_y', TJSONNumber.Create(Round(NodePos.Y)));
-    end;
-    Spec.AddPair('ui', UiObj);
-    Nodes := nil;
-    Spec.AddPair('edges', Edges);
-    Edges := nil;
-    if LoopObj <> nil then
-    begin
-      if FeedbackArr <> nil then
-      begin
-        LoopObj.AddPair('feedback', FeedbackArr);
-        FeedbackArr := nil;
-      end;
-      if HasLoop then
-      begin
-        Spec.AddPair('loop', LoopObj);
-        LoopObj := nil;
-      end;
-    end;
-    Result := Spec.ToJSON;
-  finally
-    FeedbackArr.Free;
-    LoopObj.Free;
-    OutputsArr.Free;
-    Edges.Free;
-    Nodes.Free;
-    InputsArr.Free;
-    Spec.Free;
+  Doc := Default(TWfDoc);
+  Doc.Name := Trim(FWorkflowNameEdit.Text);
+  Doc.Description := FWorkflowDescEdit.Text;
+  if FWorkflowOutputDirEdit <> nil then
+    Doc.OutputDir := Trim(FWorkflowOutputDirEdit.Text);
+  Doc.InputsText := FWorkflowInputsEdit.Text;
+  if FWorkflowOutputsMemo <> nil then
+    Doc.OutputsText := FWorkflowOutputsMemo.Lines.Text;
+  if FWorkflowLoopMemo <> nil then
+    Doc.LoopText := FWorkflowLoopMemo.Lines.Text;
+  Doc.InMeta := FWorkflowInMeta;
+  Doc.OutMeta := FWorkflowOutMeta;
+  SetLength(Doc.Nodes, FWorkflowNodesList.Count);
+  for I := 0 to FWorkflowNodesList.Count - 1 do
+  begin
+    Item := FWorkflowNodesList.ListItems[I];
+    NodeId := WorkflowTextId(Item.Text);
+    Doc.Nodes[I].Id := NodeId;
+    Doc.Nodes[I].Tool := WorkflowTextTool(Item.Text);
+    Doc.Nodes[I].Args := Item.TagString;
+    if not FWorkflowNodeAwait.TryGetValue(NodeId, Doc.Nodes[I].Await) then
+      Doc.Nodes[I].Await := '';
+    WorkflowEnsureNodePosition(NodeId, I,
+      IfThen(FWorkflowCanvas <> nil, FWorkflowCanvas.Width, 360));
+    if not FWorkflowNodePositions.TryGetValue(NodeId, NodePos) then
+      NodePos := PointF(20 + (I mod 4) * 150, 20 + (I div 4) * 78);
+    Doc.Nodes[I].X := Round(NodePos.X);
+    Doc.Nodes[I].Y := Round(NodePos.Y);
+    Doc.Nodes[I].HasPos := True;
   end;
+  N := 0;
+  SetLength(Doc.Edges, FWorkflowEdgesList.Count);
+  for I := 0 to FWorkflowEdgesList.Count - 1 do
+  begin
+    EdgeText := FWorkflowEdgesList.ListItems[I].Text;
+    P := Pos(' -> ', EdgeText);
+    if P <= 0 then
+      Continue;
+    FromId := Trim(Copy(EdgeText, 1, P - 1));
+    ToId := Trim(Copy(EdgeText, P + 4, MaxInt));
+    Doc.Edges[N].FromId := FromId;
+    Doc.Edges[N].ToId := ToId;
+    Inc(N);
+  end;
+  SetLength(Doc.Edges, N);
+  if FWorkflowInPlaced and
+    FWorkflowNodePositions.TryGetValue(WF_ID_INPUT, NodePos) then
+  begin
+    Doc.HasIn := True;
+    Doc.InX := Round(NodePos.X);
+    Doc.InY := Round(NodePos.Y);
+  end;
+  if FWorkflowOutPlaced and
+    FWorkflowNodePositions.TryGetValue(WF_ID_OUTPUT, NodePos) then
+  begin
+    Doc.HasOut := True;
+    Doc.OutX := Round(NodePos.X);
+    Doc.OutY := Round(NodePos.Y);
+  end;
+  Doc.PanX := Round(FWorkflowPan.X);
+  Doc.PanY := Round(FWorkflowPan.Y);
+  Doc.HasPan := (Doc.PanX <> 0) or (Doc.PanY <> 0);
+  if not WfSpecFromDoc(Doc, False, Result, Err) then
+    raise Exception.Create(Err);
 end;
 
 procedure TMasterDetailForm.WorkflowSetSpecFromJson(const JsonText: string);
 var
   Arr: TJSONArray;
+  Doc: TWfDoc;
   Builder: TStringBuilder;
   FeedbackObj: TJSONObject;
   I: Integer;
@@ -21275,6 +21249,17 @@ begin
   try
     if not (Root is TJSONObject) then
       Exit;
+    { what the editor has no field for rides through to the next save }
+    if not WfDocFromSpec(JsonText, Doc) then
+      Doc := Default(TWfDoc);
+    FWorkflowInMeta := Doc.InMeta;
+    FWorkflowOutMeta := Doc.OutMeta;
+    FWorkflowNodeAwait.Clear;
+    for I := 0 to High(Doc.Nodes) do
+      if (Doc.Nodes[I].Id <> '') and (Doc.Nodes[I].Await <> '') then
+        FWorkflowNodeAwait.AddOrSetValue(Doc.Nodes[I].Id, Doc.Nodes[I].Await);
+    FWorkflowInPlaced := Doc.HasIn;
+    FWorkflowOutPlaced := Doc.HasOut;
     SpecObj := TJSONObject(Root);
     Value := SpecObj.GetValue('workflow');
     if Value is TJSONObject then
@@ -21347,8 +21332,7 @@ begin
           Builder.Append(InputName);
         end;
       end;
-      if Builder.Length = 0 then
-        Builder.Append('prompt');
+      { a workflow without inputs keeps none, as the web opens it }
       FWorkflowInputsEdit.Text := Builder.ToString;
 
       Builder.Clear;
@@ -31486,6 +31470,26 @@ begin
   FDrList.Visible := False;
   VoFitCard(FDrCard);
 
+  { ---- Updates ---- }
+  FUpCard := AddSettingsCard(Page, 'Updates',
+    'New releases of PasClaw: check, install the release for this platform ' +
+    '(its sha256 checked first), then restart. A container, a package or a ' +
+    'source build is updated its own way.', Bar);
+  SsRegisterCard('ws-updates', FUpCard);
+  AddCardButton(Bar, 'Check for updates', UpdateCheckClick).Width := BTN_W_L + 32;
+  FUpInstallBtn := AddCardButton(Bar, 'Update now', UpdateInstallClick, True);
+  FUpInstallBtn.Width := BTN_W_L;
+  FUpInstallBtn.Hint := 'Download and install the new release (asks first)';
+  FUpInstallBtn.Visible := False;
+  FUpRestartBtn := AddCardButton(Bar, 'Restart now', UpdateRestartClick, True);
+  FUpRestartBtn.Width := BTN_W_L;
+  FUpRestartBtn.Hint := 'Restart PasClaw so the installed release runs';
+  FUpRestartBtn.Visible := False;
+  FUpNote := VoNoteLabel(FUpCard);
+  SetControlMargins(FUpNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FUpNote, '');
+  VoFitCard(FUpCard);
+
   { ---- the workspace alone, and setup ---- }
   SsRegisterCard('ws-transfer', AddSettingsCard(Page, 'Workspace transfer',
     'The workspace alone as one ZIP: the files the agent works on, its memory, ' +
@@ -40541,12 +40545,68 @@ var
 
   function Matches(const Session: TPasClawSession): Boolean;
   begin
-    Result := (Filter = '') or (Pos(Filter, LowerCase(Session.Title)) > 0);
+    Result := (Filter = '') or SessionTitleMatches(Session.Title, Filter);
+  end;
+
+  { A chat found by what was said in it (GET /v1/sessions/search), as the
+    web's "In messages" rows: its title, and under it the snippet, the
+    match in quotes, with how many messages matched. }
+  procedure HitRow(const Hit: TSessionHit);
+  var
+    Card: TRectangle;
+    Item: TListBoxItem;
+    SnipLabel: TLabel;
+    TitleLabel: TLabel;
+    TitleText: string;
+  begin
+    TitleText := Hit.Title;
+    if TitleText = '' then
+      TitleText := '(untitled)';
+    Item := TListBoxItem.Create(FSessionList);
+    Item.Parent := FSessionList;
+    Item.Text := '';
+    Item.TagString := Hit.Id;
+    Item.Height := ROW_LIST + 12;
+    Item.HitTest := True;
+    Item.OnClick := CardListItemClick;
+    Card := TRectangle.Create(Item);
+    Card.Parent := Item;
+    Card.Align := TAlignLayout.Client;
+    StyleChromeRect(Card, UI_PANEL_ALT, UI_BORDER, 6, True);
+    Card.Stroke.Kind := TBrushKind.None;
+    Card.OnClick := CardListItemClick;
+    SetControlMargins(Card, 0, 1, 0, 1);
+    SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_XS);
+    Card.Hint := TitleText + sLineBreak + SessionSnippetText(Hit.Snippet);
+    Card.ShowHint := True;
+    TitleLabel := TLabel.Create(Card);
+    TitleLabel.Parent := Card;
+    TitleLabel.Align := TAlignLayout.Top;
+    TitleLabel.Height := ROW_TEXT;
+    TitleLabel.HitTest := False;
+    TitleLabel.Text := TitleText;
+    StyleLabel(TitleLabel, UI_CHROME_TEXT, TXT_TITLE, False);
+    ClipLabel(TitleLabel);
+    SnipLabel := TLabel.Create(Card);
+    SnipLabel.Parent := Card;
+    SnipLabel.Align := TAlignLayout.Client;
+    SnipLabel.HitTest := False;
+    SnipLabel.Text := SessionHitLine(Hit);
+    StyleQuietLabel(SnipLabel, TXT_CAPTION, False);
+    ClipLabel(SnipLabel);
+    if Hit.Id = FActiveSessionId then
+    begin
+      Card.Fill.Kind := TBrushKind.Solid;
+      Card.Fill.Color := ThemePaintColor(UI_SURFACE3);
+      SelectedIndex := FSessionList.Count - 1;
+    end;
   end;
 
 var
+  Hits: TSessionHits;
   I, J: Integer;
   Item: TListBoxItem;
+  Known, ShownIds: array of string;
   Pinned: TList<TPasClawSession>;
   Session: TPasClawSession;
   TitleLabel: TLabel;
@@ -40596,7 +40656,31 @@ begin
       SessionRow(Session);
     end;
     Shown := Pinned.Count + Rest;
-    if Shown = 0 then
+    { what was said: the chats the title filter left out, once the
+      gateway's answer for this very query is in }
+    Hits := nil;
+    if (Filter <> '') and (FSessionHitsQuery = Filter) then
+    begin
+      SetLength(Known, FSessionCache.Count);
+      SetLength(ShownIds, 0);
+      for I := 0 to FSessionCache.Count - 1 do
+      begin
+        Known[I] := FSessionCache[I].Id;
+        if Matches(FSessionCache[I]) then
+        begin
+          SetLength(ShownIds, Length(ShownIds) + 1);
+          ShownIds[High(ShownIds)] := FSessionCache[I].Id;
+        end;
+      end;
+      Hits := SessionHitsToShow(FSessionHits, Known, ShownIds);
+      if Length(Hits) > 0 then
+      begin
+        GroupRow('In messages');
+        for I := 0 to High(Hits) do
+          HitRow(Hits[I]);
+      end;
+    end;
+    if (Shown = 0) and (Length(Hits) = 0) then
     begin
       { empty state: say what belongs here and how to get one, instead of
         presenting a silent blank column }
@@ -40628,12 +40712,7 @@ begin
     begin
       FSessionCountLabel.Visible := Filter <> '';
       StyleQuietLabel(FSessionCountLabel, TXT_CAPTION, False);
-      if Shown = 0 then
-        FSessionCountLabel.Text := 'No matches'
-      else if Total = 1 then
-        FSessionCountLabel.Text := Format('%d of 1 chat', [Shown])
-      else
-        FSessionCountLabel.Text := Format('%d of %d chats', [Shown, Total]);
+      FSessionCountLabel.Text := SessionSearchCount(Shown, Total, Length(Hits));
     end;
   finally
     Pinned.Free;
@@ -40646,8 +40725,73 @@ begin
 end;
 
 procedure TMasterDetailForm.SessionSearchChange(Sender: TObject);
+(* Titles filter at once; what was said is asked of the gateway once the
+   typing pauses (the web's 220 ms), from two characters on. *)
 begin
   RenderSessionList;
+  if FSessionSearchTimer = nil then
+  begin
+    FSessionSearchTimer := TTimer.Create(Self);
+    FSessionSearchTimer.Interval := 220;
+    FSessionSearchTimer.OnTimer := SessionSearchTick;
+  end;
+  FSessionSearchTimer.Enabled := False;
+  FSessionSearchTimer.Enabled := True;
+end;
+
+procedure TMasterDetailForm.SessionSearchTick(Sender: TObject);
+var
+  Base: string;
+  Query: string;
+  Seq: Integer;
+  Token: string;
+begin
+  FSessionSearchTimer.Enabled := False;
+  Query := SessionSearchQuery(FSessionSearch.Text);
+  Inc(FSessionSearchSeq);
+  if not SessionSearchAsks(Query) then
+  begin
+    if FSessionHitsQuery <> '' then
+    begin
+      FSessionHits := nil;
+      FSessionHitsQuery := '';
+      RenderSessionList;
+    end;
+    Exit;
+  end;
+  if Query = FSessionHitsQuery then
+    Exit;
+  Seq := FSessionSearchSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Body: string;
+      Status: Integer;
+    begin
+      Status := 0;
+      try
+        Body := HttpText(Base, Token, '', 'GET', SessionSearchPath(Query), '',
+          '', 'application/json', Status);
+      except
+        Body := '';
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          { a later keystroke asked again: this answer is for text gone }
+          if (Seq <> FSessionSearchSeq) or
+            (SessionSearchQuery(FSessionSearch.Text) <> Query) then
+            Exit;
+          if IsHttpOk(Status) then
+            FSessionHits := ParseSessionHits(Body)
+          else
+            FSessionHits := nil;
+          FSessionHitsQuery := Query;
+          RenderSessionList;
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.SessionListChange(Sender: TObject);
@@ -51064,6 +51208,451 @@ procedure TMasterDetailForm.LmRefreshClick(Sender: TObject);
 begin
   LmRenderDll;
   LmRefreshList;
+end;
+
+{ ---- Workflow: Import, Export, Make app (the web's wfImport, wfExport,
+  wfMakeApp; the answers are read by PasclawWorkflowEdit) ---- }
+
+procedure TMasterDetailForm.AddPlainMenuItem(Menu: TPopupMenu;
+  const Caption, Tag: string; Handler: TNotifyEvent);
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem.Create(Self);
+  Item.Text := Caption;
+  Item.TagString := Tag;
+  Item.OnClick := Handler;
+  Menu.AddObject(Item);
+end;
+
+procedure TMasterDetailForm.PopupBelow(Menu: TPopupMenu; Anchor: TControl);
+var
+  P: TPointF;
+begin
+  if (Menu = nil) or (Anchor = nil) then
+    Exit;
+  P := Anchor.LocalToScreen(PointF(0, Anchor.Height));
+  Menu.Popup(P.X, P.Y);
+end;
+
+procedure TMasterDetailForm.WorkflowExportClick(Sender: TObject);
+begin
+  PopupBelow(FWorkflowExportMenu, FWorkflowExportBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowExportPick(Sender: TObject);
+(* An export is of the SAVED workflow: a new or edited one says to save
+   first. GET /v1/workflows/<id>/export?lang=..., written where the person
+   says, under the name the gateway gives it. *)
+var
+  Base: string;
+  Dialog: TSaveDialog;
+  FilePath: string;
+  Id: string;
+  Lang: string;
+  Reason: string;
+  Token: string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Lang := TMenuItem(Sender).TagString;
+  Reason := WfSavedFirstReason(FWorkflowCurrentId, WorkflowIsDirty, 'export');
+  if Reason <> '' then
+  begin
+    ShowTabNotice('workflow', Reason, True);
+    Exit;
+  end;
+  Id := FWorkflowCurrentId;
+  Dialog := TSaveDialog.Create(Self);
+  try
+    if Lang = 'python' then
+      Dialog.Filter := 'Python|*.py|All files|*.*'
+    else if Lang = 'pascal' then
+      Dialog.Filter := 'Object Pascal program|*.dpr|All files|*.*'
+    else
+      Dialog.Filter := 'Workflow file|*.json|All files|*.*';
+    Dialog.FileName := WfExportFileName(Id, Lang);
+    if not Dialog.Execute then
+      Exit;
+    FilePath := Dialog.FileName;
+  finally
+    Dialog.Free;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SetStatus('exporting the workflow...');
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      ErrorText := '';
+      try
+        ResponseText := HttpText(Base, Token, '', 'GET', '/v1/workflows/' +
+          WfUrlEncode(Id) + '/export?lang=' + WfUrlEncode(Lang), '', '', '*/*',
+          Status);
+        if not IsHttpOk(Status) then
+          ErrorText := JsonErrorText(ResponseText, Status)
+        else
+          { UTF-8 without a BOM: a .py, .dpr or workflow file as served }
+          TFile.WriteAllBytes(FilePath, TEncoding.UTF8.GetBytes(ResponseText));
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if ErrorText <> '' then
+          begin
+            ShowTabNotice('workflow', 'Couldn''t export: ' + ErrorText, True);
+            SetStatus('workflow export failed');
+          end
+          else
+          begin
+            ShowTabNotice('workflow', 'Saved ' + ExtractFileName(FilePath) + '.', False);
+            SetStatus('workflow exported to ' + FilePath);
+          end;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowMakeAppClick(Sender: TObject);
+var
+  Reason: string;
+begin
+  Reason := WfSavedFirstReason(FWorkflowCurrentId, WorkflowIsDirty, 'app');
+  if Reason <> '' then
+  begin
+    ShowTabNotice('workflow', Reason, True);
+    Exit;
+  end;
+  PopupBelow(FWorkflowAppMenu, FWorkflowAppBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowMakeAppPick(Sender: TObject);
+(* POST /v1/workflows/<id>/app {kind, project}: a project whose app runs the
+   saved workflow; then the offer to open it on the desktop. *)
+var
+  Base: string;
+  Body: string;
+  Id: string;
+  Kind: string;
+  Project: string;
+  Token: string;
+  Values: array of string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Kind := TMenuItem(Sender).TagString;
+  SetLength(Values, 1);
+  Values[0] := '';
+  if not TDialogServiceSync.InputQuery('Make app', ['Project name (blank: ' +
+    'named after the workflow)'], Values) then
+    Exit;
+  Project := Values[0];
+  Id := FWorkflowCurrentId;
+  Body := WfAppBody(Kind, Project);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FWorkflowAppBtn.Enabled := False;
+  SetStatus('making the app...');
+  TTask.Run(
+    procedure
+    var
+      Outcome: TWfAppOutcome;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, '', 'POST', '/v1/workflows/' +
+          WfUrlEncode(Id) + '/app', Body, 'application/json',
+          'application/json', Status);
+        Outcome := WfAppOutcome(Status, ResponseText);
+      except
+        on E: Exception do
+        begin
+          Outcome := Default(TWfAppOutcome);
+          Outcome.Text := 'Couldn''t make the app: ' + E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FWorkflowAppBtn.Enabled := True;
+          ShowTabNotice('workflow', Outcome.Text, not Outcome.Ok);
+          SetStatus(Outcome.Text);
+          if Outcome.Ok and (TDialogServiceSync.MessageDialog(Outcome.Text +
+            sLineBreak + sLineBreak + 'Open it on the desktop?',
+            TMsgDlgType.mtInformation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo],
+            TMsgDlgBtn.mbYes, 0) = mrYes) then
+            OpenToolImageInBrowser(ComposeUrl(Base, '/desktop?open=' +
+              WfUrlEncode(Outcome.Project)));
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.WorkflowImportClick(Sender: TObject);
+begin
+  PopupBelow(FWorkflowImportMenu, FWorkflowImportBtn);
+end;
+
+procedure TMasterDetailForm.WorkflowImportPick(Sender: TObject);
+var
+  Clipboard: IFMXClipboardService;
+  Dialog: TOpenDialog;
+  FilePath: string;
+  Text: string;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Text := '';
+  if TMenuItem(Sender).TagString = 'clipboard' then
+  begin
+    if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
+      IInterface(Clipboard)) and not Clipboard.GetClipboard.IsEmpty then
+      Text := Clipboard.GetClipboard.ToString;
+  end
+  else
+  begin
+    Dialog := TOpenDialog.Create(Self);
+    try
+      Dialog.Filter := 'Workflow files|*.json|All files|*.*';
+      if not Dialog.Execute then
+        Exit;
+      FilePath := Dialog.FileName;
+    finally
+      Dialog.Free;
+    end;
+    try
+      Text := TFile.ReadAllText(FilePath, TEncoding.UTF8);
+    except
+      on E: Exception do
+      begin
+        ShowTabNotice('workflow', 'Couldn''t read ' + ExtractFileName(FilePath) +
+          ': ' + E.Message, True);
+        Exit;
+      end;
+    end;
+  end;
+  if Trim(Text) = '' then
+  begin
+    ShowTabNotice('workflow', 'Choose a file or copy one first.', True);
+    Exit;
+  end;
+  WorkflowImportPost(Text, '', False);
+end;
+
+procedure TMasterDetailForm.WorkflowImportPost(const Text, AsId: string;
+  Replace: Boolean);
+(* POST /v1/workflows/import: the gateway stages the file for approval
+   (never saves it), so it shows in the approvals list with every step. A
+   taken id comes back 409: import it under another id, replace that one,
+   or stop. *)
+var
+  Base: string;
+  Path: string;
+  Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Path := '/v1/workflows/import' + WfImportQuery(AsId, Replace);
+  FWorkflowImportBtn.Enabled := False;
+  SetStatus('importing the workflow...');
+  TTask.Run(
+    procedure
+    var
+      Outcome: TWfImportOutcome;
+      ResponseText: string;
+      Status: Integer;
+    begin
+      try
+        ResponseText := HttpText(Base, Token, '', 'POST', Path, Text,
+          'application/json', 'application/json', Status);
+        Outcome := WfImportOutcome(Status, ResponseText);
+      except
+        on E: Exception do
+        begin
+          Outcome := Default(TWfImportOutcome);
+          Outcome.Kind := wiFailed;
+          Outcome.Text := 'Couldn''t import: ' + E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Answer: TModalResult;
+          Values: array of string;
+        begin
+          FWorkflowImportBtn.Enabled := True;
+          case Outcome.Kind of
+            wiStaged:
+              begin
+                ShowTabNotice('workflow', Outcome.Text, False);
+                SetStatus('workflow imported for approval');
+                WorkflowListRefresh;
+              end;
+            wiClash:
+              begin
+                SetStatus('that workflow id is taken');
+                Answer := TDialogServiceSync.MessageDialog(Outcome.Text +
+                  sLineBreak + sLineBreak + 'Yes: import it under another id.' +
+                  sLineBreak + 'No: replace the one here (once you approve it).',
+                  TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo,
+                  TMsgDlgBtn.mbCancel], TMsgDlgBtn.mbYes, 0);
+                if Answer = mrYes then
+                begin
+                  SetLength(Values, 1);
+                  Values[0] := Outcome.Suggested;
+                  if TDialogServiceSync.InputQuery('Import under another id',
+                    ['Workflow id'], Values) and (Trim(Values[0]) <> '') then
+                    WorkflowImportPost(Text, Trim(Values[0]), False);
+                end
+                else if Answer = mrNo then
+                  WorkflowImportPost(Text, '', True);
+              end;
+          else
+            ShowTabNotice('workflow', Outcome.Text, True);
+            SetStatus('workflow import failed');
+          end;
+        end);
+    end);
+end;
+
+{ ---- Settings > Workspace > Updates: GET/POST /v1/update and POST
+  /v1/update/restart, `pasclaw update` from Studio, as the web's Settings
+  has it. The page asks once when first shown and says something only when
+  a release is out; Check for updates asks again and says either way. The
+  answers are read by PasclawSearchUpdate. ---- }
+
+procedure TMasterDetailForm.UpdateCheck(Manual: Boolean);
+begin
+  if FUpBusy or (FUpCard = nil) then
+    Exit;
+  FUpBusy := True;
+  FUpChecked := True;
+  if Manual then
+    VoSetNote(FUpNote, 'Checking...');
+  VoFitCard(FUpCard);
+  VoRequest('GET', '/v1/update', '',
+    procedure(Code: Integer; Text: string)
+    var
+      C: TUpdateCheck;
+    begin
+      FUpBusy := False;
+      C := ParseUpdateCheck(Code, Text);
+      if Code = 0 then
+      begin
+        C.Ok := False;
+        C.Error := Text;
+      end;
+      FUpCheck := C;
+      VoSetNote(FUpNote, UpdateCheckText(C, Manual));
+      FUpInstallBtn.Visible := C.Ok and C.Available and C.CanInstall;
+      FUpRestartBtn.Visible := False;
+      VoFitCard(FUpCard);
+    end);
+end;
+
+procedure TMasterDetailForm.UpdateCheckClick(Sender: TObject);
+begin
+  UpdateCheck(True);
+end;
+
+procedure TMasterDetailForm.UpdateInstallClick(Sender: TObject);
+begin
+  if FUpBusy or not FUpCheck.Available then
+    Exit;
+  if not ConfirmAction(UpdateInstallQuestion(FUpCheck)) then
+    Exit;
+  FUpBusy := True;
+  FUpInstallBtn.Enabled := False;
+  VoSetNote(FUpNote, 'Installing PasClaw ' + FUpCheck.Latest + '...');
+  VoFitCard(FUpCard);
+  VoRequest('POST', '/v1/update', '',
+    procedure(Code: Integer; Text: string)
+    var
+      R: TUpdateInstall;
+    begin
+      FUpBusy := False;
+      FUpInstallBtn.Enabled := True;
+      R := ParseUpdateInstall(Code, Text);
+      VoSetNote(FUpNote, UpdateInstallText(R));
+      if R.Ok then
+        FUpInstallBtn.Visible := False;
+      FUpRestartBtn.Visible := R.Ok and R.Restart;
+      VoFitCard(FUpCard);
+    end);
+end;
+
+procedure TMasterDetailForm.UpdateRestartClick(Sender: TObject);
+var
+  Base: string;
+begin
+  if FUpBusy then
+    Exit;
+  FUpBusy := True;
+  FUpRestartBtn.Enabled := False;
+  VoSetNote(FUpNote, 'Restarting PasClaw...');
+  VoFitCard(FUpCard);
+  Base := GatewayBaseUrl;
+  VoRequest('POST', '/v1/update/restart', '',
+    procedure(Code: Integer; Text: string)
+    begin
+      if Code <> 202 then
+      begin
+        FUpBusy := False;
+        FUpRestartBtn.Enabled := True;
+        VoSetNote(FUpNote, UpdateRestartFailText(Code, Text));
+        VoFitCard(FUpCard);
+        Exit;
+      end;
+      { the gateway goes away for a moment and comes back as the new
+        binary: wait for /v1/health, then load everything again }
+      TTask.Run(
+        procedure
+        var
+          Back: Boolean;
+          Started: TDateTime;
+          Status: Integer;
+        begin
+          Back := False;
+          Sleep(1500);
+          Started := Now;
+          while not Back and (SecondsBetween(Now, Started) < 60) do
+          begin
+            Status := 0;
+            try
+              HttpText(Base, '', '', 'GET', '/v1/health', '', '',
+                'application/json', Status);
+            except
+              Status := 0;
+            end;
+            Back := IsHttpOk(Status);
+            if not Back then
+              Sleep(500);
+          end;
+          TThread.Queue(nil,
+            procedure
+            begin
+              FUpBusy := False;
+              FUpRestartBtn.Enabled := True;
+              FUpRestartBtn.Visible := not Back;
+              if Back then
+              begin
+                VoSetNote(FUpNote, 'PasClaw is back, updated.');
+                RefreshClick(nil);
+                UpdateCheck(False);
+              end
+              else
+                VoSetNote(FUpNote, 'PasClaw has not answered since the restart. ' +
+                  'Refresh when it is back.');
+              VoFitCard(FUpCard);
+            end);
+        end);
+    end);
 end;
 
 end.
