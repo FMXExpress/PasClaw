@@ -2648,12 +2648,21 @@ begin
   FModelTimeoutMs := 20 * 60 * 1000;   { deep research runs for minutes }
 end;
 
+(* Percent-encoding of S's UTF-8 bytes. FPC's string already holds them;
+   Delphi's is UTF-16, and encoding its code units as they were wrote
+   "%E9" for an e-acute (Latin-1, not UTF-8) and four hex digits for
+   anything past U+00FF -- a file attached in Studio with such a name
+   reached the gateway as a different, or broken, name. *)
 function UrlEncode_(const S: string): string;
 var
   I: Integer;
   C: Char;
+{$IFNDEF FPC}
+  U: UTF8String;
+{$ENDIF}
 begin
   Result := '';
+{$IFDEF FPC}
   for I := 1 to Length(S) do
   begin
     C := S[I];
@@ -2662,6 +2671,17 @@ begin
     else
       Result := Result + '%' + IntToHex(Ord(C), 2);
   end;
+{$ELSE}
+  U := UTF8String(S);
+  for I := 1 to Length(U) do
+  begin
+    C := Char(Ord(U[I]));
+    if CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~', '/']) then
+      Result := Result + C
+    else
+      Result := Result + '%' + IntToHex(Ord(U[I]), 2);
+  end;
+{$ENDIF}
 end;
 
 (* ReadTimeoutMs of 0 means "wait indefinitely for the body" -- correct for

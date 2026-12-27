@@ -6083,14 +6083,71 @@ begin
   end;
 end;
 
+(* A query parameter of the upload's address, percent-decoded byte for byte.
+   Indy's own decoding of Params lost everything from the first letter past
+   ASCII on, with the rest of the name: "r%C3%A9sum%C3%A9.png", the name a
+   browser and Studio send for "resume.pdf" with its accents, was saved as
+   "r" -- no extension, so neither a person nor the agent could tell what
+   it was. The bytes are UTF-8; SafeUploadName then makes each letter it
+   does not keep an underscore, and the extension survives. *)
+function UploadQueryParam(const Query, Key: string): string;
+var
+  Parts: TStringList;
+  I, J, P, Code: Integer;
+  K, V: string;
+begin
+  Result := '';
+  Parts := TStringList.Create;
+  try
+    Parts.StrictDelimiter := True;
+    Parts.Delimiter := '&';
+    Parts.DelimitedText := Query;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      P := Pos('=', Parts[I]);
+      if P <= 0 then Continue;
+      K := Copy(Parts[I], 1, P - 1);
+      if K <> Key then Continue;
+      V := Copy(Parts[I], P + 1, MaxInt);
+      J := 1;
+      while J <= Length(V) do
+      begin
+        if (V[J] = '%') and (J + 2 <= Length(V)) then
+        begin
+          Code := StrToIntDef('$' + Copy(V, J + 1, 2), -1);
+          if Code >= 0 then
+          begin
+            Result := Result + Chr(Code);
+            Inc(J, 3);
+            Continue;
+          end;
+        end;
+        if V[J] = '+' then
+          Result := Result + ' '
+        else
+          Result := Result + V[J];
+        Inc(J);
+      end;
+      Exit;
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
 procedure TGatewayServer.HandleChatUpload(ARequest: TIdHTTPRequestInfo;
                                           AResp: TIdHTTPResponseInfo);
 var
   R: TChatUploadResult;
   Root: TJsonObject;
+  Session, Name: string;
 begin
-  R := SaveChatUpload(ARequest.Params.Values['session'], ARequest.Params.Values['name'],
-                      ARequest.PostStream, ChatUploadMaxBytes);
+  Session := UploadQueryParam(ARequest.QueryParams, 'session');
+  Name := UploadQueryParam(ARequest.QueryParams, 'name');
+  { an address the raw query does not carry (a form post): Indy's reading }
+  if Session = '' then Session := ARequest.Params.Values['session'];
+  if Name = '' then Name := ARequest.Params.Values['name'];
+  R := SaveChatUpload(Session, Name, ARequest.PostStream, ChatUploadMaxBytes);
   if R.Status <> 200 then
   begin
     LogWarn('gateway: upload refused (%d): %s', [R.Status, R.Error]);
