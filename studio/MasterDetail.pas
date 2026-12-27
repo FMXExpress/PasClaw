@@ -17,6 +17,7 @@ uses
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
+  PasclawInline, PasclawRichText,   { a reply's links, citations, styled spans }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
@@ -856,6 +857,14 @@ type
     FToolPartRawShown: TDictionary<string, Boolean>;
     FToolImages: TObjectDictionary<string, TBitmap>;
     FToolImageState: TDictionary<string, Integer>;
+    { A reply's pictures: the hosts whose pictures show without asking
+      ([images] hosts in the INI, the web's "Always from ..."), and the
+      ones Show let through this run. }
+    FImgHosts: TUrlList;
+    FImgShown: TDictionary<string, Boolean>;
+    { A tool or thinking card opened or shut by hand, by its part key
+      (session|turn|card|OPEN); the toolbar's toggles clear them. }
+    FChatCardOpen: TDictionary<string, Boolean>;
     { the line a turn in flight shows at the foot of the transcript }
     FThinkingRow: TLayout;
     FThinkingLabel: TLabel;
@@ -1340,6 +1349,11 @@ type
     procedure ChatTurnActionClick(Sender: TObject);
     procedure ToolPartActionClick(Sender: TObject);
     procedure ToolImageClick(Sender: TObject);
+    { a reply's links, its pictures' Show / Always, a card opened by hand }
+    procedure ChatLinkOpen(Sender: TObject; const Url: string);
+    procedure ChatLinkHover(Sender: TObject; const Url: string);
+    procedure ChatImageGateClick(Sender: TObject);
+    procedure ChatCardOpenClick(Sender: TObject);
     procedure RequestToolImage(const Src: string);
     procedure LoadToolImage(const Src: string; const Bytes: TBytes);
     procedure FillToolImageFrame(Frame: TRectangle);
@@ -1492,6 +1506,9 @@ type
     procedure CheckFirstBootOnboarding;
     procedure KbUploadClick(Sender: TObject);
     procedure KbResultsChange(Sender: TObject);
+    { Enter on a hit (or a note) opens it, as a click does }
+    procedure SearchHitKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     procedure KbResultOpenFileClick(Sender: TObject);
     procedure KbSearchClick(Sender: TObject);
     procedure KbSearchKeyDown(Sender: TObject; var Key: Word;
@@ -3782,6 +3799,8 @@ begin
   FToolPartRawShown := TDictionary<string, Boolean>.Create;
   FToolImages := TObjectDictionary<string, TBitmap>.Create([doOwnsValues]);
   FToolImageState := TDictionary<string, Integer>.Create;
+  FImgShown := TDictionary<string, Boolean>.Create;
+  FChatCardOpen := TDictionary<string, Boolean>.Create;
   FChatKeepScrollY := -1;
   GToolImagesAlive := True;
   FTabNotices := TDictionary<string, TLabel>.Create;
@@ -3924,6 +3943,8 @@ begin
   FToolPartRawShown.Free;
   FToolImages.Free;
   FToolImageState.Free;
+  FImgShown.Free;
+  FChatCardOpen.Free;
   FTabNotices.Free;
   FEndpointMethodCombos.Free;
   FEndpointEdits.Free;
@@ -10268,6 +10289,7 @@ begin
   FMemoryFileList.Parent := FilesPane;
   FMemoryFileList.Align := TAlignLayout.Client;
   FMemoryFileList.OnChange := MemoryListChange;
+  FMemoryFileList.OnKeyDown := SearchHitKeyDown;
 
   AddPaneSplitter(Body, TAlignLayout.Left);
 
@@ -10547,6 +10569,8 @@ begin
   FKBResultsList.Parent := ResultsPane;
   FKBResultsList.Align := TAlignLayout.Client;
   FKBResultsList.OnChange := KbResultsChange;
+  FKBResultsList.OnKeyDown := SearchHitKeyDown;
+  FKBResultsList.OnDblClick := KbResultOpenFileClick;
 
   { Click-through parity with the web UI: the selected hit's or document's
     file, or a source's folder, in the Files tab. }
@@ -27761,6 +27785,7 @@ end;
 procedure TMasterDetailForm.ChatToolsToggleClick(Sender: TObject);
 begin
   FChatToolsExpanded := not FChatToolsExpanded;
+  FChatCardOpen.Clear;   { the toggle sets every card again }
   UpdateToolsToggleCaption;
   SaveLocalSettings;   { the toggle is a persisted preference }
   RenderChat;
@@ -27770,6 +27795,7 @@ procedure TMasterDetailForm.ChatThinkToggleClick(Sender: TObject);
 { Hidden, Shown, Expanded, round and round; remembered, as Tools is }
 begin
   FChatThinkMode := ThinkModeNext(FChatThinkMode);
+  FChatCardOpen.Clear;
   RenderThinkButton;
   SaveLocalSettings;
   RenderChat;
@@ -27977,6 +28003,7 @@ begin
     RenderParamsButton;
     FChatToolsExpanded := Ini.ReadBool('chat', 'tool_details_expanded',
       FChatToolsExpanded);
+    FImgHosts := HostListFromText(Ini.ReadString('images', 'hosts', ''));
     { Escape hatch: a style without the platform tool-button lookups renders
       icon-only buttons blank. icon_buttons=false restores text captions. }
     FIconButtons := Ini.ReadBool('ui', 'icon_buttons', FIconButtons);
@@ -28067,6 +28094,7 @@ begin
       choice is a per-operator preference, not per-session -- it was toggled
       at runtime but reset to collapsed on every restart. }
     Ini.WriteBool('chat', 'tool_details_expanded', FChatToolsExpanded);
+    Ini.WriteString('images', 'hosts', HostListToText(FImgHosts));
     Ini.WriteString('chat', 'thinking', ThinkModeName(FChatThinkMode));
     Ini.WriteBool('ui', 'icon_buttons', FIconButtons);
     Ini.WriteBool('onboarding', 'dismissed', FOnboardingDismissed);
@@ -39750,6 +39778,25 @@ begin
       sLineBreak + sLineBreak + Parts[4];
 end;
 
+procedure TMasterDetailForm.SearchHitKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+{ Enter on a Memory note or hit: open it (choosing it already does; Enter
+  opens it again, as a click on the web's row does). On a KB hit: its file
+  in the Files tab, as Open file and a double click do. }
+begin
+  if Key <> vkReturn then
+    Exit;
+  Key := 0;
+  KeyChar := #0;
+  if Sender = FKBResultsList then
+  begin
+    if FKBResultsList.Selected <> nil then
+      KbResultOpenFileClick(Sender);
+  end
+  else if Sender = FMemoryFileList then
+    MemoryListChange(Sender);
+end;
+
 procedure TMasterDetailForm.KbDocsChange(Sender: TObject);
 { A document: where it is, its source, its chunks, when it changed. }
 var
@@ -42433,6 +42480,12 @@ var
     TranscriptItem: TListBoxItem;
     TranscriptRow: TLayout;
     RowHeight: Single;
+    { a reply's inline Markdown (PasclawInline): the sources it cites, in
+      the order of first use, and the URLs its tools returned (a picture
+      at one of them shows without asking) }
+    IsReply: Boolean;
+    TurnCites: TUrlList;
+    TurnTrusted: TUrlList;
 
     function EstimateTextLines(const Text: string; CharsPerLine: Integer): Integer;
     var
@@ -42523,6 +42576,190 @@ var
       Result := StringReplace(Result, '__', '', [rfReplaceAll]);
     end;
 
+    procedure CollectTrusted;
+    { the URLs in the results of the turn's tools, as the web's mdUrlsIn }
+    var
+      Root: TJSONValue;
+      V: TJSONValue;
+      I: Integer;
+    begin
+      TurnTrusted := nil;
+      if Trim(ToolDetailsValue) = '' then
+        Exit;
+      Root := TJSONObject.ParseJSONValue(ToolDetailsValue);
+      try
+        if Root is TJSONArray then
+          for I := 0 to TJSONArray(Root).Count - 1 do
+            if TJSONArray(Root).Items[I] is TJSONObject then
+            begin
+              V := TJSONObject(TJSONArray(Root).Items[I]).GetValue('result');
+              if V <> nil then
+                AddUrlsIn(V.Value, TurnTrusted);
+            end;
+      finally
+        Root.Free;
+      end;
+    end;
+
+    procedure AddImageBlock(const Url, Alt: string);
+    { A picture the reply wrote: shown, when the web's rule lets it
+      (ImageShownByRule) or Show did; else held, with Show and Always
+      from <host>. A fixed height either way, so the row measures the
+      same before and after the picture comes. }
+    const
+      IMG_H = 180;
+      HOLD_H = 34;
+    var
+      Frame: TRectangle;
+      Pic: TImage;
+      PicNote: TLabel;
+      Hold: TRectangle;
+      L: TLabel;
+      B: TButton;
+      Host, Caption: string;
+    begin
+      Host := UrlHostOf(Url);
+      if ImageShownByRule(Url, UrlHostOf(GatewayBaseUrl), TurnTrusted, FImgHosts) or
+        FImgShown.ContainsKey(Url) then
+      begin
+        Frame := TRectangle.Create(BodyHost);
+        Frame.Parent := BodyHost;
+        Frame.Align := TAlignLayout.Top;
+        Frame.Height := IMG_H;
+        StyleChromeRect(Frame, UI_PANEL, UI_BORDER, 6, False);
+        SetControlMargins(Frame, 0, GAP_XS, Max(0, MaxBubbleWidth - 320), GAP_XS);
+        Frame.TagString := 'tvimg' + #9 + Url;
+        if Host <> '' then
+        begin
+          Frame.HitTest := True;
+          Frame.Cursor := crHandPoint;
+          Frame.Hint := Url;
+          Frame.ShowHint := True;
+          Frame.OnClick := ToolImageClick;
+        end
+        else
+          Frame.HitTest := False;
+        Pic := TImage.Create(Frame);
+        Pic.Parent := Frame;
+        Pic.Align := TAlignLayout.Client;
+        Pic.HitTest := False;
+        Pic.WrapMode := TImageWrapMode.Fit;
+        SetControlMargins(Pic, 3, 3, 3, 3);
+        PicNote := TLabel.Create(Frame);
+        PicNote.Parent := Frame;
+        PicNote.Align := TAlignLayout.Client;
+        PicNote.HitTest := False;
+        PicNote.TextSettings.HorzAlign := TTextAlign.Center;
+        PicNote.TextSettings.VertAlign := TTextAlign.Center;
+        StyleLabel(PicNote, UI_MUTED, TXT_CAPTION, False);
+        PicNote.Text := 'loading picture';
+        RequestToolImage(Url);
+        FillToolImageFrame(Frame);
+        ContentHeight := ContentHeight + IMG_H + GAP_XS * 2;
+        Exit;
+      end;
+      Hold := TRectangle.Create(BodyHost);
+      Hold.Parent := BodyHost;
+      Hold.Align := TAlignLayout.Top;
+      Hold.Height := HOLD_H;
+      StyleChromeRect(Hold, UI_PANEL_ALT, UI_BORDER, 6, False);
+      SetControlMargins(Hold, 0, GAP_XS, 0, GAP_XS);
+      SetControlPadding(Hold, GAP_S, 3, 3, 3);
+      Hold.HitTest := False;
+      Caption := 'Always from ' + Host;
+      B := TButton.Create(Hold);
+      B.Parent := Hold;
+      B.Align := TAlignLayout.Right;
+      B.Width := ButtonFitW(0, Round(MeasuredWidth(Caption, 12.5)), 20);
+      B.Text := Caption;
+      B.Hint := 'Show pictures from ' + Host + ' without asking';
+      B.ShowHint := True;
+      B.TagString := 'imgalways' + #9 + Index.ToString + #9 + Url;
+      B.OnClick := ChatImageGateClick;
+      StyleButton(B, False);
+      B := TButton.Create(Hold);
+      B.Parent := Hold;
+      B.Align := TAlignLayout.Right;
+      B.Width := ButtonFitW(52, Round(MeasuredWidth('Show', 12.5)), 20);
+      B.Text := 'Show';
+      B.Hint := 'Show this picture (it is fetched from ' + Host + ')';
+      B.ShowHint := True;
+      B.TagString := 'imgshow' + #9 + Index.ToString + #9 + Url;
+      B.OnClick := ChatImageGateClick;
+      SetControlMargins(B, 0, 0, GAP_XS, 0);
+      StyleButton(B, False);
+      L := TLabel.Create(Hold);
+      L.Parent := Hold;
+      L.Align := TAlignLayout.Client;
+      L.HitTest := False;
+      if Alt <> '' then
+        L.Text := Alt + ' ' + #$2014 + ' image from ' + Host
+      else
+        L.Text := 'Image from ' + Host;
+      StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+      ClipLabel(L);
+      ContentHeight := ContentHeight + HOLD_H + GAP_XS * 2;
+    end;
+
+    function AddRichPara(const Spans: TInlineSpans; Size: Single;
+      Bold: Boolean; Ink: TAlphaColor; Indent, Height, MarginV: Single): TRichPara;
+    begin
+      Result := TRichPara.Create(BodyHost);
+      Result.Parent := BodyHost;
+      Result.Align := TAlignLayout.Top;
+      Result.Height := Height;
+      SetControlMargins(Result, Indent, MarginV, 0, MarginV);
+      Result.SetContent(Spans, '', CODE_FONT_FAMILY, Size, Bold,
+        LabelInkFor(Ink, FDarkStyleEnabled),
+        LabelInkFor(UI_ACCENT, FDarkStyleEnabled),
+        LabelInkFor($FFAEB5C2, FDarkStyleEnabled));   { --text-2 }
+      Result.OnLink := ChatLinkOpen;
+      Result.OnHover := ChatLinkHover;
+      if Result.HitTest then
+      begin
+        Result.OnMouseEnter := ChatCardMouseEnter;
+        Result.OnMouseLeave := ChatCardMouseLeave;
+      end;
+    end;
+
+    procedure AddSourcesBlock;
+    { the sources the reply cited, numbered as its citations are }
+    var
+      I: Integer;
+      Host, Rest: string;
+      Spans: TInlineSpans;
+      Head: TLabel;
+    begin
+      if Length(TurnCites) = 0 then
+        Exit;
+      Head := TLabel.Create(BodyHost);
+      Head.Parent := BodyHost;
+      Head.Align := TAlignLayout.Top;
+      Head.Height := ROW_TEXT;
+      Head.HitTest := False;
+      Head.Text := 'SOURCES';
+      SetControlMargins(Head, 0, GAP_S, 0, 0);
+      StyleLabel(Head, UI_MUTED, TXT_CAPTION, True);
+      ContentHeight := ContentHeight + ROW_TEXT + GAP_S;
+      for I := 0 to High(TurnCites) do
+      begin
+        SourceParts(TurnCites[I], Host, Rest);
+        SetLength(Spans, 2);
+        Spans[0] := Default(TInlineSpan);
+        Spans[0].Kind := ikText;
+        Spans[0].Text := IntToStr(I + 1) + '  ';
+        Spans[0].Bold := True;
+        Spans[1] := Default(TInlineSpan);
+        Spans[1].Kind := ikLink;
+        Spans[1].Url := TurnCites[I];
+        Spans[1].Text := Host;
+        if Rest <> '' then
+          Spans[1].Text := Host + '  ' + ShortUrl('https://x' + Rest).Substring(1);
+        AddRichPara(Spans, TXT_BODY, False, UI_CHAT_TEXT, 0, TXT_BODY + 10, 1);
+        ContentHeight := ContentHeight + TXT_BODY + 12;
+      end;
+    end;
+
     procedure AddTextLabel(const Text: string; Size: Single; Bold: Boolean;
       Accent: Boolean = False; Indent: Single = 0; Tight: Boolean = False);
     var
@@ -42530,10 +42767,49 @@ var
       SegmentHeight: Single;
       SegmentLabel: TLabel;
       SegmentText: string;
+      Spans: TInlineSpans;
+      Plain: string;
+      Ink: TAlphaColor;
+      K: Integer;
     begin
       SegmentText := Trim(Text);
       if SegmentText = '' then
         Exit;
+      { a reply's paragraph with links, code or emphasis: drawn with its
+        spans (the web's inline()), at the height the plain text measures
+        -- the same estimate as a label, so the row measures as before }
+      if IsReply and HasInlineMarkup(SegmentText) then
+      begin
+        Spans := InlineSpans(SegmentText, TurnCites);
+        Plain := Trim(SpansText(Spans));
+        if Plain <> '' then
+        begin
+          Lines := EstimateTextLines(Plain,
+            Max(12, Trunc(CharsPerLine * TXT_CHAT / Max(Size, 1))));
+          SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 20,
+            Lines * (Size + 8) + 12));
+          if Tight then
+            SegmentHeight := Min(CHAT_ROW_MAX, Max(Size + 10, Lines * (Size + 8) + 2));
+          if Accent then
+            Ink := UI_ACCENT
+          else
+            Ink := UI_CHAT_TEXT;
+          if Tight then
+          begin
+            AddRichPara(Spans, Size, Bold, Ink, Indent, SegmentHeight, 1);
+            ContentHeight := ContentHeight + SegmentHeight + 2;
+          end
+          else
+          begin
+            AddRichPara(Spans, Size, Bold, Ink, Indent, SegmentHeight, 4);
+            ContentHeight := ContentHeight + SegmentHeight + 8;
+          end;
+        end;
+        for K := 0 to High(Spans) do
+          if Spans[K].Kind = ikImage then
+            AddImageBlock(Spans[K].Url, Spans[K].Text);
+        Exit;
+      end;
       { CharsPerLine is counted at the chat size; a heading's larger glyphs
         fit fewer to a line }
       Lines := EstimateTextLines(SegmentText,
@@ -43402,6 +43678,7 @@ var
       DetailObj: TJSONObject;
       ErrList: TArray<string>;
       Expand: Boolean;      { this card open: Tools' toggle, or Thinking's }
+      OpenByHand: Boolean;  { or as it was opened or shut by hand }
       Header: TLayout;
       HeaderLabel: TLabel;
       I: Integer;
@@ -43521,6 +43798,10 @@ var
           Expand := FChatThinkMode = tmExpanded
         else
           Expand := FChatToolsExpanded;
+        { opened or shut by hand, as the web's <details>: the toolbar's
+          toggles set them all again }
+        if FChatCardOpen.TryGetValue(PartKey(I, 'OPEN'), OpenByHand) then
+          Expand := OpenByHand;
         Panel := TRectangle.Create(BodyHost);
         Panel.Parent := BodyHost;
         Panel.Align := TAlignLayout.Top;
@@ -43543,7 +43824,16 @@ var
         Header.Parent := Panel;
         Header.Align := TAlignLayout.Top;
         Header.Height := ROW_TEXT;
-        Header.HitTest := False;
+        Header.HitTest := True;
+        Header.Cursor := crHandPoint;
+        Header.TagString := 'cardopen' + #9 + BoolToStr(Expand, True) + #9 +
+          PartKey(I, 'OPEN');
+        if Expand then
+          Header.Hint := 'Hide the details'
+        else
+          Header.Hint := 'Show the details';
+        Header.ShowHint := True;
+        Header.OnClick := ChatCardOpenClick;
 
         { the web's card summary: a dot -- the accent, or the danger red
           when the call failed -- then the call as it was made, name(args),
@@ -43659,6 +43949,17 @@ var
     { One predicate, shared rules -- see MarkdownNeedsBlockRenderer. }
     HasRichText := HasToolCards or HasToolDetails or
       (Pos('```', BodyText) > 0) or MarkdownNeedsBlockRenderer(BodyText);
+    { a reply's links and emphasis are drawn by the block renderer's
+      paragraphs (AddTextLabel), never by the plain label }
+    IsReply := SameText(RoleValue, 'assistant') and (Total > 0);
+    TurnCites := nil;
+    TurnTrusted := nil;
+    if IsReply then
+    begin
+      if HasInlineMarkup(BodyText) then
+        HasRichText := True;
+      CollectTrusted;
+    end;
 
     AvailableWidth := 640;
     if (FChatFlow <> nil) and (FChatFlow.Width > 0) then
@@ -43876,6 +44177,7 @@ var
         RenderToolCardBlocks
       else
         RenderBodyBlocks;
+      AddSourcesBlock;
       if HasToolDetails then
         RenderToolDetailBlocks;
     end
@@ -48274,6 +48576,111 @@ begin
   P := Pos(#9, Tag);
   if P > 0 then
     OpenToolImageInBrowser(Copy(Tag, P + 1, MaxInt));
+end;
+
+{ ---- A reply's links, its pictures' gate, cards opened by hand ---------- }
+
+procedure TMasterDetailForm.ChatLinkOpen(Sender: TObject; const Url: string);
+(* A link or citation clicked: http(s) in the default browser, mailto: in
+   the mail program; nothing else (LinkUrlAllowed), whatever the reply
+   wrote. *)
+{$IFDEF MSWINDOWS}
+const
+  SW_SHOWNORMAL_ = 1;
+{$ENDIF}
+begin
+  if not LinkUrlAllowed(Url) then
+  begin
+    SetStatus('not opened: only web and mail links open from a reply');
+    Exit;
+  end;
+  if StartsText('mailto:', Url) then
+  begin
+    {$IFDEF MSWINDOWS}
+    ShellExecuteW(0, 'open', PWideChar(Url), nil, nil, SW_SHOWNORMAL_);
+    {$ELSE}
+    SetStatus(Url);
+    {$ENDIF}
+    Exit;
+  end;
+  OpenToolImageInBrowser(Url);
+  SetStatus('opened ' + Url);
+end;
+
+procedure TMasterDetailForm.ChatLinkHover(Sender: TObject; const Url: string);
+{ the address under the pointer, in the status line (the hint has it too) }
+begin
+  if Url <> '' then
+    SetStatus(Url);
+end;
+
+procedure TMasterDetailForm.ChatImageGateClick(Sender: TObject);
+{ Show: this picture, this run. Always from <host>: every picture from it,
+  kept in the INI's [images] hosts. Then the turn is drawn again, where it
+  was. }
+var
+  Parts: TArray<string>;
+  TurnIndex: Integer;
+  Host: string;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Parts := TFmxObject(Sender).TagString.Split([#9]);
+  if Length(Parts) < 3 then
+    Exit;
+  TurnIndex := StrToIntDef(Parts[1], -1);
+  if Parts[0] = 'imgalways' then
+  begin
+    Host := UrlHostOf(Parts[2]);
+    if Host = '' then
+      Exit;
+    UrlListAdd(FImgHosts, Host);
+    SaveLocalSettings;
+    SetStatus('pictures from ' + Host + ' now show without asking');
+  end
+  else
+    FImgShown.AddOrSetValue(Parts[2], True);
+  if (TurnIndex < 0) or (TurnIndex >= FTurns.Count) then
+    Exit;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if FChatScroll <> nil then
+        FChatKeepScrollY := FChatScroll.ViewportPosition.Y;
+      if Parts[0] = 'imgalways' then
+        RenderChatFrom(0)   { every turn's pictures from that host }
+      else
+        RenderChatFrom(TurnIndex);
+    end);
+end;
+
+procedure TMasterDetailForm.ChatCardOpenClick(Sender: TObject);
+{ A tool or thinking card's header: open it, or shut it, on its own. The
+  tag is cardopen, whether it is open now, and its key (session|turn|
+  card|OPEN). }
+var
+  Parts, KeyParts: TArray<string>;
+  TurnIndex: Integer;
+begin
+  if not (Sender is TFmxObject) then
+    Exit;
+  Parts := TFmxObject(Sender).TagString.Split([#9]);
+  if (Length(Parts) < 3) or (Parts[0] <> 'cardopen') then
+    Exit;
+  FChatCardOpen.AddOrSetValue(Parts[2], not SameText(Parts[1], 'True'));
+  KeyParts := Parts[2].Split(['|']);
+  if Length(KeyParts) < 4 then
+    Exit;
+  TurnIndex := StrToIntDef(KeyParts[High(KeyParts) - 2], -1);
+  if (TurnIndex < 0) or (TurnIndex >= FTurns.Count) then
+    Exit;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if FChatScroll <> nil then
+        FChatKeepScrollY := FChatScroll.ViewportPosition.Y;
+      RenderChatFrom(TurnIndex);
+    end);
 end;
 
 procedure TMasterDetailForm.FillToolImageFrame(Frame: TRectangle);
