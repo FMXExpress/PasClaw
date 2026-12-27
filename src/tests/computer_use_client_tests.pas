@@ -53,6 +53,7 @@ uses
   PasClaw.Tools.Registry,
   PasClaw.Tools.ToolLoop,
   PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Overlay,
   PasClaw.Desktop.Events,
   PasClaw.Desktop.Computer,
   PasClaw.ComputerUse.Act,
@@ -263,7 +264,38 @@ type
       out WasAsked: Boolean; out Refusal: string): Boolean; override;
     procedure Injecting(On: Boolean); override;
     function Stopped(out Why: string): Boolean; override;
+  public
+    { the overlay's side: what the client would draw }
+    Aims, CapOn, CapOff, Annotates: Integer;
+    AimX, AimY: Integer;
+    CapturingNow: Boolean;
+    LastReq: TCURequest;
+    procedure Aiming(const Req: TCURequest; X, Y: Integer); override;
+    procedure Capturing(On: Boolean); override;
+    function Annotate(const Req: TCURequest; out Msg: string): Boolean; override;
   end;
+
+procedure TClientPerson.Aiming(const Req: TCURequest; X, Y: Integer);
+begin
+  Inc(Aims);
+  AimX := X;
+  AimY := Y;
+  Note('aim');
+end;
+
+procedure TClientPerson.Capturing(On: Boolean);
+begin
+  CapturingNow := On;
+  if On then Inc(CapOn) else Inc(CapOff);
+end;
+
+function TClientPerson.Annotate(const Req: TCURequest; out Msg: string): Boolean;
+begin
+  Inc(Annotates);
+  LastReq := Req;
+  Msg := '';
+  Result := True;
+end;
 
 function TClientPerson.Stopped(out Why: string): Boolean;
 begin
@@ -523,6 +555,100 @@ end;
 
 { ---- the tests ---- }
 
+(* screen_point and the overlay's hooks, at a client: the marks travel in
+   the client's screen pixels, through the last screenshot's scale; the
+   agent's pointer is aimed before a click; a screenshot is bracketed so
+   the overlay can keep itself out of it; the takeover pause can be off. *)
+procedure TestPointAndOverlay(S: TFakeScreen; P: TClientPerson);
+var
+  C: TFakeStudio;
+  R: string;
+  Clicks: Integer;
+begin
+  Setup(False);
+  AppCfg.ComputerUse.MaxImageEdge := 500;
+  P.Yes := True;
+  C := TFakeStudio.Create(2, 'desk-pc', S, P);
+  try
+    Check(Described('screen_point') <> '', 'screen_point is offered on a client''s computer');
+    P.CapOn := 0; P.CapOff := 0;
+    R := Call('screen_capture', '{}');
+    CheckHas(R, 'Image size: 500x250', 'a scaled screenshot first');
+    CheckEqInt(P.CapOn, 1, 'the capture told the overlay it was coming');
+    CheckEqInt(P.CapOff, 1, 'and that it was done');
+    Check(not P.CapturingNow, 'not left "capturing"');
+
+    P.Annotates := 0;
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":100,"y":50,"width":50,"height":25,' +
+      '"text":"the Save button"},{"kind":"arrow","x":10,"y":20},{"kind":"label","x":5,"y":5,' +
+      '"text":"here"}],"seconds":4}');
+    CheckHas(R, 'Drew 3 mark(s) on the screen for 4 s', 'drawn: ' + R);
+    CheckHas(R, 'On "desk-pc"', 'on the client');
+    CheckHas(C.LastRequest, '"do":"annotate"', 'sent as an annotate request');
+    CheckEqInt(P.Annotates, 1, 'the client drew once');
+    CheckEqInt(Length(P.LastReq.Marks), 3, 'three marks');
+    CheckEqInt(P.LastReq.Marks[0].X, 201, 'the box''s corner in screen pixels (x)');
+    CheckEqInt(P.LastReq.Marks[0].Y, 101, 'the box''s corner in screen pixels (y)');
+    CheckEqInt(P.LastReq.Marks[0].W, 99, 'its width through the same scale');
+    CheckEqInt(P.LastReq.Marks[0].H, 49, 'its height through the same scale');
+    Check(P.LastReq.Marks[0].Text = 'the Save button', 'its caption');
+    Check(P.LastReq.Marks[1].Kind = mkArrow, 'an arrow');
+    CheckEqInt(P.LastReq.Marks[1].X, 21, 'its point in screen pixels');
+    Check(not P.LastReq.Marks[1].HasFrom, 'with no start given');
+    CheckEqInt(P.LastReq.MarkSecs, 4, 'the seconds travel');
+
+    R := Call('screen_point', '{"marks":[{"kind":"label","x":5,"y":5}]}');
+    CheckHas(R, 'a label needs "text"', 'a label with no words is refused: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"target","x":5,"y":5}]}');
+    CheckHas(R, 'is one of box, circle, arrow', 'a preview is not the model''s to draw: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":5,"y":5}]}');
+    CheckHas(R, 'needs "width" and "height"', 'a box with no size is refused: ' + R);
+    R := Call('screen_point', '{"marks":[{"kind":"box","x":600,"y":5,"width":5,"height":5}]}');
+    CheckHas(R, 'outside the last screenshot', 'a mark off the picture is refused: ' + R);
+    R := Call('screen_point', '{}');
+    CheckHas(R, 'no marks', 'nothing to draw is refused: ' + R);
+    CheckEqInt(P.Annotates, 1, 'none of those reached the client');
+    R := Call('screen_point', '{"clear":true}');
+    CheckHas(R, 'Cleared the marks', 'clear: ' + R);
+    Check(P.LastReq.MarkClear and (Length(P.LastReq.Marks) = 0), 'sent as a clear');
+
+    { the agent's pointer goes to the point before the click }
+    Sleep(AppCfg.ComputerUse.QuietMs + 80);
+    P.Aims := 0;
+    Clicks := S.Clicks;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'Clicked', 'the click: ' + R);
+    CheckEqInt(P.Aims, 1, 'aimed once');
+    CheckEqInt(P.AimX, 501, 'at the click''s screen pixel (x)');
+    CheckEqInt(P.AimY, 251, 'at the click''s screen pixel (y)');
+    CheckEqInt(S.Clicks, Clicks + 1, 'and clicked');
+    CheckHas(C.LastRequest, '"pointer":true', 'the pointer setting travels');
+    CheckHas(C.LastRequest, '"corner_stop":true', 'and the corner stop''s');
+
+    { takeover off: the person's hand on the mouse does not pause it }
+    AppCfg.ComputerUse.Takeover := False;
+    AppCfg.ComputerUse.Pointer := False;
+    S.Pointer.X := 900; S.Pointer.Y := 400;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'Clicked', 'takeover off: clicked though the pointer moved: ' + R);
+    CheckHas(C.LastRequest, '"takeover":false', 'the setting travels');
+    CheckHas(C.LastRequest, '"pointer":false', 'and the pointer''s');
+    AppCfg.ComputerUse.Takeover := True;
+    AppCfg.ComputerUse.Pointer := True;
+    S.Pointer.X := 100; S.Pointer.Y := 100;
+    R := Call('screen_click', '{"x":250,"y":125}');
+    CheckHas(R, 'the person took over, so the agent is paused', 'on again: paused: ' + R);
+    CheckHas(R, 'Take a new screenshot', 'told to look again first');
+  finally
+    C.Free;
+  end;
+  { the gateway's own screen has nothing to draw with: not offered }
+  Setup(True);
+  Check(Described('screen_point') = '', 'screen_point is not offered on the gateway''s own screen');
+  Setup(False);
+  WriteLn('  ok: screen_point at a client, the pointer aimed before a click, captures bracketed, takeover off');
+end;
+
 procedure TestOffered(S: TFakeScreen; P: TClientPerson);
 var
   C: TFakeStudio;
@@ -531,7 +657,7 @@ begin
   CheckEqInt(ToolCount, 0, 'no client, computer use off: no screen tool at all');
   C := TFakeStudio.Create(1, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 4, 'a client that offers look: the four that look');
+    CheckEqInt(ToolCount, 5, 'a client that offers look: the four that look, and screen_point');
     Check(Described('screen_do') = '', 'look only: no screen_do');
     CheckHas(Described('screen_capture'), '"Kim''s laptop"', 'the description names the client''s computer');
     CheckHas(Described('screen_capture'), 'not the computer PasClaw itself runs on', 'and says it is not the gateway''s');
@@ -542,7 +668,7 @@ begin
   CheckEqInt(ToolCount, 0, 'the client gone: no screen tool again');
   C := TFakeStudio.Create(2, 'Kim''s laptop', S, P);
   try
-    CheckEqInt(ToolCount, 10, 'a client that offers act: all ten');
+    CheckEqInt(ToolCount, 11, 'a client that offers act: all ten, and screen_point');
   finally
     C.Free;
   end;
@@ -704,13 +830,13 @@ begin
   A := TFakeStudio.Create(2, 'first', S, P);
   L := TFakeStudio.Create(1, 'second', S, P);
   try
-    CheckEqInt(ToolCount, 4, 'the most recent offer wins: look only');
+    CheckEqInt(ToolCount, 5, 'the most recent offer wins: look only');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"second"', 'the capture went to the newest');
     CheckEqInt(A.RequestCount, 0, 'not to the older one');
     L.Free;
     L := nil;
-    CheckEqInt(ToolCount, 10, 'the newest gone: the older one, with act');
+    CheckEqInt(ToolCount, 11, 'the newest gone: the older one, with act');
     R := Call('screen_capture', '{}');
     CheckHas(R, '"first"', 'now the capture goes to it');
   finally
@@ -733,7 +859,7 @@ begin
       earlier listing still refuses }
     Setup(True);   { the gateway's own computer use on, with control }
     Check(Reg.Find('screen_capture', T), 'listed');
-    CheckEqInt(ToolCount, 4, 'a client is preferred over the gateway''s own screen, at its level');
+    CheckEqInt(ToolCount, 5, 'a client is preferred over the gateway''s own screen, at its level');
     R := Reg.RunTool('screen_capture', '{}', Err);
     CheckHas(R, '"viewer"', 'and the capture goes to the client, not the gateway''s screen');
   finally
@@ -1040,6 +1166,8 @@ begin
   try
     TestOffered(S, P);
     TestCaptureAndClick(S, P);
+    S.Free; S := TFakeScreen.Create(1000, 500);
+    TestPointAndOverlay(S, P);
     S.Free; S := TFakeScreen.Create(1000, 500);
     TestFloors(S, P);
     TestLookOnlyRefusal(S, P);

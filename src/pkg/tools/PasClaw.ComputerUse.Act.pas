@@ -40,14 +40,17 @@ interface
 
 uses
   SysUtils, Classes,
-  PasClaw.Platform.Screen;
+  PasClaw.Platform.Screen,
+  PasClaw.ComputerUse.Overlay;
 
 const
   { between the chords of one screen_key call }
   KeyChordSettleMs = 120;
   CUMaxTypeChars   = 2000;
   CUMaxChords      = 8;
-  CUDefaultQuietMs = 3000;
+  (* After the person's input, how long it has to be quiet before the
+     agent acts again ("computer_use": {"quiet_ms"}). It was 3000. *)
+  CUDefaultQuietMs = 1500;
   (* The pointer has to be this many pixels from where the agent left it
      before that counts as the person taking over ("computer_use":
      {"takeover_px"}): a mouse on a desk trembles by a pixel or two. *)
@@ -84,7 +87,8 @@ type
              cvPause,     { a batch's "wait_ms": do nothing for a moment }
              cvWait,      { wait, here, for the screen (screen_wait) }
              cvRead,      { a window's controls as text (screen_read) }
-             cvBatch);    { several steps, one question (screen_do) }
+             cvBatch,     { several steps, one question (screen_do) }
+             cvAnnotate); { marks on the screen, drawn by the client (screen_point) }
 
   (* One step of a batch: what one verb needs, and nothing about who asks
      or how the pause is set (the batch's own request carries that). *)
@@ -130,6 +134,17 @@ type
     Depth, MaxNodes: Integer;      { read }
     Roles, Find: string;     { read: only these roles ("button,menuitem"), only this text }
     Steps: TCUStepArray;     { batch }
+    (* The pause when the person takes over is off ("computer_use":
+       {"takeover": false}). Off-by-default fields, so a request made
+       with Default() pauses, as before. *)
+    NoTakeover: Boolean;
+    (* For the client's overlay, read by it and not by this unit: its own
+       pointer off ("pointer": false), the corner stop off ("corner_stop":
+       false). *)
+    NoPointer, NoCornerStop: Boolean;
+    Marks: TCUMarkArray;     { annotate: what to draw }
+    MarkSecs: Integer;       { annotate: for how long (0: the default) }
+    MarkClear: Boolean;      { annotate: take what is drawn away first }
   end;
 
   TCUOutcome = record
@@ -187,6 +202,18 @@ type
        keys from the agent's)? With it, a pointer that moved at all is a
        takeover, deadzone or not. *)
     function PersonInputSince(AgoMs: Int64): Boolean; virtual;
+    (* The agent is about to move the pointer to the screen pixel X, Y and
+       act there (a move, a click, a scroll). A client draws its own
+       pointer going there first, briefly (CUGlideMs), and takes the
+       agent's marks away: they were for the person, before this. *)
+    procedure Aiming(const Req: TCURequest; X, Y: Integer); virtual;
+    (* A screenshot is being taken (On), or is done. A client whose own
+       windows cannot be kept out of screenshots any other way hides them
+       for that moment. *)
+    procedure Capturing(On: Boolean); virtual;
+    (* screen_point: draw Req.Marks on this screen. False with Msg when
+       there is nothing here to draw with (the gateway's own screen). *)
+    function Annotate(const Req: TCURequest; out Msg: string): Boolean; virtual;
   end;
 
   { Told about every action done and every one refused. }
@@ -308,6 +335,11 @@ function CURequestActs(const Req: TCURequest): Boolean;
 function CUFrameDiffCells(const A, B: TBytes): Integer;
 function CUFrameIsNew(const Frame, Prev, BeforePrev: TBytes): Boolean;
 
+(* What the person sees while a question about Req is up: where each
+   click, move or scroll would land and what it will do there, as marks
+   (a batch's steps numbered). Nothing for what has no point. *)
+function CUPreviewMarks(const Req: TCURequest): TCUMarkArray;
+
 { "4242 "Notes" at 5, 6  300x200": a window, for a result. }
 function CUWindowText(const W: TScreenWindow): string;
 
@@ -364,10 +396,26 @@ begin
   Result := False;
 end;
 
+procedure TCUAsker.Aiming(const Req: TCURequest; X, Y: Integer);
+begin
+end;
+
+procedure TCUAsker.Capturing(On: Boolean);
+begin
+end;
+
+function TCUAsker.Annotate(const Req: TCURequest; out Msg: string): Boolean;
+begin
+  Msg := 'Not available here: marks on the screen are drawn by the PasClaw Studio or ' +
+         'Desktop that offers its computer, and this is the computer PasClaw itself runs ' +
+         'on. Say where it is in words instead (the window, and what is near it).';
+  Result := False;
+end;
+
 const
   VerbNames: array[TCUVerb] of string = (
     'capture', 'windows', 'raise', 'move', 'click', 'scroll', 'type', 'key',
-    'pause', 'wait', 'read', 'batch');
+    'pause', 'wait', 'read', 'batch', 'annotate');
 
 function SamePoint(const A, B: TScreenPoint): Boolean;
 begin
@@ -919,11 +967,7 @@ end;
 
 function TookOverText(const From, Cur: TScreenPoint; QuietMs: Integer): string;
 begin
-  Result := Format('Not done: the person took over. The pointer moved from (%d, %d) ' +
-    'to (%d, %d) since the agent last acted or looked, so someone is using the ' +
-    'computer. Nothing is done until the pointer has been still for %d ms. Take a ' +
-    'new screenshot before trying again: the screen may have changed.',
-    [From.X, From.Y, Cur.X, Cur.Y, QuietMs]);
+  Result := CUTookOverNote(From, Cur, QuietMs);
 end;
 
 (* True = go ahead. False with Refusal when the person has the pointer: it
@@ -952,9 +996,7 @@ begin
   Left := GQuietUntil - NowMs;
   if Left > 0 then
   begin
-    Refusal := Format('Not done: waiting for the person to be finished. The pointer ' +
-      'has to stay still for another %d ms before the agent acts. Take a new ' +
-      'screenshot before trying again: the screen may have changed.', [Left]);
+    Refusal := CUStillQuietNote(Integer(Left));
     Exit(False);
   end;
   Result := True;
@@ -1029,7 +1071,7 @@ begin
      something that would not be done anyway. When they were asked before
      the call got here, the pointer has moved because of the answer, and
      only its coming to rest is waited for. *)
-  if not Asker.AskedBefore(Req) then
+  if (not Req.NoTakeover) and not Asker.AskedBefore(Req) then
     if not TakeoverAllows(B, Req, Asker, Msg) then
     begin
       Refused(Req.Tool, 'the person has the pointer');
@@ -1279,7 +1321,13 @@ begin
     if OutW < 1 then OutW := 1;
     if OutH < 1 then OutH := 1;
   end;
-  if not B.Capture(Region, OutW, OutH, OutFile, O.Err) then Exit;
+  { PasClaw's own overlay is not screen content: kept out of the picture }
+  if Asker <> nil then Asker.Capturing(True);
+  try
+    if not B.Capture(Region, OutW, OutH, OutFile, O.Err) then Exit;
+  finally
+    if Asker <> nil then Asker.Capturing(False);
+  end;
   if not PngSize(OutFile, O.ImgW, O.ImgH) then
   begin
     O.Err := 'the screenshot program did not write a PNG at ' + OutFile;
@@ -1427,6 +1475,7 @@ begin
       end;
     cvMove:
       begin
+        Asker.Aiming(Req, Req.X, Req.Y);
         if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
         RememberPointer(B);
         O.Note := Format('Pointer moved to screen pixel (%d, %d).', [Req.X, Req.Y]);
@@ -1435,6 +1484,7 @@ begin
       begin
         if not EnsureWindow(B, Req, O) then Exit;
         { go there first, and look at what is under the pointer before pressing }
+        Asker.Aiming(Req, Req.X, Req.Y);
         if not B.MoveTo(Req.X, Req.Y, O.Err) then Exit;
         RememberPointer(B);
         if OwnWindowFloor(Req.Tool, B.UnderPointerProc, B.TitleUnderPointer, O.Refusal) then Exit;
@@ -1447,6 +1497,7 @@ begin
     cvScroll:
       begin
         if not EnsureWindow(B, Req, O) then Exit;
+        Asker.Aiming(Req, Req.X, Req.Y);
         if not B.Scroll(Req.X, Req.Y, Req.DX, Req.DY, O.Err) then Exit;
         RememberPointer(B);
         if Req.DY > 0 then begin Dir := 'down'; Amount := Req.DY; end
@@ -1586,7 +1637,7 @@ begin
       O.Refusal := Why;
       Exit;
     end;
-    if ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved then
+    if ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved and not Req.NoTakeover then
     begin
       O.Refusal := TookOverText(From, Cur, Req.QuietMs);
       Exit;
@@ -1854,6 +1905,9 @@ begin
   Result.QuietMs := Batch.QuietMs;
   Result.TakeoverPx := Batch.TakeoverPx;
   Result.MaxEdge := Batch.MaxEdge;
+  Result.NoTakeover := Batch.NoTakeover;
+  Result.NoPointer := Batch.NoPointer;
+  Result.NoCornerStop := Batch.NoCornerStop;
   Result.Verb := S.Verb;
   Result.X := S.X;
   Result.Y := S.Y;
@@ -1900,7 +1954,7 @@ var
   i: Integer;
 begin
   if Req.Verb <> cvBatch then
-    Exit(not (Req.Verb in [cvCapture, cvWindows, cvWait, cvRead, cvPause]));
+    Exit(not (Req.Verb in [cvCapture, cvWindows, cvWait, cvRead, cvPause, cvAnnotate]));
   Result := False;
   for i := 0 to High(Req.Steps) do
     if not (Req.Steps[i].Verb in [cvCapture, cvWait, cvPause]) then Exit(True);
@@ -2101,7 +2155,8 @@ begin
       StopAt(Format('the batch has run for over %d s, its limit.', [CUBatchMaxMs div 1000]));
       Break;
     end;
-    if (i > 0) and ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved then
+    if (i > 0) and ObservePointer(B, Req, Asker, Moved, From, Cur, Err) and Moved and
+       not Req.NoTakeover then
     begin
       Refused(Req.Tool, 'the person took the pointer during the batch');
       StopAt(Copy(TookOverText(From, Cur, Req.QuietMs), Length('Not done: ') + 1, MaxInt));
@@ -2158,6 +2213,89 @@ begin
   O.Done := True;
 end;
 
+(* screen_point: no question (nothing is done to any program: a mark is
+   drawn over the screen, and goes), no takeover pause; the marks checked
+   here as at the gateway. *)
+procedure DoAnnotate(const Req: TCURequest; Asker: TCUAsker; var O: TCUOutcome);
+var
+  Msg: string;
+begin
+  if (not Req.MarkClear) and not CUCheckMarks(Req.Marks, Msg) then
+  begin
+    O.Err := 'screen_point: ' + Msg;
+    Exit;
+  end;
+  if (Asker = nil) or not Asker.Annotate(Req, Msg) then
+  begin
+    if Msg = '' then Msg := 'Not done: there is nothing here to draw on the screen with.';
+    O.Refusal := Msg;
+    Exit;
+  end;
+  if Length(Req.Marks) = 0 then
+    O.Note := 'Cleared the marks from the screen.'
+  else
+    O.Note := Format('Drew %d mark(s) on the screen for %d s. The person sees them; ' +
+      'they are not in your screenshots, and they go at your next action.',
+      [Length(Req.Marks), CUMarkSecs(Req.MarkSecs)]);
+  O.Done := True;
+end;
+
+function PreviewOf(V: TCUVerb; X, Y, Button, Count, DX, DY: Integer;
+  const Prefix: string; var M: TCUMarkArray): Boolean;
+var
+  Mk: TCUMark;
+  What: string;
+begin
+  Result := False;
+  case V of
+    cvClick:
+      begin
+        if Count = 2 then What := 'Double-click'
+        else if Button = 3 then What := 'Right-click'
+        else if Button = 2 then What := 'Middle-click'
+        else What := 'Click';
+      end;
+    cvMove: What := 'Move the pointer here';
+    cvScroll:
+      begin
+        if DY > 0 then What := Format('Scroll down %d', [DY])
+        else if DY < 0 then What := Format('Scroll up %d', [-DY])
+        else if DX > 0 then What := Format('Scroll right %d', [DX])
+        else What := Format('Scroll left %d', [-DX]);
+      end;
+  else
+    Exit;
+  end;
+  Mk := Default(TCUMark);
+  Mk.Kind := mkTarget;
+  Mk.X := X;
+  Mk.Y := Y;
+  Mk.Text := Prefix + What;
+  SetLength(M, Length(M) + 1);
+  M[High(M)] := Mk;
+  Result := True;
+end;
+
+function CUPreviewMarks(const Req: TCURequest): TCUMarkArray;
+var
+  I: Integer;
+  S: TCUStep;
+begin
+  Result := nil;
+  if Req.Verb <> cvBatch then
+  begin
+    PreviewOf(Req.Verb, Req.X, Req.Y, Req.Button, Req.Count, Req.DX, Req.DY, '', Result);
+    Exit;
+  end;
+  for I := 0 to High(Req.Steps) do
+  begin
+    S := Req.Steps[I];
+    PreviewOf(S.Verb, S.X, S.Y, S.Button, S.Count, S.DX, S.DY,
+      Format('Step %d: ', [I + 1]), Result);
+    if Length(Result) >= CUMaxMarks then Break;
+  end;
+end;
+
 function CUPerform(B: TScreenBackend; const Req: TCURequest; Asker: TCUAsker;
   const OutFile: string): TCUOutcome;
 begin
@@ -2172,6 +2310,7 @@ begin
       cvWait:    DoWait(B, Req, Asker, Result);
       cvRead:    DoRead(B, Req, Asker, Result);
       cvBatch:   DoBatch(B, Req, Asker, OutFile, Result);
+      cvAnnotate: DoAnnotate(Req, Asker, Result);
     else
       Result.Err := 'not something to do on its own: ' + VerbNames[Req.Verb];
     end;
@@ -2281,6 +2420,12 @@ begin
         if Req.WindowId <> '' then O.PutStr('window', Req.WindowId);
       end;
     cvPause: O.PutInt('ms', Req.Ms);
+    cvAnnotate:
+      begin
+        O.PutRaw('marks', CUMarksToJSON(Req.Marks));
+        if Req.MarkSecs > 0 then O.PutInt('seconds', Req.MarkSecs);
+        if Req.MarkClear then O.PutBool('clear', True);
+      end;
     cvWait:
       begin
         if Req.HasRegion then PutRegion(O, 'region', Req.Region);
@@ -2341,6 +2486,13 @@ begin
   Req.Roles := O.GetStr('roles', '');
   Req.Find := O.GetStr('find', '');
   Req.HasRegion := GetRegion(O, 'region', Req.Region);
+  if Req.Verb = cvAnnotate then
+  begin
+    if O.Has('marks') and not CUMarksFromJSON(O.GetRaw('marks', '[]'), Req.Marks, Err) then
+      Exit;
+    Req.MarkSecs := Integer(O.GetInt('seconds', 0));
+    Req.MarkClear := O.GetBool('clear', False);
+  end;
   Result := True;
 end;
 
@@ -2355,6 +2507,9 @@ begin
   try
     O.PutInt('quiet_ms', Req.QuietMs);
     O.PutInt('takeover_px', Req.TakeoverPx);
+    O.PutBool('takeover', not Req.NoTakeover);
+    O.PutBool('pointer', not Req.NoPointer);
+    O.PutBool('corner_stop', not Req.NoCornerStop);
     if Req.Verb in [cvCapture, cvBatch] then O.PutInt('max_edge', Req.MaxEdge);
     if Req.Verb = cvBatch then
     begin
@@ -2414,6 +2569,10 @@ begin
     if (Req.TakeoverPx < 0) or (Req.TakeoverPx > CUMaxTakeoverPx) then
       Req.TakeoverPx := CUDefaultTakeoverPx;
     Req.MaxEdge := Integer(O.GetInt('max_edge', 0));
+    { a gateway from before these sends none of them: as they were }
+    Req.NoTakeover := not O.GetBool('takeover', True);
+    Req.NoPointer := not O.GetBool('pointer', True);
+    Req.NoCornerStop := not O.GetBool('corner_stop', True);
     if Req.Verb = cvBatch then
     begin
       A := O.ChildArray('steps');
@@ -2435,7 +2594,7 @@ begin
           end;
           try
             One := Default(TCURequest);
-            if (not CUVerbOf(S.GetStr('do', ''), One.Verb)) or (One.Verb = cvBatch) then
+            if (not CUVerbOf(S.GetStr('do', ''), One.Verb)) or (One.Verb in [cvBatch, cvAnnotate]) then
             begin
               Err := Format('this computer does not know how to "%s" (step %d of the batch)',
                 [S.GetStr('do', ''), i + 1]);

@@ -510,6 +510,15 @@ type
        AttachImages: send the screenshot to the model as an image. Off,
                      the result only says where the file is -- for a model
                      that cannot take images.
+       Takeover:     the pause when the person moves the mouse or presses
+                     a key (on). Off, the agent goes on whatever the
+                     person does.
+       Pointer:      the agent's own blue pointer and its marks, drawn by
+                     the client (Studio, the FMX Desktop) on the computer
+                     it offers (on).
+       CornerStop:   the emergency stop: the pointer pushed into a corner
+                     of a screen and held there stops the agent (on).
+                     Esc twice always does.
      The hard floors (PasClaw.Tools.ComputerUse) are not here on purpose:
      no setting lifts them. *)
   TComputerUseConfig = record
@@ -520,6 +529,9 @@ type
     AttachImages: Boolean;
     TakeoverPx:   Integer;
     KeepImages:   Integer;
+    Takeover:     Boolean;
+    Pointer:      Boolean;
+    CornerStop:   Boolean;
   end;
 
   (* TTTSConfig - reading replies aloud ("tts" in config.json). One setting
@@ -1807,11 +1819,14 @@ begin
   WebSearch.MaxResults := 5;
   ComputerUse.Enabled      := False;  { off by default: the real screen, pointer and keyboard }
   ComputerUse.Control      := False;  { enabled alone is read-only }
-  ComputerUse.QuietMs      := 3000;
+  ComputerUse.QuietMs      := 1500;
   ComputerUse.MaxImageEdge := 1568;
   ComputerUse.AttachImages := True;
   ComputerUse.TakeoverPx   := 16;
   ComputerUse.KeepImages   := 2;
+  ComputerUse.Takeover     := True;
+  ComputerUse.Pointer      := True;
+  ComputerUse.CornerStop   := True;
   Sounds.Style        := 'tones';
   Sounds.Volume       := 60;
   Sounds.OnReply      := True;
@@ -2240,9 +2255,11 @@ begin
 
     { computer_use: written only once something differs from the
       defaults, so an untouched config stays free of it. }
-    if ComputerUse.Enabled or ComputerUse.Control or (ComputerUse.QuietMs <> 3000)
+    if ComputerUse.Enabled or ComputerUse.Control or (ComputerUse.QuietMs <> 1500)
        or (ComputerUse.MaxImageEdge <> 1568) or (not ComputerUse.AttachImages)
-       or (ComputerUse.TakeoverPx <> 16) or (ComputerUse.KeepImages <> 2) then
+       or (ComputerUse.TakeoverPx <> 16) or (ComputerUse.KeepImages <> 2)
+       or (not ComputerUse.Takeover) or (not ComputerUse.Pointer)
+       or (not ComputerUse.CornerStop) then
     begin
       Tmp := TJsonObject.Create;
       Tmp.PutBool('enabled',        ComputerUse.Enabled);
@@ -2252,6 +2269,9 @@ begin
       Tmp.PutBool('attach_images',  ComputerUse.AttachImages);
       if ComputerUse.TakeoverPx <> 16 then Tmp.PutInt('takeover_px', ComputerUse.TakeoverPx);
       if ComputerUse.KeepImages <> 2 then Tmp.PutInt('keep_images', ComputerUse.KeepImages);
+      if not ComputerUse.Takeover then Tmp.PutBool('takeover', False);
+      if not ComputerUse.Pointer then Tmp.PutBool('pointer', False);
+      if not ComputerUse.CornerStop then Tmp.PutBool('corner_stop', False);
       Root.PutObject('computer_use', Tmp);
     end;
 
@@ -3190,6 +3210,9 @@ begin
       ComputerUse.KeepImages := Integer(Obj.GetInt('keep_images', ComputerUse.KeepImages));
       if ComputerUse.KeepImages < 1 then ComputerUse.KeepImages := 1;
       if ComputerUse.KeepImages > 8 then ComputerUse.KeepImages := 8;
+      ComputerUse.Takeover   := Obj.GetBool('takeover',    ComputerUse.Takeover);
+      ComputerUse.Pointer    := Obj.GetBool('pointer',     ComputerUse.Pointer);
+      ComputerUse.CornerStop := Obj.GetBool('corner_stop', ComputerUse.CornerStop);
     finally
       Obj.Free;
     end;
