@@ -2522,6 +2522,18 @@ test-mcp-client-e2e: $(BIN)
 	@python3 -I src/tests/mcp_client_e2e.py $(BIN)
 	@python3 -I src/tests/mcp_oauth_e2e.py $(BIN)
 
+# The gateway's /v1/mcp/rpc (and /mcp) passes another MCP server's tools/call
+# result on whole -- every block kind, structuredContent, isError -- with a
+# 5 MB image left out and a note; without --mcp-allow-write its refusal says
+# why (error.data.reason). Then the web UI MCP tab's Try draws those results
+# the way a chat's tool card does, and shows the refusal as what to do.
+.PHONY: test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
+test-mcp-rpc-blocks-e2e: $(BIN)
+	@python3 -I src/tests/mcp_rpc_blocks_e2e.py $(BIN)
+test-webui-mcp-try-e2e: $(BIN)
+	@if command -v node >/dev/null 2>&1; then node src/tests/webui_mcp_try_e2e.js $(BIN); \
+	else echo "  skip: test-webui-mcp-try-e2e needs node"; fi
+
 # Workflow engine: schema parse/validate + topo execution with an injectable
 # tool caller (no live MCP needed) + dotted/[i] selector evaluation.
 test-workflow: | $(BUILDDIR)
@@ -3204,6 +3216,7 @@ test: $(BIN)
 
 TEST_TARGETS += test-file-times
 TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
+TEST_TARGETS += test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
 
 test-all: $(TEST_TARGETS)
 

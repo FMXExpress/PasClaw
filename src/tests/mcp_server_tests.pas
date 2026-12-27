@@ -932,6 +932,140 @@ begin
   end;
 end;
 
+procedure TestNotExposedSaysWhy;
+{ The refusal keeps its -32601 and "tool not exposed: <name>" and says why,
+  with the reason in error.data for a client to act on. }
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  T: TTool;
+  Resp: string;
+begin
+  Reg := TToolRegistry.Create;
+  try
+    RegisterFakeTools(Reg);
+    T := Default(TTool);
+    T.Name := 'agent_board'; T.Description := 'x'; T.Schema := '{"type":"object"}';
+    T.Category := tcReadOnly; T.Handler := ShellHandler;
+    Reg.RegisterAskOutsideAgents(T);
+    Srv := TMCPServerCore.Create(Reg, False, '');
+    try
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":5,"method":"tools/call",' +
+        '"params":{"name":"shell","arguments":{}}}');
+      AssertContains(Resp, '"code":-32601', 'not read-only: -32601 as before');
+      AssertContains(Resp, 'tool not exposed: shell (it is not read-only', 'not read-only: the message says why');
+      AssertContains(Resp, '--mcp-allow-write', 'not read-only: and names the switch');
+      AssertContains(Resp, '"reason":"not_read_only"', 'not read-only: error.data.reason');
+      AssertContains(Resp, '"tool":"shell"', 'not read-only: error.data.tool');
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":6,"method":"tools/call",' +
+        '"params":{"name":"no_such_tool","arguments":{}}}');
+      AssertContains(Resp, '"reason":"unknown"', 'unknown: its reason');
+      AssertContains(Resp, 'tool not exposed: no_such_tool (no tool of that name)', 'unknown: its message');
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":7,"method":"tools/call",' +
+        '"params":{"name":"agent_board","arguments":{}}}');
+      AssertContains(Resp, '"reason":"needs_operator"', 'a standing agent''s tool: its reason');
+      Srv.SetAllowList(['kb_search']);
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":8,"method":"tools/call",' +
+        '"params":{"name":"memory_search","arguments":{}}}');
+      AssertContains(Resp, '"reason":"not_listed"', 'allow-list: its reason');
+    finally
+      Srv.Free;
+    end;
+  finally
+    Reg.Free;
+  end;
+end;
+
+var
+  GRawCalls: Integer = 0;
+  GRawResult: string = '';
+  GRawErr: string = '';
+
+{ A stand-in for the bridge: answers for "srv__blocks" only. }
+function FakeRawCall(const T: TTool; const ArgsJSON: string;
+  out ResultJSON, ErrMsg: string): Boolean;
+begin
+  ResultJSON := '';
+  ErrMsg := '';
+  Result := T.Name = 'srv__blocks';
+  if not Result then Exit;
+  Inc(GRawCalls);
+  ResultJSON := GRawResult;
+  ErrMsg := GRawErr;
+  if ArgsJSON = '' then ;
+end;
+
+function NeverHandler(const ArgsJSON: string; out ErrMsg: string): string;
+begin
+  ErrMsg := '';
+  Result := 'RunTool ran (it should not have)';
+  if ArgsJSON = '' then ;
+end;
+
+procedure TestRawResultPassedOn;
+{ Another MCP server's tool: its own result object comes back whole --
+  every block, structuredContent, isError -- not RunTool's text. }
+const
+  RAW = '{"content":[{"type":"text","text":"Found 2"},' +
+        '{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"},' +
+        '{"type":"resource","resource":{"uri":"file:///notes.txt","mimeType":"text/plain","text":"the notes"}},' +
+        '{"type":"resource_link","uri":"https://example.com/item/1","name":"item 1"}],' +
+        '"structuredContent":{"count":2},"isError":true}';
+var
+  Reg: TToolRegistry;
+  Srv: TMCPServerCore;
+  T: TTool;
+  Resp: string;
+begin
+  Reg := TToolRegistry.Create;
+  MCPRawToolCall := FakeRawCall;
+  try
+    RegisterFakeTools(Reg);
+    T := Default(TTool);
+    T.Name := 'srv__blocks'; T.Description := 'x'; T.Schema := '{"type":"object"}';
+    T.Category := tcMutating; T.Handler := NeverHandler;
+    Reg.Register(T);
+    Srv := TMCPServerCore.Create(Reg, True, '');
+    try
+      GRawResult := RAW; GRawErr := 'the tool said so';
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":9,"method":"tools/call",' +
+        '"params":{"name":"srv__blocks","arguments":{"q":1}}}');
+      AssertTrue(GRawCalls = 1, 'raw: called once');
+      AssertNotContains(Resp, 'RunTool ran', 'raw: not through RunTool');
+      AssertContains(Resp, '"result":' + RAW, 'raw: the server''s result, whole and in order');
+      AssertNotContains(Resp, '"resultType"', 'raw: a legacy caller gets no resultType');
+      { the modern era adds its resultType, keeps the rest }
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":10,"method":"tools/call",' +
+        '"params":{"name":"srv__blocks","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}');
+      AssertContains(Resp, '"resultType":"complete"', 'raw modern: resultType added');
+      AssertContains(Resp, '"structuredContent"', 'raw modern: structuredContent kept');
+      { a failure with no result: a tool error, as before }
+      GRawResult := ''; GRawErr := 'mcp[srv] unreachable: down';
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":11,"method":"tools/call",' +
+        '"params":{"name":"srv__blocks","arguments":{}}}');
+      AssertContains(Resp, '"isError":true', 'raw failed: isError');
+      AssertContains(Resp, '[error] mcp[srv] unreachable: down', 'raw failed: its message');
+      { a huge image is left out with a note }
+      GRawResult := '{"content":[{"type":"image","data":"' +
+        StringOfChar('A', 4 * 1024 * 1024 + 8) + '","mimeType":"image/png"}]}';
+      GRawErr := '';
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":12,"method":"tools/call",' +
+        '"params":{"name":"srv__blocks","arguments":{}}}');
+      AssertTrue(Length(Resp) < 4096, 'raw huge: the data is not passed on');
+      AssertContains(Resp, 'left out: larger than the 3.0 MB this route passes on for one block', 'raw huge: a note says why');
+      { any other tool still runs through the registry }
+      Resp := Srv.HandleRequest('{"jsonrpc":"2.0","id":13,"method":"tools/call",' +
+        '"params":{"name":"memory_search","arguments":{"q":"x"}}}');
+      AssertContains(Resp, 'mem-result for q=x', 'other tools: RunTool as before');
+    finally
+      Srv.Free;
+    end;
+  finally
+    MCPRawToolCall := nil;
+    Reg.Free;
+  end;
+end;
+
 begin
   TestInitializeRoundTrip;                  WriteLn('  ok: initialize');
   TestInitializedNotificationHasNoResponse; WriteLn('  ok: initialized notification (no response)');
@@ -954,5 +1088,7 @@ begin
   TestAskAgentBadArgumentsAreToolErrors;    WriteLn('  ok: ask_agent bad arguments are tool errors');
   TestAskAgentAnswersAndNamesItsSession;    WriteLn('  ok: ask_agent answers, names its mcp- session, clamps timeout');
   TestAskAgentHonoursAllowList;             WriteLn('  ok: ask_agent honours the allow list');
+  TestNotExposedSaysWhy;                    WriteLn('  ok: a refusal says why (error.data.reason)');
+  TestRawResultPassedOn;                    WriteLn('  ok: another MCP server''s result passed on whole');
   WriteLn('PASS');
 end.

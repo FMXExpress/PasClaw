@@ -1746,11 +1746,33 @@
   .mcp-tools[open]>summary::before{transform:rotate(45deg)}
   .mcp-tool-list{list-style:none;margin:.45rem 0 0;padding:0;border:1px solid var(--border);border-radius:8px;
     background:var(--surface-2);max-height:20rem;overflow:auto}
-  .mcp-tool-list li{display:grid;grid-template-columns:minmax(8rem,auto) minmax(0,1fr);gap:.15rem 1rem;
+  .mcp-tool-list li{display:grid;grid-template-columns:minmax(8rem,auto) minmax(0,1fr) auto;gap:.15rem 1rem;
     padding:.35rem .7rem;font-size:12.5px;line-height:1.5}
   .mcp-tool-list li+li{border-top:1px solid var(--border)}
-  .mcp-tool-list code{font:12px/1.5 var(--mono);color:var(--text);overflow-wrap:anywhere}
-  .mcp-tool-list span{min-width:0;color:var(--text-2);overflow-wrap:anywhere}
+  .mcp-tool-list li>code{font:12px/1.5 var(--mono);color:var(--text);overflow-wrap:anywhere}
+  .mcp-tool-list li>span{min-width:0;color:var(--text-2);overflow-wrap:anywhere}
+  /* Try: call one tool through /v1/mcp/rpc and draw what it returned the
+     way a chat's tool card does (tool-view.js) */
+  .mcp-try-btn{align-self:start;font:500 11.5px/1 var(--sans);padding:.25rem .55rem;border-radius:6px;cursor:pointer;
+    border:1px solid var(--border);background:var(--surface);color:var(--text-2)}
+  .mcp-try-btn:hover,.mcp-try-btn[aria-expanded=true]{color:var(--text);border-color:var(--border-strong)}
+  .mcp-tool-list:has(.mcp-try){max-height:none}
+  .mcp-try{grid-column:1/-1;margin:.35rem 0 .2rem;display:flex;flex-direction:column;gap:.4rem}
+  .mcp-try label{font-size:11.5px;font-weight:600;color:var(--text-3)}
+  .mcp-try textarea{font:12px/1.5 var(--mono);min-height:4.5rem;resize:vertical;padding:.4rem .55rem;
+    border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}
+  .mcp-try-acts{display:flex;align-items:center;gap:.6rem}
+  .mcp-try-acts button:disabled{opacity:.6;cursor:default}
+  .mcp-try-state{font-size:12px;color:var(--text-3)}
+  .mcp-try-state.err{color:var(--danger)}
+  .mcp-try-out .tool-card{display:block}
+  .mcp-try-out .tool-card .tc-body{border-top:0}
+  .mcp-try-flag{display:inline-block;margin:0 0 .35rem;padding:0 .45rem;border-radius:999px;
+    font:600 10.5px/18px var(--sans);letter-spacing:.03em;text-transform:uppercase;color:var(--danger);background:var(--danger-soft)}
+  .mcp-try-refused{display:flex;gap:.55rem;padding:.55rem .7rem;border:1px solid var(--danger-line);border-radius:8px;
+    background:var(--danger-soft);color:var(--text);font-size:12.5px;line-height:1.5}
+  .mcp-try-refused b{display:block;color:var(--danger)}
+  .mcp-try-refused code{font:12px/1.5 var(--mono)}
   .mcp-empty{display:flex;gap:.9rem;align-items:flex-start;padding:1.2rem 1.25rem}
   .mcp-empty-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;
     border-radius:8px;background:var(--surface-2);color:var(--text-2)}
@@ -1831,6 +1853,7 @@
     .mcp-stat:nth-child(n+3){border-top:1px solid var(--border)}
     .mcp-facts{flex-direction:column}
     .mcp-tool-list li{grid-template-columns:minmax(0,1fr)}
+    .mcp-try-btn{justify-self:start}
     .mcp-empty{flex-direction:column;gap:.7rem}
   }
 
@@ -21739,9 +21762,11 @@ function setupMcpTab() {
     mcpRefresh(false);
   });
   $("#tab-mcp").addEventListener("click", e => {
-    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin],[data-mcp-dir-add],[data-mcp-tools]");
+    const t = e.target.closest("[data-mcp-settings],[data-mcp-retry],[data-mcp-add],[data-mcp-edit],[data-mcp-remove],[data-mcp-signin],[data-mcp-dir-add],[data-mcp-tools],[data-mcp-try],[data-mcp-call]");
     if (!t) return;
-    if (t.matches("[data-mcp-dir-add]")) mcpDirAdd(t.dataset.mcpDirAdd, t);
+    if (t.matches("[data-mcp-try]")) mcpTryToggle(t);
+    else if (t.matches("[data-mcp-call]")) mcpTryCall(t);
+    else if (t.matches("[data-mcp-dir-add]")) mcpDirAdd(t.dataset.mcpDirAdd, t);
     else if (t.matches("[data-mcp-tools]")) mcpRefreshTools(t.dataset.mcpTools, t);
     else if (t.matches("[data-mcp-signin]")) mcpSignIn(t.dataset.mcpSignin);
     else if (t.matches("[data-mcp-settings]")) { e.preventDefault(); mcpOpenSettings(); }
@@ -21827,7 +21852,7 @@ function mcpGroupTools(servers, tools) {
     let desc = String((t && t.description) || "");
     const tag = "[mcp:" + srv + "] ";
     if (desc.startsWith(tag)) desc = desc.slice(tag.length);
-    by.get(srv).push({ name: full.slice(srv.length + 2), full, desc });
+    by.get(srv).push({ name: full.slice(srv.length + 2), full, desc, schema: t && t.schema });
   }
   return by;
 }
@@ -21970,7 +21995,18 @@ function mcpRow(s, st, tools) {
     for (const t of tools) {
       const li = mcpEl("li"), c = mcpEl("code", null, t.name);
       c.title = t.full;
-      li.append(c, mcpEl("span", null, t.desc));
+      li.dataset.tool = t.full;
+      const tr = mcpEl("button", "mcp-try-btn", "Try");
+      tr.type = "button"; tr.dataset.mcpTry = t.full;
+      tr.setAttribute("aria-expanded", "false");
+      tr.setAttribute("aria-label", "Try " + t.full);
+      tr.title = "Call it here, through this gateway's /v1/mcp/rpc, and see what it returns";
+      li.append(c, mcpEl("span", null, t.desc), tr);
+      mcpUI().schemas = mcpUI().schemas || new Map();
+      mcpUI().schemas.set(t.full, t.schema);
+      /* a Try left open survives the list being drawn again */
+      const kept = mcpUI().tries && mcpUI().tries.get(t.full);
+      if (kept) { li.appendChild(kept); tr.setAttribute("aria-expanded", "true"); }
       ul.appendChild(li);
     }
     d.appendChild(ul);
@@ -21978,6 +22014,111 @@ function mcpRow(s, st, tools) {
   }
   row.append(dot, main);
   return row;
+}
+
+/* ===== Try a tool =====
+   Calls one tool through this gateway's own MCP endpoint (POST
+   /v1/mcp/rpc, tools/call) and draws the result the way a chat's tool card
+   does (tvSection, tool-view.js): the server's whole result -- text, JSON,
+   images inline, audio, embedded resources, resource links,
+   structuredContent -- with an isError result marked as the tool's error.
+   The endpoint serves only read-only tools unless the gateway runs with
+   --mcp-allow-write, and every tool another MCP server gives counts as not
+   read-only: its refusal (error.data.reason "not_read_only") is shown as
+   what to do, not as a failure of the page. Arguments start as the
+   schema's required fields. The open panels hang off mcpUI().tries, so a
+   redraw of the list puts them back. */
+function mcpTrySkeleton(schema) {
+  const o = {}, props = (schema && schema.properties) || {};
+  for (const k of (schema && Array.isArray(schema.required) ? schema.required : [])) {
+    const p = props[k] || {}, ty = Array.isArray(p.type) ? p.type[0] : p.type;
+    o[k] = p.default !== undefined ? p.default : Array.isArray(p.enum) && p.enum.length ? p.enum[0] :
+      ty === "integer" || ty === "number" ? 0 : ty === "boolean" ? false : ty === "array" ? [] : ty === "object" ? {} : "";
+  }
+  return JSON.stringify(o, null, 2);
+}
+function mcpTryToggle(btn) {
+  const ui = mcpUI(), full = btn.dataset.mcpTry, li = btn.closest("li");
+  ui.tries = ui.tries || new Map();
+  const open = ui.tries.get(full);
+  if (open) { open.remove(); ui.tries.delete(full); btn.setAttribute("aria-expanded", "false"); return; }
+  const box = mcpEl("div", "mcp-try");
+  const id = "mcp-try-" + Math.random().toString(36).slice(2);
+  const lab = mcpEl("label", null, "Arguments (JSON)");
+  lab.htmlFor = id;
+  const ta = mcpEl("textarea", "mcp-try-args");
+  ta.id = id; ta.spellcheck = false;
+  ta.value = mcpTrySkeleton(ui.schemas && ui.schemas.get(full));
+  const acts = mcpEl("div", "mcp-try-acts"), call = mcpEl("button", "primary", "Call");
+  call.type = "button"; call.dataset.mcpCall = full;
+  const st = mcpEl("span", "mcp-try-state");
+  st.setAttribute("role", "status");
+  acts.append(call, st);
+  box.append(lab, ta, acts, mcpEl("div", "mcp-try-out"));
+  li.appendChild(box);
+  ui.tries.set(full, box);
+  btn.setAttribute("aria-expanded", "true");
+  ta.focus();
+}
+/* What a refusal says to do, by its reason. */
+function mcpTryRefusal(full, e) {
+  const box = mcpEl("div", "mcp-try-refused"), txt = mcpEl("div");
+  box.innerHTML = icon("alert");
+  const reason = e && e.data && e.data.reason;
+  if (reason === "not_read_only") {
+    txt.appendChild(mcpEl("b", null, "This gateway serves only read-only tools over MCP."));
+    txt.append("Every tool another MCP server gives counts as not read-only, so ", mcpEl("code", null, full),
+      " is not served here. Start the gateway with ", mcpEl("code", null, "--mcp-allow-write"),
+      " to call it from this page. A chat can use it either way.");
+  } else {
+    txt.appendChild(mcpEl("b", null, "The gateway refused the call."));
+    txt.appendChild(mcpEl("span", null, String((e && e.message) || "error")));
+  }
+  box.appendChild(txt);
+  return box;
+}
+async function mcpTryCall(btn) {
+  const full = btn.dataset.mcpCall, box = btn.closest(".mcp-try");
+  const ta = box.querySelector("textarea"), st = box.querySelector(".mcp-try-state"), out = box.querySelector(".mcp-try-out");
+  let args;
+  try { args = JSON.parse(ta.value.trim() || "{}"); } catch (e) { args = undefined; }
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    st.textContent = "The arguments must be a JSON object."; st.classList.add("err"); return;
+  }
+  st.classList.remove("err");
+  st.textContent = "Calling…";
+  btn.disabled = true;
+  out.textContent = "";
+  const t0 = Date.now();
+  try {
+    const r = await gwFetch("/v1/mcp/rpc", { method: "POST", noPrompt: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name: full, arguments: args } }) });
+    let j = null;
+    try { j = await r.json(); } catch {}
+    const secs = ((Date.now() - t0) / 1000).toFixed(1) + " s";
+    if (j && j.error) {
+      st.textContent = "Refused (" + secs + ").";
+      st.classList.add("err");
+      out.appendChild(mcpTryRefusal(full, j.error));
+    } else if (j && j.result) {
+      const res = j.result, bad = !!res.isError;
+      st.textContent = (bad ? "The tool reported an error" : "Done") + " (" + secs + ").";
+      st.classList.toggle("err", bad);
+      const card = mcpEl("div", "tool-card mcp-try-card" + (bad ? " err" : ""));
+      const body = mcpEl("div", "tc-body");
+      /* the whole result, drawn by the chat's tool view; Raw has it as it came */
+      body.innerHTML = (bad ? '<span class="mcp-try-flag" title="The result has isError: true">tool error</span>' : "") +
+        tvSection("result", JSON.stringify(res), "result");
+      card.appendChild(body);
+      out.appendChild(card);
+    } else {
+      st.textContent = "Couldn't call it (HTTP " + r.status + ").";
+      st.classList.add("err");
+    }
+  } catch (e) {
+    st.textContent = "Couldn't reach the gateway.";
+    st.classList.add("err");
+  } finally { btn.disabled = false; }
 }
 
 /* ===== OAuth sign-in =====
