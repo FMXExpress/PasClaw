@@ -144,11 +144,13 @@ def main():
         print("  ok: nested arguments go through the form unchanged")
 
         # 2. Invoke as Studio does. The gateway hands an MCP server's answer
-        #    on as its text blocks (a picture, a resource or a link from the
-        #    server does not come through /v1/mcp/rpc): one text card.
+        #    on whole (#812): text, JSON, picture, resource and link, each
+        #    drawn as its own card.
         st, text = call(port, "blk__blocks", sent)
         out = view(viewer, home, "result", put(home, "r1.json", text), str(st))
-        if out[0] != "headline=The tool answered error=0" or not out[1].startswith("block=text|") \
+        kinds = [l.split("|")[0] for l in out[1:]]
+        if out[0] != "headline=The tool answered in 5 parts error=0" or \
+                kinds != ["block=text", "block=json", "block=image", "block=resource", "block=link"] \
                 or "Found 2 for bugs" not in out[1]:
             fail("invoke through the gateway: %r\n%s" % (out, text[:1500]))
         if '\\"query\\": \\"bugs\\"' not in text:
@@ -178,8 +180,8 @@ def main():
             fail("link block: %r" % out[5])
         print("  ok: text, JSON, picture, resource and link each drawn as their own card")
 
-        #    isError, from the server itself: the gateway's /v1/mcp/rpc hands
-        #    the error's text on as a plain answer today.
+        #    isError, from the server itself and through the gateway, which
+        #    keeps the flag (#812).
         p = subprocess.run([sys.executable, FAKE], input=json.dumps(
             {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
              "params": {"name": "broken", "arguments": {}}}) + "\n",
@@ -190,6 +192,11 @@ def main():
                 or "the backend is down" not in out[1]:
             fail("isError answer: %r\n%s" % (out, text[:800]))
         print("  ok: a tool's isError answer is marked as an error")
+        st, text = call(port, "blk__broken", {})
+        out = view(viewer, home, "result", put(home, "r2b.json", text), str(st))
+        if out[0] != "headline=The tool reported an error error=1" or "the backend is down" not in "".join(out):
+            fail("isError through the gateway: %r\n%s" % (out, text[:800]))
+        print("  ok: an isError answer through /v1/mcp/rpc is marked as an error too")
 
         # 3. Refresh's apply.
         st, text = http(port, "POST", "/v1/mcp/apply", {})
