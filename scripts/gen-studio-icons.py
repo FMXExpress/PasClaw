@@ -740,6 +740,9 @@ GLYPHS = {
     "ThinkToolButton":        web("think"),
     "ThinkOffToolButton":     web("think-off"),
     "ThinkOpenToolButton":    web("think-open"),
+    # the MCP tab: its Raw JSON switch, and a result's link opened
+    "CodeToolButton":         web("code"),
+    "OpenToolButton":         web("vlt-link"),
 }
 
 # Every glyph is drawn in the web's 16 px box -- the whole box, not the
@@ -757,7 +760,7 @@ ICON_LABEL = {"ArrowUpToolButton", "ArrowDownToolButton", "StopToolButton",
               "SlidersToolButton", "ContextToolButton", "ListToolButton",
               "FileToolButton", "ImportToolButton", "ExportToolButton",
               "FitToolButton", "DetailsToolButton", "CheckToolButton",
-              "CloseToolButton", "RefreshToolButton"}
+              "CloseToolButton", "RefreshToolButton", "CodeToolButton"}
 
 
 # The icon + label styles (*iconbutton) are all custom too; MasterDetail.pas

@@ -429,8 +429,11 @@ type
   (* A server as GET /v1/mcp lists it: what config.json says, and what the
      running gateway's connection to it negotiated (State '' when this
      gateway never started it). Apply 'restart': config.json and the
-     running server differ until the gateway restarts. Removed: running,
-     but no longer in config.json. *)
+     running server differ until the gateway restarts; 'pending': until no
+     chat runs (or Refresh asks the gateway to take it up). Removed:
+     running, but no longer in config.json. NeedsAuth: it failed because
+     it wants an OAuth sign-in; SignIn is where one stands ('pending',
+     'done', 'failed', or '' / 'none'), SignInError why the last failed. *)
   TMcpServer = record
     Name: string;
     Cmd: string;
@@ -444,6 +447,9 @@ type
     ServerVersion: string;
     Apply: string;
     Removed: Boolean;
+    NeedsAuth: Boolean;
+    SignIn: string;
+    SignInError: string;
   end;
   TMcpServers = array of TMcpServer;
 
@@ -3081,6 +3087,14 @@ var
   St: string;
 begin
   St := McpStateOf(S);
+  if (St = 'failed') and S.NeedsAuth then
+  begin
+    if S.SignIn = 'pending' then
+      Result := 'Waiting for the sign-in to finish'
+    else
+      Result := 'Needs a sign-in: open it and use Sign in';
+    Exit;
+  end;
   if St = 'failed' then
   begin
     if Trim(S.Error) <> '' then
@@ -3129,14 +3143,27 @@ begin
   St := McpStateOf(S);
   Restart := S.Apply = 'restart';
   A := '';
-  if S.Removed then
+  if S.Removed and (S.Apply = 'pending') then
+    A := 'Removed from config.json. It stops when no chat is running.'
+  else if S.Removed then
     A := 'Removed from config.json. It keeps running until the gateway restarts.'
+  else if S.Apply = 'pending' then
+    A := 'Saved in config.json; applied when no chat is running (Refresh ' +
+      'applies an edit made by hand).'
   else if Restart and (S.State <> '') and not S.Enabled then
     A := 'Turned off in config.json. It keeps running until the gateway restarts.'
   else if Restart and (S.State <> '') then
     A := 'Changed in config.json. It runs as it was started until the gateway restarts.';
   B := '';
-  if St = 'failed' then
+  if (St = 'failed') and S.NeedsAuth then
+  begin
+    if S.SignIn = 'pending' then
+      B := 'Waiting for you to finish signing in, in the browser.'
+    else
+      B := 'It signs in with OAuth: use Sign in below. You sign in on its ' +
+        'own site, and PasClaw keeps the token and connects.';
+  end
+  else if St = 'failed' then
   begin
     B := 'Couldn''t connect.';
     if Trim(S.Error) <> '' then
@@ -3165,7 +3192,7 @@ end;
 function McpSummary(const Servers: TMcpServers; ToolCount: Integer;
   ToolsKnown: Boolean): string;
 var
-  i, Ready, Connecting, Failed, Restart: Integer;
+  i, Ready, Connecting, Failed, Restart, SignIn, Pending: Integer;
   St: string;
 begin
   if Length(Servers) = 0 then
@@ -3174,6 +3201,8 @@ begin
   Connecting := 0;
   Failed := 0;
   Restart := 0;
+  SignIn := 0;
+  Pending := 0;
   for i := 0 to High(Servers) do
   begin
     St := McpStateOf(Servers[i]);
@@ -3181,10 +3210,14 @@ begin
       Inc(Ready)
     else if St = 'connecting' then
       Inc(Connecting)
+    else if (St = 'failed') and Servers[i].NeedsAuth then
+      Inc(SignIn)   { a step to take, not a failure to count }
     else if St = 'failed' then
       Inc(Failed);
     if Servers[i].Apply = 'restart' then
-      Inc(Restart);
+      Inc(Restart)
+    else if Servers[i].Apply = 'pending' then
+      Inc(Pending);
   end;
   Result := CountNoun(Length(Servers), 'server', 'servers');
   if Ready > 0 then
@@ -3193,10 +3226,14 @@ begin
     Result := Result + META_SEP + IntToStr(Connecting) + ' connecting';
   if Failed > 0 then
     Result := Result + META_SEP + IntToStr(Failed) + ' failed';
+  if SignIn > 0 then
+    Result := Result + META_SEP + IntToStr(SignIn) + ' to sign in to';
   if ToolsKnown then
     Result := Result + META_SEP + CountNoun(ToolCount, 'tool', 'tools');
   if Restart > 0 then
     Result := Result + META_SEP + IntToStr(Restart) + ' waiting for a restart';
+  if Pending > 0 then
+    Result := Result + META_SEP + IntToStr(Pending) + ' not applied yet';
 end;
 
 function McpAnyConnecting(const Servers: TMcpServers): Boolean;
@@ -3205,7 +3242,8 @@ var
 begin
   Result := False;
   for i := 0 to High(Servers) do
-    if Servers[i].Enabled and (Servers[i].State = 'connecting') then
+    if Servers[i].Enabled and ((Servers[i].State = 'connecting') or
+      (Servers[i].SignIn = 'pending')) then
       Exit(True);
 end;
 
@@ -3411,7 +3449,7 @@ function McpCatalogNote(RequiresOAuth: Boolean; const Name,
   EnvVar: string): string;
 begin
   if RequiresOAuth then
-    Result := 'Needs pasclaw mcp auth ' + Name + ' once it is added.'
+    Result := 'Signs in with OAuth: once it is added, open it and use Sign in.'
   else if EnvVar <> '' then
     Result := 'Reads its token from $' + EnvVar + ' on the gateway.'
   else

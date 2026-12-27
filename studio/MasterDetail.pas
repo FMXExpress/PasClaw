@@ -17,6 +17,8 @@ uses
   PasClaw.TTS.Windows,   { this computer's own voices, when PasClaw has none }
   PasclawAccessibility, PasclawAccessibilityMac, PasclawAccessibilityLinux,
   PasclawText,
+  PasclawMcpForm,   { the MCP tab's tool form and result blocks, without FMX }
+  PasclawPresets,   { prompt presets in the ini, and base64 }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
@@ -638,8 +640,6 @@ type
     FMcpSchemaPanel: TLayout;
     FMcpSchemaForm: TVertScrollBox;
     FMcpList: TListBox;
-    FMcpResultDetailMemo: TMemo;
-    FMcpResultList: TListBox;
     FMcpResultStatusLabel: TLabel;
     FMcpServerArgsEdit: TEdit;
     FMcpServerCmdEdit: TEdit;
@@ -682,6 +682,29 @@ type
     FMcpEditCmd: string;
     FMcpEditEnv: string;
     FMcpFormNote: string;
+    { The Tool page's form, from the picked tool's schema (PasclawMcpForm):
+      what the fields hold lives there; the controls are drawn from it.
+      Raw JSON shows the same arguments as text, both ways. }
+    FMcpForm: TSfForm;
+    FMcpRawMode: Boolean;
+    FMcpShowProblems: Boolean;
+    FMcpFormNarrow: Boolean;
+    FMcpRawButton: TButton;
+    FMcpToolSearchEdit: TEdit;
+    FMcpToolDescLabel: TLabel;
+    FMcpProblemLabel: TLabel;
+    { the last answer, drawn a block a card }
+    FMcpResultBox: TVertScrollBox;
+    FMcpResult: TMcpResultView;
+    FMcpResultW: Single;
+    { OAuth: Sign in, and the address pasted from another computer }
+    FMcpSignInRow: TLayout;
+    FMcpSignInButton: TButton;
+    FMcpSignInPasteEdit: TEdit;
+    FMcpSignInPasteButton: TButton;
+    FMcpServerToolsHeader: TLabel;
+    FMcpServerToolsList: TListBox;
+    FPresetRenameButton: TButton;
     FLoadingChatParams: Boolean;
     FParamsResetButton: TButton;
     FParamsSummaryLabel: TLabel;
@@ -1390,6 +1413,8 @@ type
     procedure CronRemoveClick(Sender: TObject);
     procedure CronSaveClick(Sender: TObject);
     procedure DeletePresetClick(Sender: TObject);
+    procedure RenamePresetClick(Sender: TObject);
+    procedure SelectPreset(const Name: string);
     procedure DeleteSessionClick(Sender: TObject);
     procedure EndpointRunClick(Sender: TObject);
     function EncodeIniText(const Value: string): string;
@@ -1535,11 +1560,9 @@ type
     procedure ModeClick(Sender: TObject);
     procedure ModelComboChange(Sender: TObject);
     procedure McpRefreshClick(Sender: TObject);
-    procedure McpSchemaApplyClick(Sender: TObject);
     procedure McpServerClearClick(Sender: TObject);
     procedure McpServerLoadFromJson(const JsonText: string);
     procedure McpResultCopyClick(Sender: TObject);
-    procedure McpResultSelect(Sender: TObject);
     procedure McpRenderInvokeResult(const JsonText: string; Status: Integer);
     procedure McpServerRemoveClick(Sender: TObject);
     procedure McpServerSaveClick(Sender: TObject);
@@ -1560,6 +1583,33 @@ type
     procedure McpRefreshToolsClick(Sender: TObject);
     function McpFindServer(const Name: string; out S: TMcpServer): Boolean;
     function McpTabShown: Boolean;
+    procedure McpRenderForm;
+    function McpFieldRow(AParent: TFmxObject; F: TSfField; LabelW,
+      H: Single): TLayout;
+    function McpFieldProblem(AParent: TFmxObject; F: TSfField): Single;
+    function McpAddField(AParent: TFmxObject; F: TSfField; LabelW: Single): Single;
+    function McpFieldOf(Sender: TObject): TSfField;
+    procedure McpFieldTextChange(Sender: TObject);
+    procedure McpFieldCheckChange(Sender: TObject);
+    procedure McpFieldEnumChange(Sender: TObject);
+    procedure McpFieldVariantChange(Sender: TObject);
+    procedure McpFieldAddClick(Sender: TObject);
+    procedure McpFieldRemoveClick(Sender: TObject);
+    procedure McpFormResize(Sender: TObject);
+    procedure McpRawToggleClick(Sender: TObject);
+    procedure McpSetRawMode(Raw: Boolean);
+    procedure McpShowProblem(const Text: string);
+    procedure McpToolSearchChange(Sender: TObject);
+    procedure McpCopyText(const Text, What: string);
+    procedure McpResultBlockCopyClick(Sender: TObject);
+    procedure McpResultBlockOpenClick(Sender: TObject);
+    procedure McpAddResultBlock(const B: TMcpBlock; Index: Integer);
+    procedure McpDrawResult;
+    procedure McpResultResize(Sender: TObject);
+    procedure McpSignInClick(Sender: TObject);
+    procedure McpSignInPasteClick(Sender: TObject);
+    procedure McpRefreshSignIn;
+    procedure McpServerToolPick(Sender: TObject);
     function McpPutServers(const Base, Token, SessionId: string;
       const Change: TProc<TJSONArray, TJSONArray>; out Connected,
       Restart: TArray<string>; out SavedText: string): string;
@@ -2407,14 +2457,14 @@ const
      equivalent and must not be trusted when no book is loaded.
      scripts/gen-studio-icons.py --check verifies this list against the
      generator's own CUSTOM set, so the two cannot drift. *)
-  PASCLAW_ONLY_LOOKUPS: array[0..34] of string = (
+  PASCLAW_ONLY_LOOKUPS: array[0..36] of string = (
     'attachtoolbutton', 'backgroundtoolbutton', 'checktoolbutton', 'closetoolbutton',
-    'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
+    'codetoolbutton', 'collapsetoolbutton', 'computertoolbutton', 'contexttoolbutton',
     'efforttoolbutton',
     'expandtoolbutton', 'exporttoolbutton', 'filetoolbutton',
     'fittoolbutton', 'importtoolbutton', 'keytoolbutton',
     'linkedtoolbutton', 'listtoolbutton', 'menutoolbutton',
-    'mictoolbutton', 'minibartoolbutton', 'moontoolbutton',
+    'mictoolbutton', 'minibartoolbutton', 'moontoolbutton', 'opentoolbutton',
     'pintoolbutton', 'redotoolbutton', 'sidebartoolbutton', 'sliderstoolbutton',
     'speakerdroidtoolbutton', 'speakerofftoolbutton', 'speakertonestoolbutton',
     'speakertoolbutton', 'suntoolbutton',
@@ -3850,6 +3900,7 @@ destructor TMasterDetailForm.Destroy;
 begin
   { the schema pages' rows and pages: plain objects; the controls are the form's }
   FreeAndNil(FSplits);
+  FreeAndNil(FMcpForm);
   FreeAndNil(FTabIntros);
   FreeAndNil(FWrapRows);
   FreeAndNil(FFlex);
@@ -7035,10 +7086,6 @@ begin
     FMcpRightPane.Align := TAlignLayout.Client;
   if FMcpSchemaPanel <> nil then
     FMcpSchemaPanel.Align := TAlignLayout.Client;
-  if FMcpArgsPanel <> nil then
-    FMcpArgsPanel.Height := IfThen(Narrow, 116, 150);
-  if FMcpResultDetailMemo <> nil then
-    FMcpResultDetailMemo.Height := IfThen(Narrow, 82, 110);
   if FMemoryBackendCombo <> nil then
     FMemoryBackendCombo.Width := IfThen(Narrow, 96, IfThen(Compact, 118, 132));
   if FMemoryRerankModelEdit <> nil then
@@ -7115,14 +7162,9 @@ begin
     FMcpServerEnabledCheck.Width := IfThen(Narrow, 70, 82);
   if FMcpPanel <> nil then
     FMcpPanel.Align := TAlignLayout.Client;
-  if FMcpSchemaPanel <> nil then
-    FMcpSchemaPanel.Height := IfThen(Narrow, 132, IfThen(Compact, 146, 156));
-  if FMcpArgsPanel <> nil then
-    FMcpArgsPanel.Height := IfThen(Narrow, 108, IfThen(Compact, 122, 132));
-  if FMcpResultPanel <> nil then
-    FMcpResultPanel.Height := IfThen(Narrow, 156, IfThen(Compact, 164, 176));
-  if FMcpResultDetailMemo <> nil then
-    FMcpResultDetailMemo.Height := IfThen(Narrow, 86, IfThen(Compact, 104, 128));
+  { the Tool page's form and Raw JSON, and the Result page, fill their
+    tab (one of the two at a time); the form's labels narrow on its own
+    resize (McpFormResize) }
   if FRelayUrlEdit <> nil then
     FRelayUrlEdit.Width := IfThen(Narrow, 170, IfThen(Compact, 230, 300));
   if FRelayShowTokenButton <> nil then
@@ -9032,6 +9074,19 @@ begin
   FPresetSaveButton.OnClick := SavePresetClick;
   SetControlMargins(FPresetSaveButton, GAP_XS, 0, 0, 0);
 
+  { Rename: the picked preset under the name typed below }
+  FPresetRenameButton := TButton.Create(Self);
+  FPresetRenameButton.Parent := Row;
+  FPresetRenameButton.Position.X := 10000;
+  FPresetRenameButton.Align := TAlignLayout.Right;
+  FPresetRenameButton.Width := ButtonFitW(70, Ceil(MeasuredWidth('Rename', 12.5)),
+    BTN_TEXT_PAD);
+  FPresetRenameButton.Text := 'Rename';
+  FPresetRenameButton.Hint := 'Rename the selected preset to the name typed below';
+  FPresetRenameButton.ShowHint := True;
+  FPresetRenameButton.OnClick := RenamePresetClick;
+  SetControlMargins(FPresetRenameButton, GAP_XS, 0, 0, 0);
+
   FPresetDeleteButton := TButton.Create(Self);
   FPresetDeleteButton.Parent := Row;
   FPresetDeleteButton.Position.X := 10000;
@@ -9054,7 +9109,7 @@ begin
   StackTop(FPresetNameEdit);
   FPresetNameEdit.Align := TAlignLayout.Top;
   FPresetNameEdit.Height := FIELD_H;
-  FPresetNameEdit.TextPrompt := 'Name to save it under';
+  FPresetNameEdit.TextPrompt := 'Name to save it under, or its new name';
   SetControlMargins(FPresetNameEdit, 0, GAP_XS, 0, 0);
 
   Row := TopRow(FChatParamsLayout, FIELD_H, GAP_M);
@@ -12489,6 +12544,52 @@ begin
   StyleLabel(FMcpServerNoteLabel, UI_MUTED, TXT_BODY, False);
   SetControlMargins(FMcpServerNoteLabel, 0, 0, 0, GAP_S);
 
+  { OAuth, as the web's: Sign in opens the server's own sign-in page in the
+    browser, and the gateway takes the answer on its loopback address. A
+    browser on another computer cannot reach that address: its page ends
+    on one that does not load, which pasted here finishes the sign-in.
+    Shown for a server waiting for one (McpRefreshSignIn). }
+  FMcpSignInRow := TLayout.Create(Self);
+  FMcpSignInRow.Parent := ServerTab;
+  StackTop(FMcpSignInRow);
+  FMcpSignInRow.Align := TAlignLayout.Top;
+  FMcpSignInRow.Height := ROW_BAR;
+  FMcpSignInRow.Visible := False;
+  SetControlMargins(FMcpSignInRow, 0, 0, 0, GAP_S);
+
+  FMcpSignInButton := TButton.Create(Self);
+  FMcpSignInButton.Parent := FMcpSignInRow;
+  FMcpSignInButton.Align := TAlignLayout.Left;
+  FMcpSignInButton.Text := 'Sign in';
+  FMcpSignInButton.Width := ButtonFitW(BTN_W_M,
+    Ceil(MeasuredWidth('Open the sign-in page', 12.5)), BTN_TEXT_PAD);
+  FMcpSignInButton.Hint := 'Open its sign-in page in your browser. PasClaw ' +
+    'keeps the token and connects it.';
+  FMcpSignInButton.ShowHint := True;
+  FMcpSignInButton.TagString := 'noicon';
+  FMcpSignInButton.OnClick := McpSignInClick;
+  StyleButton(FMcpSignInButton, True);
+  SetControlMargins(FMcpSignInButton, 0, 0, GAP_S, 0);
+
+  FMcpSignInPasteButton := TButton.Create(Self);
+  FMcpSignInPasteButton.Parent := FMcpSignInRow;
+  FMcpSignInPasteButton.Align := TAlignLayout.Right;
+  FMcpSignInPasteButton.Text := 'Use this address';
+  FMcpSignInPasteButton.Width := ButtonFitW(BTN_W_L,
+    Ceil(MeasuredWidth('Use this address', 12.5)), BTN_TEXT_PAD);
+  FMcpSignInPasteButton.Hint := 'Finish a sign-in made in a browser on ' +
+    'another computer: the address its page ended on';
+  FMcpSignInPasteButton.ShowHint := True;
+  FMcpSignInPasteButton.TagString := 'noicon';
+  FMcpSignInPasteButton.OnClick := McpSignInPasteClick;
+  SetControlMargins(FMcpSignInPasteButton, GAP_S, 0, 0, 0);
+
+  FMcpSignInPasteEdit := TEdit.Create(Self);
+  FMcpSignInPasteEdit.Parent := FMcpSignInRow;
+  FMcpSignInPasteEdit.Align := TAlignLayout.Client;
+  FMcpSignInPasteEdit.TextPrompt := 'Signed in on another computer? Paste the ' +
+    'address its page ended on (http://127.0.0.1:' + TEXT_ELLIPSIS + ')';
+
   { The pasclaw.dev MCP directory, and Refresh beside it: the gateway keeps
     the list for hours, so a server added there since shows after it. }
   Row := TLayout.Create(Self);
@@ -12585,6 +12686,23 @@ begin
   Btn.ShowHint := True;
   Btn.OnClick := McpRefreshToolsClick;
 
+  { its tools, as the web lists them under each server: a pick opens it
+    on the Tool page }
+  FMcpServerToolsList := TListBox.Create(Self);
+  FMcpServerToolsList.Parent := ServerTab;
+  FMcpServerToolsList.Align := TAlignLayout.Bottom;
+  FMcpServerToolsList.Height := 132;
+  FMcpServerToolsList.OnChange := McpServerToolPick;
+  SetControlMargins(FMcpServerToolsList, 0, GAP_XS, 0, 0);
+  FMcpServerToolsHeader := TLabel.Create(Self);
+  FMcpServerToolsHeader.Parent := ServerTab;
+  FMcpServerToolsHeader.Align := TAlignLayout.Bottom;
+  FMcpServerToolsHeader.Height := ROW_TEXT;
+  FMcpServerToolsHeader.Text := 'Its tools';
+  FMcpServerToolsHeader.TextSettings.VertAlign := TTextAlign.Center;
+  StyleLabel(FMcpServerToolsHeader, UI_CHROME_TEXT, TXT_BODY, True);
+  SetControlMargins(FMcpServerToolsHeader, 0, GAP_S, 0, 0);
+
   AddSectionHeader(ServerTab, 'Environment variables');
 
   FMcpServerEnvMemo := TMemo.Create(Self);
@@ -12599,8 +12717,10 @@ begin
   ToolTab.Parent := Tabs;
   ToolTab.Text := 'Tool';
 
+  { The tool, a search over the tools beside it, Raw JSON and Invoke. }
   Row := TLayout.Create(Self);
   Row.Parent := ToolTab;
+  StackTop(Row);
   Row.Align := TAlignLayout.Top;
   Row.Height := ROW_BAR;
   SetControlMargins(Row, 0, GAP_S, 0, 0);
@@ -12610,33 +12730,78 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_M;
   Btn.Text := 'Invoke';
+  Btn.Hint := 'Call the tool with these arguments (tools/call). The form is ' +
+    'checked first.';
+  Btn.ShowHint := True;
+  Btn.TagString := 'noicon';
   Btn.OnClick := McpToolInvokeClick;
+  StyleButton(Btn, True);
   SetControlMargins(Btn, GAP_S, 0, 0, 0);
 
-  Btn := TButton.Create(Self);
-  Btn.Parent := Row;
-  Btn.Align := TAlignLayout.Right;
-  Btn.Width := 118;
-  Btn.Text := 'Apply Form';
-  Btn.OnClick := McpSchemaApplyClick;
-  SetControlMargins(Btn, GAP_S, 0, 0, 0);
+  FMcpRawButton := TButton.Create(Self);
+  FMcpRawButton.Parent := Row;
+  FMcpRawButton.Align := TAlignLayout.Right;
+  FMcpRawButton.Width := ButtonFitW(BTN_W_L,
+    Ceil(MeasuredWidth('Raw JSON', 12.5)), ICON_LABEL_ROOM);
+  FMcpRawButton.TagString := 'noicon';
+  FMcpRawButton.ShowHint := True;
+  FMcpRawButton.OnClick := McpRawToggleClick;
+  SetControlMargins(FMcpRawButton, GAP_S, 0, 0, 0);
+
+  FMcpToolSearchEdit := TEdit.Create(Self);
+  FMcpToolSearchEdit.Parent := Row;
+  FMcpToolSearchEdit.Align := TAlignLayout.Left;
+  FMcpToolSearchEdit.Width := 150;
+  FMcpToolSearchEdit.TextPrompt := 'Search tools';
+  FMcpToolSearchEdit.Hint := 'Narrow the list by a tool''s name or description';
+  FMcpToolSearchEdit.ShowHint := True;
+  FMcpToolSearchEdit.OnChangeTracking := McpToolSearchChange;
+  SetControlMargins(FMcpToolSearchEdit, 0, 0, GAP_S, 0);
 
   FMcpToolCombo := TComboBox.Create(Self);
   FMcpToolCombo.Parent := Row;
   FMcpToolCombo.Align := TAlignLayout.Client;
   FMcpToolCombo.OnChange := McpToolChange;
 
+  FMcpToolDescLabel := TLabel.Create(Self);
+  FMcpToolDescLabel.Parent := ToolTab;
+  StackTop(FMcpToolDescLabel);
+  FMcpToolDescLabel.Align := TAlignLayout.Top;
+  FMcpToolDescLabel.Height := 36;
+  FMcpToolDescLabel.WordWrap := True;
+  FMcpToolDescLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpToolDescLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpToolDescLabel.HitTest := True;
+  FMcpToolDescLabel.ShowHint := True;
+  FMcpToolDescLabel.Text := 'Refresh lists the servers'' tools; pick one to fill in its form.';
+  StyleLabel(FMcpToolDescLabel, UI_MUTED, TXT_BODY, False);
+  SetControlMargins(FMcpToolDescLabel, 0, GAP_XS, 0, 0);
+
+  { what stops an Invoke, or a Raw JSON that won't go back into the form }
+  FMcpProblemLabel := TLabel.Create(Self);
+  FMcpProblemLabel.Parent := ToolTab;
+  FMcpProblemLabel.Align := TAlignLayout.Bottom;
+  FMcpProblemLabel.Height := 0;
+  FMcpProblemLabel.Visible := False;
+  FMcpProblemLabel.WordWrap := True;
+  FMcpProblemLabel.TextSettings.VertAlign := TTextAlign.Leading;
+  FMcpProblemLabel.TextSettings.Trimming := TTextTrimming.Character;
+  FMcpProblemLabel.HitTest := True;
+  FMcpProblemLabel.ShowHint := True;
+  StyleLabel(FMcpProblemLabel, UI_WARN, TXT_BODY, False);
+  SetControlMargins(FMcpProblemLabel, 0, GAP_S, 0, 0);
+
+  { Raw JSON and the form take the page in turn (McpSetRawMode) }
   ArgsPanel := TLayout.Create(Self);
   ArgsPanel.Parent := ToolTab;
-  ArgsPanel.Align := TAlignLayout.Bottom;
-  ArgsPanel.Height := 150;
+  ArgsPanel.Align := TAlignLayout.Client;
+  ArgsPanel.Visible := False;
   FMcpArgsPanel := ArgsPanel;
   SetControlMargins(ArgsPanel, 0, GAP_S, 0, 0);
   SetControlPadding(ArgsPanel, 0, 0, 0, 0);
-  AddSectionHeader(ArgsPanel, 'Arguments JSON');
+  AddSectionHeader(ArgsPanel, 'Arguments as JSON');
 
   FMcpToolArgsMemo := TMemo.Create(Self);
-
   UseCodeFont(FMcpToolArgsMemo);
   FMcpToolArgsMemo.Parent := ArgsPanel;
   FMcpToolArgsMemo.Align := TAlignLayout.Client;
@@ -12649,11 +12814,12 @@ begin
   FMcpSchemaPanel := SchemaPanel;
   SetControlMargins(SchemaPanel, 0, GAP_S, 0, 0);
   SetControlPadding(SchemaPanel, 0, 0, 0, 0);
-  AddSectionHeader(SchemaPanel, 'Tool form');
 
   FMcpSchemaForm := TVertScrollBox.Create(Self);
   FMcpSchemaForm.Parent := SchemaPanel;
   FMcpSchemaForm.Align := TAlignLayout.Client;
+  FMcpSchemaForm.OnResize := McpFormResize;
+  McpSetRawMode(False);
 
   ResultTab := TTabItem.Create(Self);
   ResultTab.Parent := Tabs;
@@ -12675,30 +12841,28 @@ begin
   Btn.Align := TAlignLayout.Right;
   Btn.Width := BTN_W_S;
   Btn.Text := 'Copy';
+  Btn.Hint := 'Copy the whole answer';
   Btn.OnClick := McpResultCopyClick;
 
   FMcpResultStatusLabel := TLabel.Create(Self);
   FMcpResultStatusLabel.Parent := Row;
   FMcpResultStatusLabel.Align := TAlignLayout.Client;
-  FMcpResultStatusLabel.Text := 'MCP invoke result';
+  FMcpResultStatusLabel.Text := 'No answer yet';
   FMcpResultStatusLabel.TextSettings.VertAlign := TTextAlign.Center;
+  FMcpResultStatusLabel.TextSettings.Trimming := TTextTrimming.Character;
   StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
 
-  FMcpResultDetailMemo := TMemo.Create(Self);
-  FMcpResultDetailMemo.Parent := ResultPanel;
-  FMcpResultDetailMemo.Align := TAlignLayout.Bottom;
-  FMcpResultDetailMemo.Height := 128;
-  FMcpResultDetailMemo.ReadOnly := True;
-  FMcpResultDetailMemo.WordWrap := True;
-  FMcpResultDetailMemo.Lines.Text := 'Invoke a tool to inspect its result.';
-  SetControlMargins(FMcpResultDetailMemo, 0, GAP_S, 0, 0);
-
-  FMcpResultList := TListBox.Create(Self);
-  FMcpResultList.Parent := ResultPanel;
-  FMcpResultList.Align := TAlignLayout.Client;
-  FMcpResultList.OnChange := McpResultSelect;
-  AddCardListItem(FMcpResultList, 'No result yet',
-    'Invoke a selected MCP tool to see native result cards.', '', 48, False);
+  { a card a block of the answer's content[], as the web's tool view
+    unwraps an MCP result (McpResultView) }
+  FMcpResultBox := TVertScrollBox.Create(Self);
+  FMcpResultBox.Parent := ResultPanel;
+  FMcpResultBox.Align := TAlignLayout.Client;
+  FMcpResultBox.OnResize := McpResultResize;
+  SetControlMargins(FMcpResultBox, 0, GAP_XS, 0, 0);
+  FMcpResult.IsError := False;
+  FMcpResult.Headline := '';
+  SetLength(FMcpResult.Blocks, 0);
+  McpDrawResult;
 
   { While a server is connecting, the tab looks again every 3 s. }
   FMcpPollTimer := TTimer.Create(Self);
@@ -27811,10 +27975,13 @@ begin
 end;
 
 procedure TMasterDetailForm.LoadPromptPresets;
+{ [prompt_presets] in studio.ini, through PasclawPresets: a long preset's
+  text is kept in parts (an ini line is read back only to 2 KB on Windows,
+  so a long one came back cut). The web keeps its own presets in the
+  browser, and the gateway has none: they are this computer's. }
 var
   I: Integer;
-  Ini: TIniFile;
-  Names: TStringList;
+  Names: TPresetNames;
 begin
   if FPromptPresetCombo = nil then
     Exit;
@@ -27824,17 +27991,9 @@ begin
   try
     FPromptPresetCombo.Items.Clear;
     FPromptPresetCombo.Items.Add('Preset -');
-    Names := TStringList.Create;
-    Ini := TIniFile.Create(FConfigFile);
-    try
-      Ini.ReadSection('prompt_presets', Names);
-      Names.Sort;
-      for I := 0 to Names.Count - 1 do
-        FPromptPresetCombo.Items.Add(Names[I]);
-    finally
-      Ini.Free;
-      Names.Free;
-    end;
+    Names := PresetNames(FConfigFile);
+    for I := 0 to High(Names) do
+      FPromptPresetCombo.Items.Add(Names[I]);
     FPromptPresetCombo.ItemIndex := 0;
   finally
     FPromptPresetCombo.Items.EndUpdate;
@@ -27843,37 +28002,58 @@ begin
 
   if FPresetDeleteButton <> nil then
     FPresetDeleteButton.Enabled := FPromptPresetCombo.Items.Count > 1;
+  if FPresetRenameButton <> nil then
+    FPresetRenameButton.Enabled := FPromptPresetCombo.Items.Count > 1;
+end;
+
+procedure TMasterDetailForm.SelectPreset(const Name: string);
+{ the list showing Name, without loading it again }
+var
+  Index: Integer;
+begin
+  if FPromptPresetCombo = nil then
+    Exit;
+  Index := FPromptPresetCombo.Items.IndexOf(Name);
+  FPromptPresetCombo.OnChange := nil;
+  try
+    if Index >= 0 then
+      FPromptPresetCombo.ItemIndex := Index
+    else
+      FPromptPresetCombo.ItemIndex := 0;
+  finally
+    FPromptPresetCombo.OnChange := PromptPresetChange;
+  end;
 end;
 
 procedure TMasterDetailForm.PromptPresetChange(Sender: TObject);
 var
-  EncodedText: string;
-  Ini: TIniFile;
   Name: string;
+  Text: string;
 begin
   if (FPromptPresetCombo = nil) or (FPromptPresetCombo.ItemIndex <= 0) or
     (FPromptPresetCombo.ItemIndex >= FPromptPresetCombo.Items.Count) then
     Exit;
 
   Name := FPromptPresetCombo.Items[FPromptPresetCombo.ItemIndex];
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    EncodedText := Ini.ReadString('prompt_presets', Name, '');
-  finally
-    Ini.Free;
+  if not PresetRead(FConfigFile, Name, Text) then
+  begin
+    SetStatus('preset not found: ' + Name);
+    LoadPromptPresets;
+    Exit;
   end;
-
-  FSystemMemo.Lines.Text := DecodeIniText(EncodedText);
+  FSystemMemo.Lines.Text := Text;
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := Name;
   SetStatus('loaded preset: ' + Name);
 end;
 
 procedure TMasterDetailForm.SavePresetClick(Sender: TObject);
+{ The system prompt above under the name typed, or the picked preset's:
+  a name already there in any case is replaced, and says so. }
 var
-  Ini: TIniFile;
   Name: string;
-  Index: Integer;
+  Problem: string;
+  Replaced: Boolean;
 begin
   Name := '';
   if FPresetNameEdit <> nil then
@@ -27884,33 +28064,63 @@ begin
 
   if Name = '' then
   begin
-    SetStatus('preset name required');
+    SetStatus('preset name required: type one in the box under the list');
     Exit;
   end;
 
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    Ini.WriteString('prompt_presets', Name,
-      EncodeIniText(FSystemMemo.Lines.Text));
-  finally
-    Ini.Free;
+  Problem := PresetSave(FConfigFile, Name, FSystemMemo.Lines.Text, Replaced);
+  if Problem <> '' then
+  begin
+    SetStatus('preset not saved: ' + Problem);
+    Exit;
   end;
 
   LoadPromptPresets;
-  if FPromptPresetCombo <> nil then
-  begin
-    Index := FPromptPresetCombo.Items.IndexOf(Name);
-    if Index >= 0 then
-      FPromptPresetCombo.ItemIndex := Index;
-  end;
+  SelectPreset(Name);
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := Name;
-  SetStatus('saved preset: ' + Name);
+  if Replaced then
+    SetStatus('saved preset: ' + Name + ' (replaced)')
+  else
+    SetStatus('saved preset: ' + Name);
+end;
+
+procedure TMasterDetailForm.RenamePresetClick(Sender: TObject);
+{ The picked preset under the name in the box below, keeping its text. }
+var
+  NewName: string;
+  OldName: string;
+  Problem: string;
+begin
+  OldName := '';
+  if (FPromptPresetCombo <> nil) and (FPromptPresetCombo.ItemIndex > 0) then
+    OldName := FPromptPresetCombo.Items[FPromptPresetCombo.ItemIndex];
+  if OldName = '' then
+  begin
+    SetStatus('pick the preset to rename first');
+    Exit;
+  end;
+  NewName := '';
+  if FPresetNameEdit <> nil then
+    NewName := Trim(FPresetNameEdit.Text);
+  if (NewName = '') or (NewName = OldName) then
+  begin
+    SetStatus('type its new name in the box under the list, then Rename');
+    Exit;
+  end;
+  Problem := PresetRename(FConfigFile, OldName, NewName);
+  if Problem <> '' then
+  begin
+    SetStatus('preset not renamed: ' + Problem);
+    Exit;
+  end;
+  LoadPromptPresets;
+  SelectPreset(NewName);
+  SetStatus('renamed preset: ' + OldName + ' -> ' + NewName);
 end;
 
 procedure TMasterDetailForm.DeletePresetClick(Sender: TObject);
 var
-  Ini: TIniFile;
   Name: string;
 begin
   Name := '';
@@ -27925,13 +28135,11 @@ begin
     Exit;
   end;
 
-  Ini := TIniFile.Create(FConfigFile);
-  try
-    Ini.DeleteKey('prompt_presets', Name);
-  finally
-    Ini.Free;
+  if not PresetDelete(FConfigFile, Name) then
+  begin
+    SetStatus('no preset named ' + Name);
+    Exit;
   end;
-
   LoadPromptPresets;
   if FPresetNameEdit <> nil then
     FPresetNameEdit.Text := '';
@@ -36582,8 +36790,14 @@ procedure TMasterDetailForm.McpRefreshClick(Sender: TObject);
   it, what its connection negotiated) and GET /v1/mcp/tools (the tools
   they registered; without it the rows leave counts out). Only the latest
   load lands. While a server is connecting and this tab is open, it looks
-  again every 3 s. }
+  again every 3 s.
+
+  The Refresh button first asks the gateway to take up config.json as it
+  is (POST /v1/mcp/apply, as the web's Refresh), when it applies changes
+  live: a hand edit to the file is then connected, changed or stopped
+  without a restart. The status line says how that went. }
 var
+  Apply: Boolean;
   Base: string;
   Seq: Integer;
   SessionId: string;
@@ -36594,6 +36808,7 @@ begin
   SessionId := FActiveSessionId;
   Inc(FMcpLoadSeq);
   Seq := FMcpLoadSeq;
+  Apply := (Sender <> nil) and FMcpLiveApply;
   if FMcpPollTimer <> nil then
     FMcpPollTimer.Enabled := False;
   if Sender <> nil then
@@ -36605,6 +36820,8 @@ begin
   TTask.Run(
     procedure
     var
+      ApplyStatus: Integer;
+      ApplyText: string;
       ErrorText: string;
       ResponseText: string;
       Status: Integer;
@@ -36613,6 +36830,19 @@ begin
     begin
       ToolsText := '';
       ToolsStatus := 0;
+      ApplyStatus := 0;
+      ApplyText := '';
+      if Apply then
+        try
+          ApplyText := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/apply',
+            '{}', 'application/json', 'application/json', ApplyStatus);
+        except
+          on E: Exception do
+          begin
+            ApplyStatus := -1;
+            ApplyText := E.Message;
+          end;
+        end;
       try
         ResponseText := HttpText(Base, Token, SessionId, 'GET', '/v1/mcp', '',
           '', 'application/json', Status);
@@ -36632,6 +36862,7 @@ begin
       TThread.Queue(nil,
         procedure
         var
+          ApplyErr: string;
           Arr: TJSONArray;
           I: Integer;
           K: Integer;
@@ -36686,6 +36917,9 @@ begin
                     S.ServerVersion := JsonAsString(Row, 'server_version');
                     S.Apply := JsonAsString(Row, 'apply');
                     S.Removed := JsonAsBool(Row, 'removed');
+                    S.NeedsAuth := JsonAsBool(Row, 'needs_auth');
+                    S.SignIn := JsonAsString(Row, 'sign_in');
+                    S.SignInError := JsonAsString(Row, 'sign_in_error');
                     K := Length(Servers);
                     SetLength(Servers, K + 1);
                     Servers[K] := S;
@@ -36748,7 +36982,28 @@ begin
           if McpAnyConnecting(FMcpServers) and McpTabShown and
             (FMcpPollTimer <> nil) then
             FMcpPollTimer.Enabled := True;
-          SetStatus('MCP servers loaded');
+          if not Apply then
+            SetStatus('MCP servers loaded')
+          else
+          begin
+            ApplyErr := '';
+            if ApplyStatus < 0 then
+            begin
+              ApplyErr := ApplyText;
+              ApplyStatus := 599;
+            end
+            else if not IsHttpOk(ApplyStatus) then
+            begin
+              Root := TJSONObject.ParseJSONValue(ApplyText);
+              try
+                if Root is TJSONObject then
+                  ApplyErr := JsonAsString(TJSONObject(Root), 'error');
+              finally
+                Root.Free;
+              end;
+            end;
+            SetStatus(McpApplyStatusText(ApplyStatus, ApplyErr));
+          end;
         end);
     end);
 end;
@@ -36816,6 +37071,14 @@ begin
           if FMcpTools[J].Server = FMcpServers[I].Name then
             Inc(N);
         Title := FMcpServers[I].Name + META_SEP + McpStateLabel(St);
+        { a server waiting for its OAuth sign-in has not failed: it says so }
+        if McpSignInWanted(FMcpServers[I].State, FMcpServers[I].NeedsAuth) then
+          Title := FMcpServers[I].Name + META_SEP + McpSignInLabel(
+            FMcpServers[I].State, True, FMcpServers[I].SignIn)
+        else if McpSignInLabel(FMcpServers[I].State, FMcpServers[I].NeedsAuth,
+          FMcpServers[I].SignIn) <> '' then
+          Title := Title + META_SEP + McpSignInLabel(FMcpServers[I].State,
+            FMcpServers[I].NeedsAuth, FMcpServers[I].SignIn);
         if FMcpServers[I].Apply = 'restart' then
           Title := Title + META_SEP + 'Restart to apply';
         Item := AddCardListItem(FMcpList, Title,
@@ -36895,12 +37158,18 @@ begin
       if FMcpTools[J].Server = S.Name then
         Inc(N);
     Text := S.Name + META_SEP + McpStateLabel(St);
+    if McpSignInWanted(S.State, S.NeedsAuth) then
+      Text := S.Name + META_SEP + McpSignInLabel(S.State, True, S.SignIn)
+    else if McpSignInLabel(S.State, S.NeedsAuth, S.SignIn) <> '' then
+      Text := Text + META_SEP + McpSignInLabel(S.State, S.NeedsAuth, S.SignIn);
     Facts := McpServerFacts(S);
     if Facts <> '' then
       Text := Text + META_SEP + Facts;
     if FMcpToolsKnown and ((N > 0) or (St = 'ready')) then
       Text := Text + META_SEP + CountNoun(N, 'tool', 'tools');
     Note := McpServerNote(S, FMcpLiveApply);
+    if McpSignInNote(S.Name, S.State, S.NeedsAuth, S.SignIn, S.SignInError) <> '' then
+      Note := McpSignInNote(S.Name, S.State, S.NeedsAuth, S.SignIn, S.SignInError);
     if S.Removed then
       Note := Note + ' There is nothing in config.json to edit.';
     if (St = 'failed') or (S.Apply = 'restart') then
@@ -36912,6 +37181,33 @@ begin
   FMcpServerStateLabel.Hint := Text;
   FMcpServerNoteLabel.Text := Note;
   FMcpServerNoteLabel.Hint := Note;
+  McpRefreshSignIn;
+  { its tools, as the web lists them under the server }
+  if FMcpServerToolsList <> nil then
+  begin
+    FMcpServerToolsList.OnChange := nil;
+    try
+      FMcpServerToolsList.Clear;
+      N := 0;
+      if FMcpEditName <> '' then
+        for J := 0 to High(FMcpTools) do
+          if FMcpTools[J].Server = FMcpEditName then
+          begin
+            Inc(N);
+            AddCardListItem(FMcpServerToolsList, FMcpTools[J].Name,
+              FMcpTools[J].Description, FMcpTools[J].Name, 44, True);
+          end;
+      if N = 0 then
+        SetListMessage(FMcpServerToolsList, IfThen(FMcpEditName = '',
+          'A server''s tools show here once it is saved and connected.',
+          'No tools from this server yet.'));
+    finally
+      FMcpServerToolsList.OnChange := McpServerToolPick;
+    end;
+    if FMcpServerToolsHeader <> nil then
+      FMcpServerToolsHeader.Text := 'Its tools' + IfThen(N > 0,
+        ' (' + IntToStr(N) + ')', '') + META_SEP + 'pick one to try it';
+  end;
 end;
 
 procedure TMasterDetailForm.McpFillToolCombo;
@@ -36928,14 +37224,17 @@ begin
   try
     FMcpToolCombo.Items.Clear;
     for I := 0 to High(FMcpTools) do
-      FMcpToolCombo.Items.Add(FMcpTools[I].Name);
+      if (FMcpToolSearchEdit = nil) or McpToolMatches(FMcpTools[I].Name,
+        FMcpTools[I].Description, FMcpToolSearchEdit.Text) then
+        FMcpToolCombo.Items.Add(FMcpTools[I].Name);
     FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Keep);
     if (FMcpToolCombo.ItemIndex < 0) and (FMcpToolCombo.Items.Count > 0) then
       FMcpToolCombo.ItemIndex := 0;
   finally
     FMcpToolCombo.OnChange := McpToolChange;
   end;
-  if ComboSelectedText(FMcpToolCombo) <> Keep then
+  if (ComboSelectedText(FMcpToolCombo) <> Keep) or
+    ((FMcpForm = nil) and (Keep <> '')) then
     McpToolChange(FMcpToolCombo);
 end;
 
@@ -37819,196 +38118,832 @@ begin
     end);
 end;
 
+const
+  { a field's row on the MCP tab's Tool page }
+  MCP_FIELD_H = 30;
+
 procedure TMasterDetailForm.McpToolChange(Sender: TObject);
-{ The picked tool's form, from its schema (the tools come with each
-  refresh; they no longer stand in for the server list). }
+{ The picked tool's form, from its schema (PasclawMcpForm: nested objects,
+  lists with Add and Remove, choices, required fields and defaults). A tool
+  whose schema names no fields takes its arguments as JSON. }
 var
+  Desc: string;
   I: Integer;
   Name: string;
 begin
   Name := ComboSelectedText(FMcpToolCombo);
-  if Name = '' then
-    Exit;
-  for I := 0 to High(FMcpTools) do
-    if SameText(FMcpTools[I].Name, Name) then
-    begin
-      if FMcpToolArgsMemo <> nil then
-        FMcpToolArgsMemo.Lines.Text := '{}';
-      if FMcpSchemaForm <> nil then
-        BuildSchemaForm(FMcpSchemaForm, FMcpTools[I].Schema, '{}', False);
-      FMcpToolCombo.Hint := FMcpTools[I].Description;
-      Break;
-    end;
+  FreeAndNil(FMcpForm);
+  FMcpShowProblems := False;
+  McpShowProblem('');
+  if FMcpToolArgsMemo <> nil then
+    FMcpToolArgsMemo.Lines.Text := '{}';
+  Desc := '';
+  if Name <> '' then
+    for I := 0 to High(FMcpTools) do
+      if SameText(FMcpTools[I].Name, Name) then
+      begin
+        FMcpForm := TSfForm.Create(FMcpTools[I].Schema);
+        Desc := FMcpTools[I].Description;
+        FMcpToolCombo.Hint := Desc;
+        Break;
+      end;
+  if FMcpToolDescLabel <> nil then
+  begin
+    if Name = '' then
+      FMcpToolDescLabel.Text := 'No tool matches. Refresh lists the servers'' tools.'
+    else if Desc <> '' then
+      FMcpToolDescLabel.Text := Desc
+    else
+      FMcpToolDescLabel.Text := 'This tool has no description.';
+    if (FMcpForm <> nil) and not FMcpForm.HasFields and (Name <> '') then
+      FMcpToolDescLabel.Text := FMcpToolDescLabel.Text + ' Its schema names ' +
+        'no fields: give its arguments as JSON.';
+    FMcpToolDescLabel.Hint := FMcpToolDescLabel.Text;
+  end;
+  McpSetRawMode((FMcpForm = nil) or not FMcpForm.HasFields);
 end;
 
-procedure TMasterDetailForm.McpSchemaApplyClick(Sender: TObject);
+procedure TMasterDetailForm.McpShowProblem(const Text: string);
+{ Under the form: what stops an Invoke, the whole of it on hover }
+begin
+  if FMcpProblemLabel = nil then
+    Exit;
+  FMcpProblemLabel.Text := Text;
+  FMcpProblemLabel.Hint := Text;
+  FMcpProblemLabel.Visible := Text <> '';
+  FMcpProblemLabel.Height := IfThen(Text <> '', 40, 0);
+end;
+
+procedure TMasterDetailForm.McpSetRawMode(Raw: Boolean);
+{ Raw JSON and the form are one set of arguments: going to JSON writes the
+  form out, coming back reads the JSON in (refused, with the reason, when
+  it is not an object). }
 var
-  Obj: TJSONObject;
+  HasForm: Boolean;
+  Problem: string;
+begin
+  HasForm := (FMcpForm <> nil) and FMcpForm.HasFields;
+  if not HasForm then
+    Raw := True;
+  if Raw and HasForm and not FMcpRawMode and (FMcpToolArgsMemo <> nil) then
+    FMcpToolArgsMemo.Lines.Text := JsonPrettyText(FMcpForm.ToJson(nil));
+  if not Raw and FMcpRawMode and (FMcpToolArgsMemo <> nil) then
+  begin
+    if not FMcpForm.LoadJson(FMcpToolArgsMemo.Lines.Text, Problem) then
+    begin
+      McpShowProblem('The JSON can''t go back into the form: ' + Problem);
+      Raw := True;
+    end
+    else
+      McpShowProblem('');
+  end;
+  FMcpRawMode := Raw;
+  if FMcpArgsPanel <> nil then
+    FMcpArgsPanel.Visible := Raw;
+  if FMcpSchemaPanel <> nil then
+    FMcpSchemaPanel.Visible := not Raw;
+  if FMcpRawButton <> nil then
+  begin
+    FMcpRawButton.Enabled := HasForm;
+    FMcpRawButton.StaysPressed := True;
+    FMcpRawButton.IsPressed := Raw and HasForm;
+    if Raw and HasForm then
+      SetIconButton(FMcpRawButton, 'codetoolbutton',
+        'Back to the form (the JSON is read into it)', 'Form')
+    else
+      SetIconButton(FMcpRawButton, 'codetoolbutton',
+        'Show the arguments as raw JSON, to read or edit', 'Raw JSON');
+  end;
+  if not Raw then
+    McpRenderForm;
+end;
+
+procedure TMasterDetailForm.McpRawToggleClick(Sender: TObject);
+begin
+  McpSetRawMode(not FMcpRawMode);
+end;
+
+procedure TMasterDetailForm.McpFormResize(Sender: TObject);
+{ Labels beside the fields, or narrower ones on a narrow pane }
+var
+  Narrow: Boolean;
 begin
   if FMcpSchemaForm = nil then
     Exit;
-  Obj := CollectSchemaForm(FMcpSchemaForm, False);
-  try
-    if FMcpToolArgsMemo <> nil then
-      FMcpToolArgsMemo.Lines.Text := Obj.ToJSON;
-    SetStatus('MCP args updated from form');
-  finally
-    Obj.Free;
+  Narrow := FMcpSchemaForm.Width < 420;
+  if Narrow <> FMcpFormNarrow then
+  begin
+    FMcpFormNarrow := Narrow;
+    if not FMcpRawMode then
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          if not FMcpRawMode then
+            McpRenderForm;
+        end);
   end;
 end;
 
-procedure TMasterDetailForm.McpResultCopyClick(Sender: TObject);
+function TMasterDetailForm.McpFieldOf(Sender: TObject): TSfField;
+begin
+  Result := nil;
+  if (Sender is TFmxObject) and (TFmxObject(Sender).TagObject is TSfField) then
+    Result := TSfField(TFmxObject(Sender).TagObject);
+end;
+
+procedure TMasterDetailForm.McpFieldTextChange(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) then
+    Exit;
+  if Sender is TMemo then
+    FMcpForm.SetText(F, TMemo(Sender).Lines.Text)
+  else if Sender is TEdit then
+    FMcpForm.SetText(F, TEdit(Sender).Text);
+end;
+
+procedure TMasterDetailForm.McpFieldCheckChange(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F <> nil) and (FMcpForm <> nil) and (Sender is TCheckBox) then
+    FMcpForm.SetChecked(F, TCheckBox(Sender).IsChecked);
+end;
+
+procedure TMasterDetailForm.McpFieldEnumChange(Sender: TObject);
+{ the first line is "not set" (or the default's): the choices follow }
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F <> nil) and (FMcpForm <> nil) and (Sender is TComboBox) then
+    FMcpForm.SetEnum(F, TComboBox(Sender).ItemIndex - 1);
+end;
+
+procedure TMasterDetailForm.McpFieldVariantChange(Sender: TObject);
+{ another shape: its fields, drawn once this change has returned }
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) or not (Sender is TComboBox) then
+    Exit;
+  if TComboBox(Sender).ItemIndex = F.VariantIndex then
+    Exit;
+  FMcpForm.SelectVariant(F, TComboBox(Sender).ItemIndex);
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+procedure TMasterDetailForm.McpFieldAddClick(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) then
+    Exit;
+  FMcpForm.AddItem(F);
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+procedure TMasterDetailForm.McpFieldRemoveClick(Sender: TObject);
+var
+  F: TSfField;
+begin
+  F := McpFieldOf(Sender);
+  if (F = nil) or (FMcpForm = nil) or (F.Parent = nil) then
+    Exit;
+  FMcpForm.RemoveItem(F.Parent, F.Index);   { F is gone now }
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpRenderForm;
+    end);
+end;
+
+function TMasterDetailForm.McpFieldRow(AParent: TFmxObject; F: TSfField;
+  LabelW, H: Single): TLayout;
+{ A row: the field's label (its description on hover) and, for a list's
+  item, its Remove at the end. The caller puts the control in the rest. }
+var
+  Btn: TButton;
+  L: TLabel;
+begin
+  Result := TLayout.Create(Self);
+  Result.Parent := AParent;
+  StackTop(Result);
+  Result.Align := TAlignLayout.Top;
+  Result.Height := H;
+  Result.Margins.Bottom := GAP_XS;
+  if (F.Parent <> nil) and (F.Parent.Kind = fkArray) then
+  begin
+    Btn := TButton.Create(Self);
+    Btn.Parent := Result;
+    Btn.Align := TAlignLayout.Right;
+    Btn.Width := ICON_BTN_W;
+    Btn.Height := MCP_FIELD_H;
+    Btn.TagObject := F;
+    Btn.OnClick := McpFieldRemoveClick;
+    SetIconButton(Btn, 'closetoolbutton', 'Remove ' + LowerCase(F.LabelText), 'X');
+    Btn.Margins.Left := GAP_XS;
+    Btn.Margins.Bottom := H - MCP_FIELD_H;
+  end;
+  L := TLabel.Create(Self);
+  L.Parent := Result;
+  L.Align := TAlignLayout.Left;
+  L.Width := LabelW;
+  L.Text := F.LabelText;
+  L.Margins.Right := GAP_S;
+  L.Margins.Bottom := H - MCP_FIELD_H;
+  L.TextSettings.VertAlign := TTextAlign.Center;
+  L.TextSettings.Trimming := TTextTrimming.Character;
+  L.WordWrap := False;
+  L.HitTest := True;
+  L.ShowHint := True;
+  L.Hint := Trim(F.LabelText + sLineBreak + F.Description);
+  StyleLabel(L, UI_TEXT, TXT_BODY, F.Kind in [fkObject, fkArray, fkVariant]);
+end;
+
+function TMasterDetailForm.McpFieldProblem(AParent: TFmxObject;
+  F: TSfField): Single;
+{ the description under a field, then what is wrong with it after a
+  refused Invoke }
+var
+  L: TLabel;
+  Text: string;
+begin
+  Result := 0;
+  Text := '';
+  if FMcpShowProblems and (F.Problem <> '') then
+    Text := F.Problem
+  else if (F.Description <> '') and not (F.Kind in [fkObject, fkArray]) then
+    Text := F.Description;
+  if Text = '' then
+    Exit;
+  L := TLabel.Create(Self);
+  L.Parent := AParent;
+  StackTop(L);
+  L.Align := TAlignLayout.Top;
+  L.Height := ROW_TEXT - 4;
+  L.Text := Text;
+  L.Hint := Text;
+  L.ShowHint := True;
+  L.HitTest := True;
+  ClipLabel(L);
+  L.Margins.Bottom := GAP_XS;
+  if FMcpShowProblems and (F.Problem <> '') then
+    StyleLabel(L, UI_WARN, TXT_CAPTION, False)
+  else
+    StyleLabel(L, UI_MUTED, TXT_CAPTION, False);
+  Result := L.Height + GAP_XS;
+end;
+
+function TMasterDetailForm.McpAddField(AParent: TFmxObject; F: TSfField;
+  LabelW: Single): Single;
+{ One field, and what it holds: its height, for the box it goes in. }
+var
+  Btn: TButton;
+  Check: TCheckBox;
+  Combo: TComboBox;
+  Edit: TEdit;
+  Group: TLayout;
+  GroupH: Single;
+  I: Integer;
+  Memo: TMemo;
+  Row: TLayout;
+begin
+  Result := 0;
+  case F.Kind of
+    fkObject, fkArray:
+      begin
+        if F.Parent <> nil then
+        begin
+          Row := McpFieldRow(AParent, F, LabelW + 200, ROW_TEXT + 6);
+          Result := Row.Height + GAP_XS;
+          if F.Kind = fkArray then
+          begin
+            Btn := TButton.Create(Self);
+            Btn.Parent := Row;
+            Btn.Align := TAlignLayout.Right;
+            Btn.Text := 'Add';
+            Btn.Hint := 'Add an item to ' + F.Title;
+            Btn.ShowHint := True;
+            Btn.TagString := 'noicon';
+            Btn.Width := ButtonFitW(BTN_W_S, Ceil(MeasuredWidth('Add', 12.5)),
+              ICON_LABEL_ROOM);
+            Btn.TagObject := F;
+            Btn.OnClick := McpFieldAddClick;
+            SetIconLabel(Btn, 'addiconbutton', 'Add');
+            Btn.Margins.Left := GAP_XS;
+          end;
+          Result := Result + McpFieldProblem(AParent, F);
+          if F.Description <> '' then
+            Row.Hint := F.Description;
+        end;
+        if Length(F.Children) = 0 then
+        begin
+          if F.Kind = fkArray then
+          begin
+            Row := TLayout.Create(Self);
+            Row.Parent := AParent;
+            StackTop(Row);
+            Row.Align := TAlignLayout.Top;
+            Row.Height := ROW_TEXT - 4;
+            Row.Margins.Left := GAP_M;
+            Row.Margins.Bottom := GAP_XS;
+            with TLabel.Create(Self) do
+            begin
+              Parent := Row;
+              Align := TAlignLayout.Client;
+              Text := 'No items' + IfThen(F.MinItems > 0,
+                Format(' (at least %d)', [F.MinItems]), '') + '. Add puts one in.';
+              StyleLabel(TLabel(Row.Children[Row.ChildrenCount - 1]), UI_MUTED,
+                TXT_CAPTION, False);
+            end;
+            Result := Result + Row.Height + GAP_XS;
+          end;
+          Exit;
+        end;
+        Group := TLayout.Create(Self);
+        Group.Parent := AParent;
+        StackTop(Group);
+        Group.Align := TAlignLayout.Top;
+        if F.Parent <> nil then
+          Group.Margins.Left := GAP_M;
+        GroupH := 0;
+        for I := 0 to High(F.Children) do
+          GroupH := GroupH + McpAddField(Group, F.Children[I],
+            Max(60, LabelW - IfThen(F.Parent <> nil, GAP_M, 0)));
+        Group.Height := GroupH;
+        Result := Result + GroupH;
+      end;
+    fkVariant:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Combo := TComboBox.Create(Self);
+        Combo.Parent := Row;
+        Combo.Align := TAlignLayout.Client;
+        Combo.Margins.Bottom := 0;
+        for I := 0 to High(F.VariantLabels) do
+          Combo.Items.Add(F.VariantLabels[I]);
+        Combo.ItemIndex := F.VariantIndex;
+        Combo.Hint := 'Its shape: the fields below follow the one picked';
+        Combo.ShowHint := True;
+        Combo.TagObject := F;
+        Combo.OnChange := McpFieldVariantChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+        if Length(F.Children) > 0 then
+        begin
+          Group := TLayout.Create(Self);
+          Group.Parent := AParent;
+          StackTop(Group);
+          Group.Align := TAlignLayout.Top;
+          Group.Margins.Left := GAP_M;
+          GroupH := McpAddField(Group, F.Children[0], Max(60, LabelW - GAP_M));
+          Group.Height := GroupH;
+          Result := Result + GroupH;
+        end;
+      end;
+    fkBool:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Check := TCheckBox.Create(Self);
+        Check.Parent := Row;
+        Check.Align := TAlignLayout.Client;
+        Check.IsChecked := F.Checked;
+        if F.DefaultText <> '' then
+          Check.Text := 'Default: ' + F.DefaultText
+        else
+          Check.Text := '';
+        Check.Hint := F.Description;
+        Check.ShowHint := F.Description <> '';
+        Check.TagObject := F;
+        Check.OnChange := McpFieldCheckChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+    fkEnum:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+        Combo := TComboBox.Create(Self);
+        Combo.Parent := Row;
+        Combo.Align := TAlignLayout.Client;
+        if F.DefaultText <> '' then
+          Combo.Items.Add('Not set (default: ' + F.DefaultText + ')')
+        else if F.Required then
+          Combo.Items.Add('Pick one')
+        else
+          Combo.Items.Add('Not set');
+        for I := 0 to High(F.EnumLabels) do
+          Combo.Items.Add(F.EnumLabels[I]);
+        Combo.ItemIndex := F.EnumIndex + 1;
+        Combo.Hint := F.Description;
+        Combo.ShowHint := F.Description <> '';
+        Combo.TagObject := F;
+        Combo.OnChange := McpFieldEnumChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+    fkJson:
+      begin
+        Row := McpFieldRow(AParent, F, LabelW, 72);
+        Memo := TMemo.Create(Self);
+        Memo.Parent := Row;
+        Memo.Align := TAlignLayout.Client;
+        UseCodeFont(Memo);
+        Memo.WordWrap := True;
+        Memo.Lines.Text := F.Text;
+        Memo.TextPrompt := 'JSON';
+        if F.DefaultText <> '' then
+          Memo.TextPrompt := 'Default: ' + F.DefaultText;
+        Memo.Hint := Trim('Any JSON value. ' + F.Description);
+        Memo.ShowHint := True;
+        Memo.TagObject := F;
+        Memo.OnChangeTracking := McpFieldTextChange;
+        Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+      end;
+  else
+    { text, number, whole number }
+    if F.Long then
+    begin
+      Row := McpFieldRow(AParent, F, LabelW, 72);
+      Memo := TMemo.Create(Self);
+      Memo.Parent := Row;
+      Memo.Align := TAlignLayout.Client;
+      Memo.WordWrap := True;
+      Memo.Lines.Text := F.Text;
+      if F.DefaultText <> '' then
+        Memo.TextPrompt := 'Default: ' + F.DefaultText;
+      Memo.Hint := F.Description;
+      Memo.ShowHint := F.Description <> '';
+      Memo.TagObject := F;
+      Memo.OnChangeTracking := McpFieldTextChange;
+    end
+    else
+    begin
+      Row := McpFieldRow(AParent, F, LabelW, MCP_FIELD_H);
+      Edit := TEdit.Create(Self);
+      Edit.Parent := Row;
+      Edit.Align := TAlignLayout.Client;
+      Edit.Text := F.Text;
+      if F.DefaultText <> '' then
+        Edit.TextPrompt := 'Default: ' + F.DefaultText
+      else if F.Kind = fkInteger then
+        Edit.TextPrompt := 'A whole number'
+      else if F.Kind = fkNumber then
+        Edit.TextPrompt := 'A number';
+      Edit.Hint := F.Description;
+      Edit.ShowHint := F.Description <> '';
+      Edit.TagObject := F;
+      Edit.OnChangeTracking := McpFieldTextChange;
+    end;
+    Result := Row.Height + GAP_XS + McpFieldProblem(AParent, F);
+  end;
+end;
+
+procedure TMasterDetailForm.McpRenderForm;
+{ The form drawn again from FMcpForm: after a list's Add or Remove, another
+  shape picked, JSON read in, or a refused Invoke (its problems shown). The
+  old rows go after the event that asked for this, as BuildSchemaForm's. }
+var
+  Doomed: TFmxObject;
+  FocusObj: TFmxObject;
+  Host: TFmxObject;
+  LabelW: Single;
+begin
+  if FMcpSchemaForm = nil then
+    Exit;
+  FocusObj := nil;
+  if Focused <> nil then
+    FocusObj := Focused.GetObject;
+  while (FocusObj <> nil) and (FocusObj <> FMcpSchemaForm) do
+    FocusObj := FocusObj.Parent;
+  if FocusObj = FMcpSchemaForm then
+    Focused := nil;
+  Host := FMcpSchemaForm;
+  if TScrollBoxAccess(FMcpSchemaForm).Content <> nil then
+    Host := TScrollBoxAccess(FMcpSchemaForm).Content;
+  while Host.ChildrenCount > 0 do
+  begin
+    Doomed := Host.Children[0];
+    Doomed.Parent := nil;
+    Doomed.Release;
+  end;
+  if (FMcpForm = nil) or not FMcpForm.HasFields then
+    Exit;
+  FMcpFormNarrow := FMcpSchemaForm.Width < 420;
+  LabelW := IfThen(FMcpFormNarrow, 96, FORM_LABEL_W + 30);
+  McpAddField(FMcpSchemaForm, FMcpForm.Root, LabelW);
+end;
+
+procedure TMasterDetailForm.McpToolSearchChange(Sender: TObject);
+begin
+  McpFillToolCombo;
+end;
+
+procedure TMasterDetailForm.McpCopyText(const Text, What: string);
 var
   Clipboard: IFMXClipboardService;
 begin
-  if (FMcpResultDetailMemo = nil) or (Trim(FMcpResultDetailMemo.Lines.Text) = '') then
+  if Trim(Text) = '' then
   begin
-    SetStatus('no MCP result detail to copy');
+    SetStatus('nothing to copy');
     Exit;
   end;
   if TPlatformServices.Current.SupportsPlatformService(IFMXClipboardService,
     IInterface(Clipboard)) then
   begin
-    Clipboard.SetClipboard(TValue.From<string>(FMcpResultDetailMemo.Lines.Text));
-    SetStatus('MCP result copied');
+    Clipboard.SetClipboard(TValue.From<string>(Text));
+    SetStatus(What + ' copied');
   end
   else
     SetStatus('clipboard service unavailable');
 end;
 
-procedure TMasterDetailForm.McpResultSelect(Sender: TObject);
-var
-  Detail: string;
-  Root: TJSONValue;
-  TextValue: string;
+procedure TMasterDetailForm.McpResultCopyClick(Sender: TObject);
 begin
-  if (FMcpResultList = nil) or (FMcpResultList.Selected = nil) or
-    (FMcpResultDetailMemo = nil) then
+  McpCopyText(McpResultCopyText(FMcpResult), 'MCP result');
+end;
+
+procedure TMasterDetailForm.McpResultBlockCopyClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := StrToIntDef(TFmxObject(Sender).TagString, -1);
+  if (I >= 0) and (I <= High(FMcpResult.Blocks)) then
+    McpCopyText(McpBlockCopyText(FMcpResult.Blocks[I]), 'MCP result part');
+end;
+
+procedure TMasterDetailForm.McpResultBlockOpenClick(Sender: TObject);
+{ http and https only: the address came from a tool }
+var
+  I: Integer;
+begin
+  I := StrToIntDef(TFmxObject(Sender).TagString, -1);
+  if (I < 0) or (I > High(FMcpResult.Blocks)) then
     Exit;
-  Detail := FMcpResultList.Selected.TagString;
-  if Trim(Detail) = '' then
-    Detail := FMcpResultList.Selected.Text;
-  Root := TJSONObject.ParseJSONValue(Detail);
-  try
-    if Root is TJSONObject then
-    begin
-      (* An MCP text content block is the payload the operator actually wants
-         to read. Pretty-printing the whole block buries it in escapes --
-         render the text itself, with the raw block underneath for anything a
-         caller still needs (annotations, mime types). Paren-star delimiters:
-         a JSON example inside a curly-brace comment ends it at the first
-         '}', which is what broke the dcc64 build. *)
-      TextValue := JsonAsString(TJSONObject(Root), 'text');
-      if (TextValue <> '') and
-        SameText(JsonAsString(TJSONObject(Root), 'type'), 'text') then
-        Detail := TextValue + sLineBreak + sLineBreak +
-          '--- raw block ---' + sLineBreak + JsonPretty(Root)
-      else
-        Detail := JsonPretty(Root);
-    end
-    else if Root <> nil then
-      Detail := JsonPretty(Root);
-  finally
-    Root.Free;
+  if McpLinkOpenable(FMcpResult.Blocks[I].Uri) then
+  begin
+    OpenToolImageInBrowser(FMcpResult.Blocks[I].Uri);
+    SetStatus('opened in the browser');
   end;
-  FMcpResultDetailMemo.Lines.Text := Detail;
-  SetStatus('MCP result selected');
+end;
+
+procedure TMasterDetailForm.McpAddResultBlock(const B: TMcpBlock; Index: Integer);
+{ A card: the part's title with Copy (and Open for a web address), then a
+  picture, or its text in a box that wraps. }
+var
+  Bmp: TBitmap;
+  BodyH: Single;
+  Btn: TButton;
+  Bytes: TBytes;
+  Card: TLayout;
+  Head: TLayout;
+  Img: TImage;
+  L: TLabel;
+  Lines: Integer;
+  Memo: TMemo;
+  PerLine: Integer;
+  S: string;
+  Stream: TMemoryStream;
+  Text: string;
+begin
+  Card := TLayout.Create(Self);
+  Card.Parent := FMcpResultBox;
+  StackTop(Card);
+  Card.Align := TAlignLayout.Top;
+  Card.Margins.Bottom := GAP_S;
+  SetControlPadding(Card, GAP_S, GAP_XS, GAP_S, GAP_S);
+  AddPanelChrome(Card, True);
+
+  Head := TLayout.Create(Self);
+  Head.Parent := Card;
+  StackTop(Head);
+  Head.Align := TAlignLayout.Top;
+  Head.Height := ROW_FORM;
+
+  Btn := TButton.Create(Self);
+  Btn.Parent := Head;
+  Btn.Align := TAlignLayout.Right;
+  Btn.Width := BTN_W_S;
+  Btn.TagString := IntToStr(Index);
+  Btn.OnClick := McpResultBlockCopyClick;
+  SetIconButton(Btn, 'actiontoolbutton', 'Copy this part', 'Copy');
+  Btn.TagString := IntToStr(Index);
+  Btn.Margins.Left := GAP_XS;
+
+  if McpLinkOpenable(B.Uri) then
+  begin
+    Btn := TButton.Create(Self);
+    Btn.Parent := Head;
+    Btn.Align := TAlignLayout.Right;
+    Btn.Width := BTN_W_S;
+    Btn.OnClick := McpResultBlockOpenClick;
+    SetIconButton(Btn, 'opentoolbutton', 'Open ' + B.Uri + ' in your browser',
+      'Open');
+    Btn.TagString := IntToStr(Index);
+    Btn.Margins.Left := GAP_XS;
+  end;
+
+  L := TLabel.Create(Self);
+  L.Parent := Head;
+  L.Align := TAlignLayout.Client;
+  S := B.Title;
+  if B.MimeType <> '' then
+    S := S + META_SEP + B.MimeType;
+  if B.Data <> '' then
+    S := S + META_SEP + McpSizeText(McpBase64Size(B.Data));
+  L.Text := S;
+  L.Hint := S;
+  L.ShowHint := True;
+  L.HitTest := True;
+  ClipLabel(L);
+  if B.Kind = mbError then
+    StyleLabel(L, UI_WARN, TXT_BODY, True)
+  else
+    StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, True);
+
+  BodyH := 0;
+  if (B.Kind = mbImage) and Base64DecodeText(B.Data, Bytes) and
+    (Length(Bytes) > 0) then
+  begin
+    Bmp := nil;
+    Stream := TMemoryStream.Create;
+    try
+      Stream.WriteBuffer(Bytes[0], Length(Bytes));
+      Stream.Position := 0;
+      try
+        Bmp := TBitmap.Create;
+        Bmp.LoadFromStream(Stream);
+      except
+        FreeAndNil(Bmp);
+      end;
+    finally
+      Stream.Free;
+    end;
+    if (Bmp <> nil) and (Bmp.Width > 0) then
+    begin
+      Img := TImage.Create(Self);
+      Img.Parent := Card;
+      StackTop(Img);
+      Img.Align := TAlignLayout.Top;
+      Img.WrapMode := TImageWrapMode.Fit;
+      Img.Height := Min(320, Max(24, Bmp.Height));
+      Img.Bitmap.Assign(Bmp);
+      Img.Hint := 'A picture the tool returned';
+      Img.ShowHint := True;
+      BodyH := Img.Height;
+      Bmp.Free;
+    end
+    else
+    begin
+      Bmp.Free;
+      Text := 'The picture could not be shown: its data is not one Studio reads.';
+    end;
+  end
+  else if B.Kind = mbImage then
+    Text := 'The picture''s data is not base64 Studio can read.'
+  else if B.Kind = mbAudio then
+    Text := 'Audio: Studio does not play it here. Copy takes the part as it came.'
+  else
+  begin
+    Text := B.Text;
+    if (B.Kind = mbLink) or ((B.Kind = mbResource) and (Text = '')) then
+      Text := Trim(B.Uri + sLineBreak + B.Text);
+    if Text = '' then
+      Text := B.Raw;
+  end;
+
+  if BodyH = 0 then
+  begin
+    Memo := TMemo.Create(Self);
+    Memo.Parent := Card;
+    StackTop(Memo);
+    Memo.Align := TAlignLayout.Top;
+    Memo.ReadOnly := True;
+    Memo.WordWrap := True;
+    if B.Kind in [mbJson, mbStructured, mbOther] then
+      UseCodeFont(Memo);
+    Memo.Lines.Text := Text;
+    { as tall as its lines, wrapped at the card's width, to a point; a
+      longer one scrolls in itself }
+    PerLine := Max(20, Trunc((FMcpResultBox.Width - 4 * GAP_S - 20) / 7));
+    Lines := 0;
+    for S in Text.Split([#10]) do
+      Inc(Lines, 1 + Length(S) div PerLine);
+    Memo.Height := Min(18, Max(2, Lines)) * 17 + 14;
+    if B.Kind = mbError then
+      Memo.TextSettings.FontColor := LabelInkFor(UI_WARN, FDarkStyleEnabled);
+    BodyH := Memo.Height;
+  end;
+  Card.Height := ROW_FORM + BodyH + GAP_XS + GAP_S;
+end;
+
+procedure TMasterDetailForm.McpDrawResult;
+var
+  Doomed: TFmxObject;
+  Host: TFmxObject;
+  I: Integer;
+  L: TLabel;
+begin
+  if FMcpResultBox = nil then
+    Exit;
+  Host := FMcpResultBox;
+  if TScrollBoxAccess(FMcpResultBox).Content <> nil then
+    Host := TScrollBoxAccess(FMcpResultBox).Content;
+  while Host.ChildrenCount > 0 do
+  begin
+    Doomed := Host.Children[0];
+    Doomed.Parent := nil;
+    Doomed.Release;
+  end;
+  FMcpResultW := FMcpResultBox.Width;
+  if FMcpResultStatusLabel <> nil then
+  begin
+    if FMcpResult.Headline = '' then
+      FMcpResultStatusLabel.Text := 'No answer yet'
+    else
+      FMcpResultStatusLabel.Text := FMcpResult.Headline;
+    FMcpResultStatusLabel.Hint := FMcpResultStatusLabel.Text;
+    if FMcpResult.IsError then
+      StyleLabel(FMcpResultStatusLabel, UI_WARN, TXT_TITLE, True)
+    else
+      StyleLabel(FMcpResultStatusLabel, UI_CHROME_TEXT, TXT_TITLE, True);
+  end;
+  if Length(FMcpResult.Blocks) = 0 then
+  begin
+    L := TLabel.Create(Self);
+    L.Parent := FMcpResultBox;
+    L.Align := TAlignLayout.Top;
+    L.Height := ROW_TEXT * 2;
+    L.WordWrap := True;
+    L.Text := 'Invoke a tool on the Tool page: its answer shows here a part ' +
+      'at a time, pictures as pictures.';
+    StyleLabel(L, UI_MUTED, TXT_BODY, False);
+    Exit;
+  end;
+  for I := 0 to High(FMcpResult.Blocks) do
+    McpAddResultBlock(FMcpResult.Blocks[I], I);
+end;
+
+procedure TMasterDetailForm.McpResultResize(Sender: TObject);
+{ the text boxes' heights follow the width they wrap at }
+begin
+  if (FMcpResultBox = nil) or (Abs(FMcpResultBox.Width - FMcpResultW) < 60) then
+    Exit;
+  FMcpResultW := FMcpResultBox.Width;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      McpDrawResult;
+    end);
 end;
 
 procedure TMasterDetailForm.McpRenderInvokeResult(const JsonText: string;
   Status: Integer);
-var
-  Arr: TJSONArray;
-  Detail: string;
-  I: Integer;
-  Obj: TJSONObject;
-  ResultObj: TJSONObject;
-  Root: TJSONValue;
-  Row: TJSONObject;
-  Title: string;
-  Value: TJSONValue;
+{ The answer to tools/call, a part a card (McpResultView): text, JSON,
+  pictures, resources and links, with a tool's own error marked. }
 begin
-  if FMcpResultList = nil then
-    Exit;
   if FMcpTabs <> nil then
     FMcpTabs.TabIndex := 2;
-  FMcpResultList.Clear;
-  if FMcpResultStatusLabel <> nil then
-    FMcpResultStatusLabel.Text := 'MCP invoke result - HTTP ' + Status.ToString;
-
-  Root := TJSONObject.ParseJSONValue(JsonText);
-  try
-    if not (Root is TJSONObject) then
-    begin
-      AddCardListItem(FMcpResultList, 'MCP response', Copy(Trim(JsonText), 1, 220),
-        JsonText, 52, False);
-      Exit;
-    end;
-
-    Obj := TJSONObject(Root);
-    Value := Obj.GetValue('error');
-    if Value is TJSONObject then
-    begin
-      Row := TJSONObject(Value);
-      Detail := JsonAsString(Row, 'message');
-      if Detail = '' then
-        Detail := JsonPretty(Row);
-      AddCardListItem(FMcpResultList, 'Tool error', Copy(Detail, 1, 220),
-        JsonPretty(Row), 58, False);
-    end
-    else
-    begin
-      Value := Obj.GetValue('result');
-      if Value is TJSONObject then
-      begin
-        ResultObj := TJSONObject(Value);
-        AddCardListItem(FMcpResultList, 'Tool completed',
-          IfThen(JsonAsBool(ResultObj, 'isError'), 'Result flagged as error',
-          'Result returned successfully'), JsonPretty(ResultObj), 54,
-          not JsonAsBool(ResultObj, 'isError'));
-        Value := ResultObj.GetValue('content');
-        if Value is TJSONArray then
-        begin
-          Arr := TJSONArray(Value);
-          for I := 0 to Arr.Count - 1 do
-            if Arr.Items[I] is TJSONObject then
-            begin
-              Row := TJSONObject(Arr.Items[I]);
-              Title := JsonAsString(Row, 'type');
-              if Title = '' then
-                Title := 'content ' + (I + 1).ToString;
-              Detail := JsonAsString(Row, 'text');
-              if Detail = '' then
-                Detail := JsonPretty(Row);
-              AddCardListItem(FMcpResultList, Title, Copy(Detail, 1, 220),
-                JsonPretty(Row), 58, not JsonAsBool(ResultObj, 'isError'));
-            end;
-        end;
-      end
-      else
-        AddCardListItem(FMcpResultList, 'Tool response', Copy(JsonText, 1, 220),
-          JsonText, 58, True);
-    end;
-
-    if FMcpResultList.Count > 0 then
-    begin
-      FMcpResultList.ItemIndex := 0;
-      McpResultSelect(FMcpResultList);
-    end;
-  finally
-    Root.Free;
-  end;
+  if (Status = 0) and StartsText('Error: ', JsonText) then
+  begin
+    FMcpResult.IsError := True;
+    FMcpResult.Headline := 'The gateway could not be reached';
+    SetLength(FMcpResult.Blocks, 1);
+    FMcpResult.Blocks[0].Kind := mbError;
+    FMcpResult.Blocks[0].Title := 'Error';
+    FMcpResult.Blocks[0].Text := Copy(JsonText, 8, MaxInt);
+    FMcpResult.Blocks[0].MimeType := '';
+    FMcpResult.Blocks[0].Data := '';
+    FMcpResult.Blocks[0].Uri := '';
+    FMcpResult.Blocks[0].Raw := JsonText;
+  end
+  else
+    FMcpResult := McpResultView(JsonText, Status);
+  McpDrawResult;
 end;
 
 procedure TMasterDetailForm.McpToolInvokeClick(Sender: TObject);
+{ The form is checked first: a missing required field, a number that is
+  not one, a list too short, and the like are shown at their fields, and
+  nothing is sent. Raw JSON goes as written, once it is an object. }
 var
   Args: TJSONValue;
+  ArgsText: string;
   Body: string;
-  FormArgs: TJSONObject;
   Name: string;
   Obj: TJSONObject;
   Params: TJSONObject;
-  RawArgsText: string;
+  Problems: TStringList;
 begin
   Name := ComboSelectedText(FMcpToolCombo);
   if Name = '' then
@@ -38017,24 +38952,43 @@ begin
     Exit;
   end;
 
-  if SchemaFormHasFields(FMcpSchemaForm) then
+  if not FMcpRawMode and (FMcpForm <> nil) and FMcpForm.HasFields then
   begin
-    FormArgs := CollectSchemaForm(FMcpSchemaForm, False);
+    Problems := TStringList.Create;
     try
-      RawArgsText := FormArgs.ToJSON;
-      if FMcpToolArgsMemo <> nil then
-        FMcpToolArgsMemo.Lines.Text := RawArgsText;
+      ArgsText := FMcpForm.ToJson(Problems);
+      if Problems.Count > 0 then
+      begin
+        FMcpShowProblems := True;
+        McpShowProblem(Format('Not sent: %s to put right. %s', [CountNoun(
+          Problems.Count, 'field', 'fields'), StringReplace(Trim(Problems.Text),
+          sLineBreak, '; ', [rfReplaceAll])]));
+        McpRenderForm;
+        SetStatus('the tool''s form has fields to put right');
+        Exit;
+      end;
     finally
-      FormArgs.Free;
+      Problems.Free;
     end;
+    if FMcpShowProblems then
+    begin
+      FMcpShowProblems := False;
+      McpRenderForm;
+    end;
+    if FMcpToolArgsMemo <> nil then
+      FMcpToolArgsMemo.Lines.Text := JsonPrettyText(ArgsText);
   end
   else
-    RawArgsText := Trim(FMcpToolArgsMemo.Lines.Text);
+    ArgsText := Trim(FMcpToolArgsMemo.Lines.Text);
+  McpShowProblem('');
+  if ArgsText = '' then
+    ArgsText := '{}';
 
-  Args := TJSONObject.ParseJSONValue(RawArgsText);
+  Args := TJSONObject.ParseJSONValue(ArgsText);
   if not (Args is TJSONObject) then
   begin
     Args.Free;
+    McpShowProblem('Not sent: the arguments must be a JSON object, { ... }.');
     SetStatus('tool arguments must be a JSON object');
     Exit;
   end;
@@ -38053,6 +39007,10 @@ begin
     Body := Obj.ToJSON;
     if FEndpointBodyMemos.ContainsKey('mcp') then
       FEndpointBodyMemos['mcp'].Lines.Text := Body;
+    FMcpResult.IsError := False;
+    FMcpResult.Headline := 'Calling ' + Name + TEXT_ELLIPSIS;
+    SetLength(FMcpResult.Blocks, 0);
+    McpDrawResult;
     if FMcpTabs <> nil then
       FMcpTabs.TabIndex := 2;
     FetchEndpoint('mcp', 'POST', '/v1/mcp/rpc', Body);
@@ -38060,6 +39018,203 @@ begin
     Args.Free;
     Params.Free;
     Obj.Free;
+  end;
+end;
+
+procedure TMasterDetailForm.McpRefreshSignIn;
+{ The Sign in row, for a server that needs one: as the web's, Sign in opens
+  its page in the browser; the paste box finishes one made elsewhere. }
+var
+  S: TMcpServer;
+  Show: Boolean;
+begin
+  if FMcpSignInRow = nil then
+    Exit;
+  Show := (FMcpEditName <> '') and McpFindServer(FMcpEditName, S) and
+    (McpSignInWanted(S.State, S.NeedsAuth) or (S.SignIn = 'pending'));
+  FMcpSignInRow.Visible := Show;
+  FMcpSignInRow.Height := IfThen(Show, ROW_BAR, 0);
+  if not Show then
+    Exit;
+  if S.SignIn = 'pending' then
+    FMcpSignInButton.Text := 'Open the sign-in page'
+  else if S.SignIn = 'done' then
+    FMcpSignInButton.Text := 'Sign in again'
+  else
+    FMcpSignInButton.Text := 'Sign in';
+end;
+
+procedure TMasterDetailForm.McpSignInClick(Sender: TObject);
+{ POST /v1/mcp/auth: the gateway starts the OAuth flow and answers with the
+  server's sign-in page, which opens in the browser (http and https only).
+  The address and what comes back are not logged or shown. }
+var
+  Base: string;
+  Body: string;
+  Name: string;
+  SessionId: string;
+  Token: string;
+begin
+  Name := FMcpEditName;
+  if Name = '' then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Body := '{"name":' + MjQuote(Name) + '}';
+  SetStatus('starting the sign-in to ' + Name + TEXT_ELLIPSIS);
+  FMcpSignInButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/auth', Body,
+          'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Err: string;
+          Root: TJSONValue;
+          Url: string;
+        begin
+          if FMcpSignInButton <> nil then
+            FMcpSignInButton.Enabled := True;
+          Url := '';
+          Err := ErrorText;
+          Root := TJSONObject.ParseJSONValue(Text);
+          try
+            if Root is TJSONObject then
+            begin
+              Url := JsonAsString(TJSONObject(Root), 'authorize_url');
+              if Err = '' then
+                Err := JsonAsString(TJSONObject(Root), 'error');
+            end;
+          finally
+            Root.Free;
+          end;
+          if (Err = '') and not IsHttpOk(Status) then
+            Err := Format('HTTP %d', [Status]);
+          if (Err = '') and not (StartsText('https://', Url) or
+            StartsText('http://', Url)) then
+            Err := 'the gateway gave no sign-in page';
+          if Err <> '' then
+          begin
+            ShowTabNotice('mcp', 'Couldn''t start the sign-in to ' + Name + ': ' + Err);
+            SetStatus('MCP sign-in not started');
+            Exit;
+          end;
+          ShowTabNotice('mcp', '', False);
+          OpenToolImageInBrowser(Url);
+          SetStatus('sign in to ' + Name + ' in your browser');
+          McpRefreshClick(nil);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpSignInPasteClick(Sender: TObject);
+{ POST /v1/mcp/auth/redirect: the address a sign-in in another computer's
+  browser ended on, which the gateway reads the answer from. }
+var
+  Address: string;
+  Base: string;
+  Body: string;
+  Name: string;
+  SessionId: string;
+  Token: string;
+begin
+  Name := FMcpEditName;
+  Address := Trim(FMcpSignInPasteEdit.Text);
+  if (Name = '') or (Address = '') then
+  begin
+    ShowTabNotice('mcp', 'Paste the address the sign-in page ended on first.');
+    Exit;
+  end;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  SessionId := FActiveSessionId;
+  Body := '{"name":' + MjQuote(Name) + ',"address":' + MjQuote(Address) + '}';
+  SetStatus('finishing the sign-in to ' + Name + TEXT_ELLIPSIS);
+  FMcpSignInPasteButton.Enabled := False;
+  TTask.Run(
+    procedure
+    var
+      ErrorText: string;
+      Status: Integer;
+      Text: string;
+    begin
+      Status := 0;
+      try
+        Text := HttpText(Base, Token, SessionId, 'POST', '/v1/mcp/auth/redirect',
+          Body, 'application/json', 'application/json', Status);
+      except
+        on E: Exception do
+          ErrorText := E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Err: string;
+          Root: TJSONValue;
+        begin
+          if FMcpSignInPasteButton <> nil then
+            FMcpSignInPasteButton.Enabled := True;
+          Err := ErrorText;
+          if (Err = '') and not IsHttpOk(Status) then
+          begin
+            Root := TJSONObject.ParseJSONValue(Text);
+            try
+              if Root is TJSONObject then
+                Err := JsonAsString(TJSONObject(Root), 'error');
+            finally
+              Root.Free;
+            end;
+            if Err = '' then
+              Err := Format('HTTP %d', [Status]);
+          end;
+          if Err <> '' then
+          begin
+            ShowTabNotice('mcp', 'That address didn''t finish the sign-in to ' +
+              Name + ': ' + Err);
+            SetStatus('MCP sign-in not finished');
+            Exit;
+          end;
+          FMcpSignInPasteEdit.Text := '';
+          ShowTabNotice('mcp', '', False);
+          SetStatus('signed in to ' + Name + '; connecting');
+          McpRefreshClick(nil);
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.McpServerToolPick(Sender: TObject);
+{ a tool under the server: opened on the Tool page }
+var
+  Name: string;
+begin
+  if (FMcpServerToolsList = nil) or (FMcpServerToolsList.Selected = nil) then
+    Exit;
+  Name := FMcpServerToolsList.Selected.TagString;
+  if (Name = '') or (FMcpToolCombo = nil) then
+    Exit;
+  if (FMcpToolSearchEdit <> nil) and (FMcpToolSearchEdit.Text <> '') then
+  begin
+    FMcpToolSearchEdit.Text := '';
+    McpFillToolCombo;
+  end;
+  if FMcpToolCombo.Items.IndexOf(Name) >= 0 then
+  begin
+    FMcpToolCombo.ItemIndex := FMcpToolCombo.Items.IndexOf(Name);
+    if FMcpTabs <> nil then
+      FMcpTabs.TabIndex := 1;
   end;
 end;
 
@@ -45150,7 +46305,7 @@ begin
   AddCommand('new', 'start a new session');
   AddCommand('onboard', 'configure provider and memory');
   AddCommand('plan', 'switch to plan mode');
-  AddCommand('preset', 'load, save, or delete prompt presets');
+  AddCommand('preset', 'load, save, rename or delete prompt presets');
   AddCommand('provider', 'open provider setup');
   AddCommand('refresh', 'connect and refresh gateway state');
   AddCommand('regen', 'regenerate from a previous turn');
@@ -45188,9 +46343,9 @@ var
   EncodedText: string;
   I: Integer;
   Index: Integer;
-  Ini: TIniFile;
   Name: string;
-  Names: TStringList;
+  PresetList: TPresetNames;
+  Replaced: Boolean;
   Text: string;
   SpacePos: Integer;
   Turn: TChatTurn;
@@ -45224,7 +46379,7 @@ begin
     AddTurn('assistant', 'Slash commands:' + sLineBreak +
       '/new, /clear, /plan, /build, /chat, /sessions, /refresh, /model [name], /provider [name], /models, /think [level], /preset' +
       sLineBreak +
-      '/preset [name], /preset save <name>, /preset delete <name>' +
+      '/preset [name], /preset save|delete <name>, /preset rename <old> -> <new>' +
       sLineBreak +
       '/remember <fact>, /edit <turn>, /regen <turn>, /chatfiles, /onboard, /memory [query], /kb [query], /files [path], /mcp, /tools, /cron, /skills, /workflow [id], /vault [query], /logs, /stats, /checkpoints, /relay, /settings');
     RenderChat;
@@ -45425,44 +46580,40 @@ begin
 
   if (Cmd = 'preset') or (Cmd = 'presets') then
   begin
+    { /preset lists; /preset <name> loads; save, rename (old -> new) and
+      delete as the Details column's buttons, through PasclawPresets }
     Action := '';
-    Name := Arg;
-    if Arg <> '' then
+    Name := Trim(Arg);
+    SpacePos := Pos(' ', Name);
+    if SpacePos > 0 then
+      Action := LowerCase(Copy(Name, 1, SpacePos - 1))
+    else
+      Action := LowerCase(Name);
+    if (Action = 'save') or (Action = 'delete') or (Action = 'del') or
+      (Action = 'rename') or (Action = 'load') or (Action = 'list') then
     begin
-      SpacePos := Pos(' ', Arg);
       if SpacePos > 0 then
-      begin
-        Action := LowerCase(Copy(Arg, 1, SpacePos - 1));
-        Name := Trim(Copy(Arg, SpacePos + 1, MaxInt));
-      end
+        Name := Trim(Copy(Name, SpacePos + 1, MaxInt))
+      else
+        Name := '';
+    end
+    else if Name <> '' then
+      Action := 'load';
+
+    if (Name = '') and ((Action = '') or (Action = 'list')) then
+    begin
+      PresetList := PresetNames(FConfigFile);
+      if Length(PresetList) = 0 then
+        Text := 'No prompt presets saved.'
       else
       begin
-        Action := 'load';
-        Name := Arg;
+        Text := 'Prompt presets:';
+        for I := 0 to High(PresetList) do
+          Text := Text + sLineBreak + '- ' + PresetList[I];
       end;
-    end;
-
-    if (Arg = '') or ((Action <> 'load') and (Action <> 'save') and
-      (Action <> 'delete') and (Action <> 'del')) then
-    begin
-      Names := TStringList.Create;
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.ReadSection('prompt_presets', Names);
-        Names.Sort;
-        if Names.Count = 0 then
-          Text := 'No prompt presets saved.'
-        else
-        begin
-          Text := 'Prompt presets:';
-          for I := 0 to Names.Count - 1 do
-            Text := Text + sLineBreak + '- ' + Names[I];
-        end;
-      finally
-        Ini.Free;
-        Names.Free;
-      end;
-      AddTurn('assistant', Text);
+      AddTurn('assistant', Text + sLineBreak + sLineBreak +
+        '/preset <name> loads one; /preset save <name>, /preset rename ' +
+        '<old> -> <new>, /preset delete <name>.');
       RenderChat;
       SetStatus('presets');
       Exit;
@@ -45476,33 +46627,48 @@ begin
 
     if Action = 'save' then
     begin
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.WriteString('prompt_presets', Name,
-          EncodeIniText(FSystemMemo.Lines.Text));
-      finally
-        Ini.Free;
+      Text := PresetSave(FConfigFile, Name, FSystemMemo.Lines.Text, Replaced);
+      if Text <> '' then
+      begin
+        SetStatus('preset not saved: ' + Text);
+        Exit;
       end;
       LoadPromptPresets;
-      if FPromptPresetCombo <> nil then
-      begin
-        Index := FPromptPresetCombo.Items.IndexOf(Name);
-        if Index >= 0 then
-          FPromptPresetCombo.ItemIndex := Index;
-      end;
+      SelectPreset(Name);
       if FPresetNameEdit <> nil then
         FPresetNameEdit.Text := Name;
-      SetStatus('saved preset: ' + Name);
+      SetStatus('saved preset: ' + Name + IfThen(Replaced, ' (replaced)', ''));
+      Exit;
+    end;
+
+    if Action = 'rename' then
+    begin
+      SpacePos := Pos('->', Name);
+      if SpacePos = 0 then
+      begin
+        SetStatus('rename as: /preset rename <old> -> <new>');
+        Exit;
+      end;
+      EncodedText := Trim(Copy(Name, SpacePos + 2, MaxInt));
+      Name := Trim(Copy(Name, 1, SpacePos - 1));
+      Text := PresetRename(FConfigFile, Name, EncodedText);
+      if Text <> '' then
+      begin
+        SetStatus('preset not renamed: ' + Text);
+        Exit;
+      end;
+      LoadPromptPresets;
+      SelectPreset(EncodedText);
+      SetStatus('renamed preset: ' + Name + ' -> ' + EncodedText);
       Exit;
     end;
 
     if (Action = 'delete') or (Action = 'del') then
     begin
-      Ini := TIniFile.Create(FConfigFile);
-      try
-        Ini.DeleteKey('prompt_presets', Name);
-      finally
-        Ini.Free;
+      if not PresetDelete(FConfigFile, Name) then
+      begin
+        SetStatus('preset not found: ' + Name);
+        Exit;
       end;
       LoadPromptPresets;
       if FPresetNameEdit <> nil then
@@ -45511,26 +46677,16 @@ begin
       Exit;
     end;
 
-    Ini := TIniFile.Create(FConfigFile);
-    try
-      EncodedText := Ini.ReadString('prompt_presets', Name, #1);
-    finally
-      Ini.Free;
-    end;
-    if EncodedText = #1 then
+    if not PresetRead(FConfigFile, Name, Text) then
     begin
       SetStatus('preset not found: ' + Name);
       Exit;
     end;
-    FSystemMemo.Lines.Text := DecodeIniText(EncodedText);
+    Name := PresetFind(FConfigFile, Name);
+    FSystemMemo.Lines.Text := Text;
     if FPresetNameEdit <> nil then
       FPresetNameEdit.Text := Name;
-    if FPromptPresetCombo <> nil then
-    begin
-      Index := FPromptPresetCombo.Items.IndexOf(Name);
-      if Index >= 0 then
-        FPromptPresetCombo.ItemIndex := Index;
-    end;
+    SelectPreset(Name);
     SetStatus('loaded preset: ' + Name);
     Exit;
   end;
