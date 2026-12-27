@@ -19,6 +19,7 @@ uses
   PasclawProjects in 'PasclawProjects.pas',
   PasclawClipFiles in 'PasclawClipFiles.pas',
   PasClaw.Client.Attach in '..\src\pkg\component\PasClaw.Client.Attach.pas',
+  PasclawTurns in 'PasclawTurns.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',
   PasClaw.Client.Summon in '..\src\pkg\component\PasClaw.Client.Summon.pas',
