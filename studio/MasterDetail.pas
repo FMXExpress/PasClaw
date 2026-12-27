@@ -28,7 +28,11 @@ uses
   PasclawTurns,   { a turn per chat, as the web runs them }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
   PasClaw.Client.Voice,    { voice conversation's ear, what a reply said last, this device's voices }
+  { the live voice conversation (Gemini's Live API): its state, socket and speaker }
+  PasClaw.Client.VoiceLive, PasClaw.Client.VoiceLiveWire,
   PasClaw.Client.SettingsSchema,   { Settings drawn from the web's SET_SECTIONS }
+  { the fallback chain, subagents, channels and sounds' preview, edited here }
+  PasClaw.Client.SettingsLists, PasclawSettingsLists,
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
   PasClaw.Client.Asks, PasclawAskCards,   { a tool's "ask before": Allow / Deny cards }
   { a model run on this computer and served to the gateway: docs/local-models.md }
@@ -197,6 +201,29 @@ type
     FVoiceMic: TVoiceMic;
     FVoiceEar: TVoiceListener;
     FVoiceTimer: TTimer;
+    (* The live voice conversation (VoiceLiveOffer): when the gateway offers
+       it (GET /v1/tts live.available, POST /v1/voice/live), the
+       microphone streams to Gemini's Live API over a WebSocket and its
+       spoken answer streams back, instead of listen, write, think, speak.
+       FLive is its state, FLiveLink the socket, FLivePlayer the speaker,
+       all polled by FVoiceTimer. The turn being heard belongs to the chat
+       it began in (FLiveTurnGen, its session and its turns then); it is
+       shown there while that chat is open and saved there when it ends. *)
+    FLive: TLiveSession;
+    FLiveLink: TLiveLink;
+    FLivePlayer: TLivePlayer;
+    FLiveTurnGen: Integer;
+    FLiveTurnSid: string;
+    FLiveOwner: TArray<TChatTurn>;
+    FLiveUIdx, FLiveAIdx: Integer;
+    FLivePaintFrom: Integer;
+    FLivePaintAt: UInt64;
+    FLiveSaving, FLiveSaveAgain: Boolean;
+    { turns that ended while a typed message was being answered: added
+      when it is done (FLiveFlushTimer), user and reply in turn }
+    FLivePending: TArray<string>;
+    FLivePendingGen: Integer;
+    FLiveFlushTimer: TTimer;
     (* Reply audio: how a finished reply is heard, one at a time, picked
        from the composer button's menu (ReplyAudioSet): off, tones, droid or
        read. Two settings stand behind it, kept in their own ini keys.
@@ -318,6 +345,15 @@ type
       FVoTWyRow, FVoTWyVoiceRow, FVoWinVoiceRow, FVoDVoiceRow: TLayout;
     FVoSGetBtn, FVoTestBtn: TButton;
     FVoTtsHint, FVoTtsStatus: TLabel;
+    { Settings > Voice's "Try the voice" card: a dictation test, the live check }
+    FVtNote: TLabel;
+    FVtSayBtn, FVtLiveBtn: TButton;
+    FVtMic: TVoiceMic;
+    FVtTimer: TTimer;
+    FVtSamples: TVoiceSamples;
+    FVtCount: Integer;
+    FVtStarted: UInt64;
+    FVtBusy: Boolean;
     FVoSttEngine, FVoWModel, FVoSModel: TComboBox;
     FVoSWy, FVoLang: TEdit;
     FVoWModelRow, FVoSModelRow, FVoSWyRow, FVoLangRow: TLayout;
@@ -1901,6 +1937,18 @@ type
     procedure VoiceTick(Sender: TObject);
     procedure VoiceHeard(const Wav: TBytes);
     procedure VoiceSay(const Said: string);
+    procedure VoiceLiveOffer;
+    procedure VoiceLiveBegin(const Offer: TLiveOffer);
+    procedure VoiceLiveTick;
+    function VoiceLiveApply(const A: TLiveActions): Boolean;
+    procedure VoiceLiveRows(const User, Reply: string);
+    procedure VoiceLiveTurn(const User, Reply: string);
+    procedure VoiceLiveCommit(const User, Reply: string);
+    procedure VoiceLivePaint;
+    procedure VoiceLiveSave;
+    procedure VoiceLiveSaveTurns(const Sid: string; const Turns: TArray<TChatTurn>);
+    procedure VoiceLiveFlush(Sender: TObject);
+    procedure VoiceLiveDrop;
     (* The composer's reply-audio button: its menu (Click), a mode picked
        from it (Pick), the mode in force ('off', 'tones', 'droid', 'read'),
        changing it (Set: what was playing for the old mode stops) and
@@ -1944,7 +1992,8 @@ type
     procedure SendCaption;
     procedure SoundsSettings(const Done: TProc);
     procedure SoundsCue(const Kind, Event, Say: string);
-    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+    procedure SoundsPlay(const Kind, Style, Say: string; Epoch: Integer;
+      Volume: Integer = -1);
     (* No sound asked for until now plays, and one playing stops: Sounds
        turned off, a voice conversation begun, the chat changed. *)
     procedure SoundsCancel;
@@ -1983,6 +2032,10 @@ type
     procedure SsFillAll;
     procedure SsLoad(Force: Boolean);
     procedure SsControlChanged(Sender: TObject);
+    procedure SsEditorStyleLabel(L: TLabel; Muted: Boolean);
+    procedure SsEditorStyleButton(B: TButton; Primary: Boolean);
+    procedure SsEditorHeight(Sender: TObject);
+    procedure SoundsPreview(const Kind: string);
     procedure SsPaintBars;
     procedure SsSaveClick(Sender: TObject);
     procedure SsSaveFailed(const Why: string);
@@ -2061,6 +2114,11 @@ type
     function VoTtsSaveBody: string;
     procedure VoTtsSaveClick(Sender: TObject);
     procedure VoTtsTestClick(Sender: TObject);
+    procedure VtSayClick(Sender: TObject);
+    procedure VtTimerTick(Sender: TObject);
+    procedure VtSayDone;
+    procedure VtLiveClick(Sender: TObject);
+    procedure VtNote(const Text: string);
     procedure VoTtsDownloadClick(Sender: TObject);
     procedure VoTtsWatchIfBusy;
     procedure VoTtsTimerTick(Sender: TObject);
@@ -4106,6 +4164,8 @@ begin
   FreeAndNil(FSsConfig);
   FreeAndNil(FSsSaving);
   FreeAndNil(FSsCards);
+  { Try the voice's recording, if one is on }
+  FreeAndNil(FVtMic);
   { the local model: its worker, downloads and threads end before the form's controls go }
   LmShutdown;
   { the computer's threads and strip first: they call back into the form }
@@ -25567,6 +25627,8 @@ begin
         SoundsCancel;
         Inc(FChatGen);
         SaveChatParams(FActiveSessionId);
+        { a turn running in the chat being left goes on, off screen }
+        ChatViewLeave;
         FActiveSessionId := Sid;
         LoadChatParams(Sid);
         FTurns.Clear;
@@ -32305,11 +32367,26 @@ begin
   Row := ActionRow(Card);
   AddCardButton(Row, 'Save', VoSttSaveClick, True);
 
-  { ---- the web's voice setup ---- }
-  AddSettingsCard(Page, 'Voice setup in the browser',
-    'The web UI''s voice setup, on the gateway this Studio is connected to: the ' +
-    'same engines, with a test you hear in the browser.', Row);
-  AddCardButton(Row, 'Open the web voice setup', OnboardingVoiceOpenClick).Width := 200;
+  { ---- the voice, tried here (was a card that opened the web's setup) ---- }
+  Card := AddSettingsCard(Page, 'Try the voice',
+    'Each test runs on this computer with what is saved: a sentence read aloud, ' +
+    'four seconds of your voice written down, and whether a live conversation can start.', Row);
+  Btn := AddCardButton(Row, 'Hear a sentence', VoTtsTestClick);
+  SetButtonWidth(Btn, BTN_W_M);
+  Btn.Hint := 'Saves what changed above, then reads a sentence aloud with it.';
+  Btn.ShowHint := True;
+  FVtSayBtn := AddCardButton(Row, 'Say something', VtSayClick);
+  SetButtonWidth(FVtSayBtn, BTN_W_M);
+  FVtSayBtn.Hint := 'Records four seconds from the microphone and shows what dictation heard.';
+  FVtSayBtn.ShowHint := True;
+  FVtLiveBtn := AddCardButton(Row, 'Check live', VtLiveClick);
+  SetButtonWidth(FVtLiveBtn, BTN_W_M);
+  FVtLiveBtn.Hint := 'Asks the gateway for a live conversation, without starting one.';
+  FVtLiveBtn.ShowHint := True;
+  FVtNote := VoNoteLabel(Card);
+  SetControlMargins(FVtNote, 0, GAP_XS, 0, 0);
+  VoSetNote(FVtNote, '');
+  VoFitCard(Card);
 
   { ---- the rest of the web's Voice: the live conversation, the Gemini
     speech models, the reply sounds ---- }
@@ -32319,6 +32396,193 @@ begin
   VoSetNote(FVoSttStatus, '');
   VoTtsPaint;
   VoSttPaint;
+end;
+
+(* ---- Settings > Voice > Try the voice ----
+   The tests the web's voice setup has, run here: the sentence read aloud is
+   the Reading aloud card's Test (VoTtsTestClick); "Say something" records
+   four seconds (TVoiceMic, the conversation's microphone) and sends them
+   to POST /v1/stt as dictation does; "Check live" asks GET /v1/tts and
+   POST /v1/voice/live what a live conversation would get, and starts none. *)
+
+procedure TMasterDetailForm.VtNote(const Text: string);
+begin
+  if FVtNote = nil then
+    Exit;
+  VoSetNote(FVtNote, Text);
+  { the card as tall as the line it shows now }
+  if FVtNote.ParentControl is TLayout then
+    VoFitCard(TLayout(FVtNote.ParentControl));
+end;
+
+procedure TMasterDetailForm.VtSayClick(Sender: TObject);
+var
+  Err, WavPath: string;
+  Ok: Boolean;
+begin
+  if FVtBusy then
+    Exit;
+  if FVtMic <> nil then
+  begin
+    VtSayDone;        { pressed again: stop early, and write down what there is }
+    Exit;
+  end;
+  if FVoiceOn then
+  begin
+    VtNote('A voice conversation has the microphone: end it first.');
+    Exit;
+  end;
+  FVtMic := TVoiceMic.Create;
+  WavPath := Trim(GetEnvironmentVariable('PASCLAW_STUDIO_VOICE_WAV'));
+  if WavPath <> '' then
+    Ok := FVtMic.StartFile(WavPath, 4000, Err)
+  else
+    Ok := FVtMic.Start(VoiceRate, Err);
+  if not Ok then
+  begin
+    FreeAndNil(FVtMic);
+    VtNote('The microphone could not be used: ' + Err);
+    Exit;
+  end;
+  FVtSamples := nil;
+  FVtCount := 0;
+  FVtStarted := TThread.GetTickCount64;
+  if FVtTimer = nil then
+  begin
+    FVtTimer := TTimer.Create(Self);
+    FVtTimer.Interval := 100;
+    FVtTimer.OnTimer := VtTimerTick;
+  end;
+  FVtTimer.Enabled := True;
+  FVtSayBtn.Text := 'Stop';
+  VtNote('Listening for four seconds: say a sentence.');
+end;
+
+procedure TMasterDetailForm.VtTimerTick(Sender: TObject);
+var
+  Got: TVoiceSamples;
+  N: Integer;
+begin
+  if FVtMic = nil then
+  begin
+    FVtTimer.Enabled := False;
+    Exit;
+  end;
+  N := FVtMic.Read(Got);
+  if N > 0 then
+  begin
+    if FVtCount + N > Length(FVtSamples) then
+      SetLength(FVtSamples, Max(FVtCount + N, Length(FVtSamples) * 2));
+    Move(Got[0], FVtSamples[FVtCount], N * SizeOf(SmallInt));
+    Inc(FVtCount, N);
+  end;
+  if TThread.GetTickCount64 - FVtStarted >= 4000 then
+    VtSayDone;
+end;
+
+procedure TMasterDetailForm.VtSayDone;
+var
+  Wav: TBytes;
+  Rate: Integer;
+  Base, Token: string;
+begin
+  if FVtTimer <> nil then
+    FVtTimer.Enabled := False;
+  if FVtMic = nil then
+    Exit;
+  Rate := FVtMic.Rate;
+  FVtMic.Stop;
+  FreeAndNil(FVtMic);
+  FVtSayBtn.Text := 'Say something';
+  if FVtCount = 0 then
+  begin
+    VtNote('Nothing came from the microphone.');
+    Exit;
+  end;
+  Wav := VoiceWav(FVtSamples, FVtCount, Rate);
+  FVtSamples := nil;
+  FVtCount := 0;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  FVtBusy := True;
+  VtNote('Writing it down...');
+  TTask.Run(
+    procedure
+    var
+      Mem: TMemoryStream;
+      Words, Err: string;
+      NeedsSetup: Boolean;
+    begin
+      Words := '';
+      Err := '';
+      NeedsSetup := False;
+      Mem := TMemoryStream.Create;
+      try
+        try
+          Mem.WriteBuffer(Wav[0], Length(Wav));
+          Mem.Position := 0;
+          SttTranscribe(Base, Token, Mem, Words, Err, NeedsSetup);
+        except
+          on E: Exception do Err := E.Message;
+        end;
+      finally
+        Mem.Free;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FVtBusy := False;
+          if Err <> '' then
+            VtNote('Dictation did not work: ' + Err)
+          else if Trim(Words) = '' then
+            VtNote('Dictation worked but heard no words.')
+          else
+            VtNote('Dictation heard: ' + Trim(Words));
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VtLiveClick(Sender: TObject);
+var
+  Base, Token: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  VtNote('Asking the gateway...');
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Body, Line: string;
+      Offer: TLiveOffer;
+    begin
+      Offer := Default(TLiveOffer);
+      try
+        Body := HttpText(Base, Token, '', 'GET', '/v1/tts', '', '', 'application/json', Code);
+        if not IsHttpOk(Code) then
+          Line := 'The gateway did not answer (' + IntToStr(Code) + ').'
+        else if not LiveAvailable(Body) then
+          Line := 'Live is off: Live conversation below turns it on, with the ' +
+            'Gemini provider set up. Press Voice and the normal conversation is used.'
+        else
+        begin
+          Body := HttpText(Base, Token, '', 'POST', '/v1/voice/live', '{}',
+            'application/json', 'application/json', Code);
+          if LiveParseOffer(Code, Body, Offer) then
+            Line := 'Live is ready: ' + Offer.Model + ', voice ' + Offer.Voice +
+              '. Press Voice in a chat to talk.'
+          else
+            Line := 'Live is on, but could not start: ' + Offer.Error + '.';
+        end;
+      except
+        on E: Exception do Line := 'The gateway did not answer: ' + E.Message;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          VtNote(Line);
+        end);
+    end);
 end;
 
 procedure TMasterDetailForm.VoRequest(const Method, Path, Body: string;
@@ -34814,6 +35078,7 @@ var
   Caps: TSsStrings;
   I: Integer;
   DescText: string;
+  Ed: TSsListEditor;
 begin
   F := SS_FIELDS[Idx];
   R := TSsRow.Create;
@@ -34852,7 +35117,21 @@ begin
   R.Holder.Height := H_INPUT;
 
   DescText := F.Desc;
-  if F.Where = swLink then
+  if F.Where = swEditor then
+  begin
+    { one of Studio's list editors (PasclawSettingsLists), in place of the
+      web UI's control: its text is JSON, saved with the page }
+    Ed := TSsListEditor.CreateFor(Self, F.Card, SsEditorStyleLabel, SsEditorStyleButton);
+    Ed.OnChanged := SsControlChanged;
+    Ed.OnHeight := SsEditorHeight;
+    if F.Card = 'sounds' then
+    begin
+      Ed.OnPreview := SoundsPreview;
+      Ed.Load('', '');
+    end;
+    R.Ctl := Ed;
+  end
+  else if F.Where = swLink then
   begin
     Btn := TButton.Create(Self);
     Btn.Text := F.Button;
@@ -34950,7 +35229,12 @@ begin
     end;
   R.Ctl.Parent := R.Holder;
   R.Ctl.Tag := FSsRows.Count - 1;
-  if (R.Ctl is TMemo) then
+  if R.Ctl is TSsListEditor then
+  begin
+    R.Ctl.Align := TAlignLayout.Top;
+    R.Holder.Height := R.Ctl.Height;
+  end
+  else if (R.Ctl is TMemo) then
   begin
     R.Ctl.Align := TAlignLayout.Left;
     R.Ctl.Width := SS_INPUT_W;
@@ -35086,6 +35370,12 @@ begin
           R.Ctl.Width := Min(SS_INPUT_W, BodyW)
         else
           R.Ctl.Width := Min(SS_JSON_W, BodyW);
+      end
+      else if R.Ctl is TSsListEditor then
+      begin
+        { a list editor as tall as its entries at this width }
+        TSsListEditor(R.Ctl).FitTo(BodyW);
+        R.Holder.Height := R.Ctl.Height;
       end;
       H := R.Holder.Height;
       if R.Desc.Visible then
@@ -35185,7 +35475,9 @@ var
   I: Integer;
 begin
   Result := '';
-  if R.Ctl is TSwitch then
+  if R.Ctl is TSsListEditor then
+    Result := TSsListEditor(R.Ctl).Text
+  else if R.Ctl is TSwitch then
   begin
     if TSwitch(R.Ctl).IsChecked then Result := 'true' else Result := 'false';
   end
@@ -35210,14 +35502,41 @@ var
   CB: TComboBox;
   Names, Caps: TSsStrings;
   I, At: Integer;
+  Prov, Models: TArray<string>;
+  Base: string;
 begin
   F := SS_FIELDS[R.Field];
   if F.Where = swLink then
+    Exit;
+  if (R.Ctl is TSsListEditor) and (F.Card = 'sounds') then
     Exit;
   T := FSsConfig.ValueText(R.Field);
   { a change not saved yet (one made while a save was on its way) wins }
   if FSsEdits.Has(F.Path) then
     T := FSsEdits.TextOf(F.Path);
+  if R.Ctl is TSsListEditor then
+  begin
+    { the providers config.json has, and the models the box above offers }
+    Names := FSsConfig.Names('providers', 'name');
+    SetLength(Prov, Length(Names));
+    for I := 0 to High(Names) do
+      Prov[I] := Names[I];
+    SetLength(Models, 0);
+    if FModelCombo <> nil then
+    begin
+      SetLength(Models, FModelCombo.Items.Count);
+      for I := 0 to FModelCombo.Items.Count - 1 do
+        Models[I] := FModelCombo.Items[I];
+    end;
+    TSsListEditor(R.Ctl).SetChoices(Prov, Models);
+    Base := FSsConfig.Raw(F.Path);
+    if Base = '' then
+      Base := '[]';
+    TSsListEditor(R.Ctl).Load(T, Base);
+    R.Holder.Height := R.Ctl.Height;
+    R.Err.Visible := False;
+    Exit;
+  end;
   if R.Ctl is TSwitch then
     TSwitch(R.Ctl).IsChecked := T = 'true'
   else if R.Ctl is TComboBox then
@@ -35369,10 +35688,19 @@ begin
     FSsEdits.Drop(Path);
   WasErr := R.Err.Visible;
   if SsTextToRaw(R.Field, T, Raw, Why) then
+    Why := ''
+  else if (Why <> '') and (Why[1] = '!') then
+    Why := Copy(Why, 2, MaxInt)
+  else
+    Why := 'Must be ' + Why + '.';
+  { a list editor's own checks: a name for each entry, and so on }
+  if (Why = '') and (R.Ctl is TSsListEditor) then
+    Why := TSsListEditor(R.Ctl).Problem;
+  if Why = '' then
     R.Err.Visible := False
   else
   begin
-    R.Err.Text := 'Must be ' + Why + '.';
+    R.Err.Text := Why;
     R.Err.Visible := True;
   end;
   if WasErr or R.Err.Visible then
@@ -35433,13 +35761,25 @@ begin
   if FSsBusy or (FSsEdits = nil) or (FSsEdits.Count = 0) then
     Exit;
   for R in FSsRows do
-    if FSsEdits.Has(SS_FIELDS[R.Field].Path) and
-      not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
+    if FSsEdits.Has(SS_FIELDS[R.Field].Path) then
     begin
-      FSsNote := 'Not saved: ' + SS_FIELDS[R.Field].Caption + ' must be ' + Why + '.';
-      FSsNoteErr := True;
-      SsPaintBars;
-      Exit;
+      if not SsTextToRaw(R.Field, FSsEdits.TextOf(SS_FIELDS[R.Field].Path), Raw, Why) then
+        Why := SsRefusal(R.Field, Why)
+      else if R.Ctl is TSsListEditor then
+      begin
+        Why := TSsListEditor(R.Ctl).Problem;
+        if Why <> '' then
+          Why := SS_FIELDS[R.Field].Caption + ': ' + Why;
+      end;
+      if Why <> '' then
+      begin
+        FSsNote := 'Not saved: ' + Why;
+        if not CharInSet(FSsNote[Length(FSsNote)], ['.', '!', '?']) then
+          FSsNote := FSsNote + '.';
+        FSsNoteErr := True;
+        SsPaintBars;
+        Exit;
+      end;
     end;
   FreeAndNil(FSsSaving);
   FSsSaving := FSsEdits.Snapshot;
@@ -35526,6 +35866,74 @@ begin
   FSsNote := 'Changes undone.';
   FSsNoteErr := False;
   SsPaintBars;
+end;
+
+procedure TMasterDetailForm.SsEditorStyleLabel(L: TLabel; Muted: Boolean);
+begin
+  if Muted then
+    StyleLabel(L, UI_MUTED, TXT_BODY, False)
+  else
+    StyleLabel(L, UI_CHROME_TEXT, TXT_BODY, False);
+end;
+
+procedure TMasterDetailForm.SsEditorStyleButton(B: TButton; Primary: Boolean);
+begin
+  StyleButton(B, Primary);
+end;
+
+procedure TMasterDetailForm.SsEditorHeight(Sender: TObject);
+{ a list editor grew or shrank (an entry added, the page narrower): its row
+  and its page are fitted again }
+var
+  R: TSsRow;
+begin
+  if FSsRows = nil then
+    Exit;
+  for R in FSsRows do
+    if R.Ctl = Sender then
+    begin
+      R.Holder.Height := R.Ctl.Height;
+      if not R.Page.Fitting then
+        SsFitPage(R.Page);
+      Exit;
+    end;
+end;
+
+procedure TMasterDetailForm.SoundsPreview(const Kind: string);
+(* Settings > Voice's "Hear them": one sound in the style and at the volume
+   the page shows now (saved or not), as the web's preview plays it --
+   whether or not Reply audio is on. *)
+var
+  Style, Vol: string;
+  I, V: Integer;
+begin
+  Style := '';
+  Vol := '';
+  I := SsFindField('sounds.style');
+  if I >= 0 then
+  begin
+    if FSsEdits.Has('sounds.style') then
+      Style := FSsEdits.TextOf('sounds.style')
+    else
+      Style := FSsConfig.ValueText(I);
+  end;
+  I := SsFindField('sounds.volume');
+  if I >= 0 then
+  begin
+    if FSsEdits.Has('sounds.volume') then
+      Vol := FSsEdits.TextOf('sounds.volume')
+    else
+      Vol := FSsConfig.ValueText(I);
+  end;
+  Style := VoiceSoundsMode(Style);
+  if (Style <> VoiceSoundsTones) and (Style <> VoiceSoundsDroid) then
+    Style := VoiceSoundsTones;
+  V := EnsureRange(StrToIntDef(Trim(Vol), 60), 0, 100);
+  if Style = VoiceSoundsDroid then
+    SoundsPlay(Kind, Style, SlSoundSample(Kind), FSoundsEpoch, V)
+  else
+    SoundsPlay(Kind, Style, '', FSoundsEpoch, V);
+  SetStatus('playing the ' + Kind + ' sound');
 end;
 
 procedure TMasterDetailForm.SsRegisterCard(const Key: string; Card: TControl);
@@ -49287,6 +49695,12 @@ begin
     Lbl := 'Speaking';
     Tip := 'Press to stop reading and listen again.';
   end
+  else if Phase = 'connect' then
+  begin
+    { the live conversation (VoiceLiveOffer) is being opened }
+    Lbl := 'Connecting';
+    Tip := 'Press to end it.';
+  end
   else
   begin
     Lbl := 'Voice';
@@ -49340,8 +49754,15 @@ begin
     VoiceStart;
     Exit;
   end;
+  { live, while it speaks: the rest of that answer is not played, and it
+    listens (TLiveSession.Press) }
+  if (FLive <> nil) and FLive.Press then
+  begin
+    VoiceLiveApply(FLive.Take);
+    Exit;
+  end;
   { while it reads: stop reading and listen; otherwise end the conversation }
-  if FVoicePhase = 'speak' then
+  if (FLive = nil) and (FVoicePhase = 'speak') then
   begin
     Inc(FVoiceSeq);
     SpeechStop;
@@ -49389,7 +49810,9 @@ begin
     FVoiceTimer.OnTimer := VoiceTick;
   end;
   FVoiceTimer.Enabled := True;
-  VoiceSetPhase('listen');
+  { live when the gateway offers it, else listening the normal way }
+  VoiceSetPhase('connect');
+  VoiceLiveOffer;
 end;
 
 procedure TMasterDetailForm.VoiceEnd;
@@ -49398,6 +49821,13 @@ begin
     Exit;
   FVoiceOn := False;
   Inc(FVoiceSeq);
+  { a live conversation: close it, and keep what was said }
+  if FLive <> nil then
+  begin
+    FLive.Stop;
+    VoiceLiveApply(FLive.Take);
+    VoiceLiveDrop;
+  end;
   if FVoiceTimer <> nil then
     FVoiceTimer.Enabled := False;
   if FVoiceMic <> nil then
@@ -49422,6 +49852,11 @@ var
 begin
   if not FVoiceOn or (FVoiceMic = nil) or (FVoiceEar = nil) then
     Exit;
+  if FLive <> nil then
+  begin
+    VoiceLiveTick;
+    Exit;
+  end;
   { always read, so what came while it was busy is not heard later }
   N := FVoiceMic.Read(Got);
   { the reading ended (or was stopped from elsewhere): listen again }
@@ -49552,6 +49987,469 @@ begin
       ComposerNotice('The reply was not read aloud: ' + Why);
       VoiceSetPhase('listen');
     end);
+end;
+
+{ ---- the live voice conversation ----
+  The web UI's voiceLive* (webui.html), with PasClaw.Client.VoiceLive
+  holding the state and PasClaw.Client.VoiceLiveWire the socket and the
+  speaker. The microphone is the conversation's own (FVoiceMic), read by
+  FVoiceTimer as before; the socket's messages are polled on the same tick.
+  A live conversation is talk only: the token the gateway hands out fixes
+  the model and its instruction, and no tools. }
+
+procedure TMasterDetailForm.VoiceLiveOffer;
+(* Whether this conversation can be live: GET /v1/tts says so
+   (live.available), and POST /v1/voice/live hands over a token. Neither:
+   the normal conversation, silently. Offered but no token: the normal
+   conversation, and the composer says why -- as the web does. *)
+var
+  Base, Token: string;
+  Seq: Integer;
+begin
+  Seq := FVoiceSeq;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Body: string;
+      Offered, Ok: Boolean;
+      Offer: TLiveOffer;
+    begin
+      Offered := False;
+      Ok := False;
+      Offer := Default(TLiveOffer);
+      try
+        Body := HttpText(Base, Token, '', 'GET', '/v1/tts', '', '',
+          'application/json', Code);
+        Offered := IsHttpOk(Code) and LiveAvailable(Body);
+        if Offered then
+        begin
+          Body := HttpText(Base, Token, '', 'POST', '/v1/voice/live', '{}',
+            'application/json', 'application/json', Code);
+          Ok := LiveParseOffer(Code, Body, Offer);
+        end;
+      except
+        on E: Exception do
+        begin
+          Ok := False;
+          Offer.Error := E.Message;
+        end;
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          if (Seq <> FVoiceSeq) or not FVoiceOn then
+            Exit;          { ended, or started again, meanwhile }
+          if Ok then
+          begin
+            VoiceLiveBegin(Offer);
+            Exit;
+          end;
+          if Offered then
+            ComposerNotice('Live conversation could not start (' + Offer.Error +
+              '), so the normal voice conversation is used.');
+          VoiceSetPhase('listen');
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveBegin(const Offer: TLiveOffer);
+begin
+  FLive := TLiveSession.Create;
+  FLive.Start(Offer.OutputRate);
+  FLivePlayer := TLivePlayer.Create;
+  FLiveTurnGen := -1;
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  FLivePaintFrom := MaxInt;
+  { the socket opens on its own thread and sends the setup first }
+  FLiveLink := TLiveLink.Create(LiveConnectUrl(Offer), FLive.Opened(Offer.Setup));
+  VoiceLiveApply(FLive.Take);
+  SetStatus('voice: connecting to the live conversation');
+end;
+
+procedure TMasterDetailForm.VoiceLiveTick;
+var
+  Got: TVoiceSamples;
+  N, I: Integer;
+  Ev: TLiveLinkEvents;
+  M: TLiveMessage;
+  Outgoing: string;
+begin
+  { always read, so what came while it was busy is not sent late }
+  N := FVoiceMic.Read(Got);
+  if FLiveLink <> nil then
+  begin
+    Ev := FLiveLink.Poll;
+    for I := 0 to High(Ev) do
+    begin
+      case Ev[I].Kind of
+        lkMessage:
+          if LiveParseMessage(Ev[I].Text, FLive.OutRate, M) then
+            FLive.Message(M);
+        lkClosed:
+          FLive.Closed(Ev[I].Text);
+      end;
+      if not VoiceLiveApply(FLive.Take) then
+        Exit;              { ended, or the normal conversation took over }
+    end;
+  end;
+  if N > 0 then
+  begin
+    Outgoing := FLive.Mic(Got, N, FVoiceMic.Rate);
+    if (Outgoing <> '') and (FLiveLink <> nil) then
+      FLiveLink.Send(Outgoing);
+  end;
+  { the answer has played out: listening }
+  FLivePlayer.Tick;
+  if FLive.Playing and not FLivePlayer.Busy then
+    FLive.Drained;
+  if not VoiceLiveApply(FLive.Take) then
+    Exit;
+  { the words, redrawn a few times a second while they grow }
+  if (FLivePaintFrom < MaxInt) and (TThread.GetTickCount64 - FLivePaintAt >= 250) then
+    VoiceLivePaint;
+  LiveReap;
+end;
+
+function TMasterDetailForm.VoiceLiveApply(const A: TLiveActions): Boolean;
+{ False when the live conversation is over (ended, or fell back) }
+var
+  I: Integer;
+  Why: string;
+begin
+  Result := True;
+  for I := 0 to High(A) do
+    case A[I].Kind of
+      laPhase:
+        case A[I].Phase of
+          lpConnect: VoiceSetPhase('connect');
+          lpListen: VoiceSetPhase('listen');
+          lpHear: VoiceSetPhase('hear');
+          lpSpeak: VoiceSetPhase('speak');
+        end;
+      laTurn:
+        VoiceLiveTurn(A[I].User, A[I].Reply);
+      laPlay:
+        if FLivePlayer <> nil then
+          FLivePlayer.Play(A[I].Audio, A[I].Rate);
+      laHush:
+        if FLivePlayer <> nil then
+          FLivePlayer.Hush;
+      laCommit:
+        VoiceLiveCommit(A[I].User, A[I].Reply);
+      laNotice:
+        ComposerNotice(A[I].Text);
+      laFallback:
+        begin
+          { the live path could not be used: carry on the normal way, and say so }
+          VoiceLiveDrop;
+          Why := A[I].Text;
+          if Why <> '' then
+            Why := ' (' + Why + ')';
+          ComposerNotice('Live conversation could not start' + Why +
+            ', so the normal voice conversation is used.');
+          if FVoiceEar <> nil then
+            FVoiceEar.Reset;
+          VoiceSetPhase('listen');
+          Exit(False);
+        end;
+      laEnded:
+        begin
+          Why := A[I].Text;
+          VoiceLiveDrop;
+          VoiceEnd;
+          ComposerNotice('The live conversation ended: ' + Why +
+            '. Press Voice to start another.');
+          Exit(False);
+        end;
+    end;
+end;
+
+procedure TMasterDetailForm.VoiceLiveRows(const User, Reply: string);
+{ the turn's two rows in this chat, made as their words come: what was said
+  goes before its answer, whichever transcription came first }
+var
+  Turn: TChatTurn;
+begin
+  if (FLiveUIdx >= FTurns.Count) or (FLiveAIdx >= FTurns.Count) then
+  begin
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end;
+  Turn.ToolDetails := '';
+  if User <> '' then
+  begin
+    Turn.Role := 'user';
+    Turn.Text := User;
+    if FLiveUIdx >= 0 then
+      FTurns[FLiveUIdx] := Turn
+    else if FLiveAIdx >= 0 then
+    begin
+      FTurns.Insert(FLiveAIdx, Turn);
+      FLiveUIdx := FLiveAIdx;
+      Inc(FLiveAIdx);
+    end
+    else
+    begin
+      FTurns.Add(Turn);
+      FLiveUIdx := FTurns.Count - 1;
+    end;
+    FLivePaintFrom := Min(FLivePaintFrom, FLiveUIdx);
+  end;
+  if Reply <> '' then
+  begin
+    Turn.Role := 'assistant';
+    Turn.Text := Reply;
+    if FLiveAIdx >= 0 then
+      FTurns[FLiveAIdx] := Turn
+    else
+    begin
+      FTurns.Add(Turn);
+      FLiveAIdx := FTurns.Count - 1;
+    end;
+    FLivePaintFrom := Min(FLivePaintFrom, FLiveAIdx);
+  end;
+end;
+
+procedure TMasterDetailForm.VoiceLiveTurn(const User, Reply: string);
+begin
+  if FLiveTurnGen < 0 then
+  begin
+    { a turn begins: the chat it belongs to, noted now, because another
+      chat may be open by the time it is kept }
+    FLiveTurnGen := FChatGen;
+    FLiveTurnSid := FActiveSessionId;
+    FLiveOwner := SnapshotTurns;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end;
+  { another chat is open, or a typed message is being answered: not shown
+    here now (VoiceLiveCommit keeps it) }
+  if (FLiveTurnGen <> FChatGen) or FSending then
+    Exit;
+  VoiceLiveRows(User, Reply);
+end;
+
+procedure TMasterDetailForm.VoiceLiveCommit(const User, Reply: string);
+{ the turn is over (answered or cut short): kept the way a typed turn is }
+var
+  Gen: Integer;
+  Sid: string;
+  Owner: TArray<TChatTurn>;
+  N: Integer;
+begin
+  if FLiveTurnGen < 0 then
+    VoiceLiveTurn('', '');
+  Gen := FLiveTurnGen;
+  Sid := FLiveTurnSid;
+  Owner := FLiveOwner;
+  FLiveTurnGen := -1;
+  FLiveOwner := nil;
+  if (User = '') and (Reply = '') then
+    Exit;
+  if Gen <> FChatGen then
+  begin
+    { said in a chat that is no longer open: saved there, as it was then }
+    N := Length(Owner);
+    if User <> '' then
+    begin
+      SetLength(Owner, N + 1);
+      Owner[N].Role := 'user';
+      Owner[N].Text := User;
+      Owner[N].ToolDetails := '';
+      Inc(N);
+    end;
+    if Reply <> '' then
+    begin
+      SetLength(Owner, N + 1);
+      Owner[N].Role := 'assistant';
+      Owner[N].Text := Reply;
+      Owner[N].ToolDetails := '';
+    end;
+    VoiceLiveSaveTurns(Sid, Owner);
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+    Exit;
+  end;
+  if FSending then
+  begin
+    { a typed message is being answered, and its own save would undo this
+      one: the rows that are here take their last words now, and what had
+      none is added once it is done }
+    if (FLiveUIdx >= 0) or (FLiveAIdx >= 0) then
+      VoiceLiveRows(User, Reply)
+    else
+    begin
+      FLivePending := FLivePending + [User, Reply];
+      FLivePendingGen := Gen;
+    end;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+    if FLiveFlushTimer = nil then
+    begin
+      FLiveFlushTimer := TTimer.Create(Self);
+      FLiveFlushTimer.Interval := 300;
+      FLiveFlushTimer.OnTimer := VoiceLiveFlush;
+    end;
+    FLiveFlushTimer.Enabled := True;
+    Exit;
+  end;
+  VoiceLiveRows(User, Reply);
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  VoiceLivePaint;
+  VoiceLiveSave;
+end;
+
+procedure TMasterDetailForm.VoiceLiveFlush(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FSending then
+    Exit;
+  FLiveFlushTimer.Enabled := False;
+  if FLivePendingGen = FChatGen then
+  begin
+    I := 0;
+    while I + 1 <= High(FLivePending) do
+    begin
+      FLiveUIdx := -1;
+      FLiveAIdx := -1;
+      VoiceLiveRows(FLivePending[I], FLivePending[I + 1]);
+      Inc(I, 2);
+    end;
+    FLiveUIdx := -1;
+    FLiveAIdx := -1;
+  end
+  else if Length(FLivePending) > 0 then
+    ComposerNotice('A live turn said while another chat was answering was not kept.');
+  FLivePending := nil;
+  VoiceLivePaint;
+  VoiceLiveSave;
+end;
+
+procedure TMasterDetailForm.VoiceLivePaint;
+begin
+  if FLivePaintFrom < MaxInt then
+  begin
+    if FLivePaintFrom < FTurns.Count then
+      RenderChatFrom(FLivePaintFrom)
+    else
+      RenderChatFrom(0);
+  end;
+  FLivePaintFrom := MaxInt;
+  FLivePaintAt := TThread.GetTickCount64;
+end;
+
+procedure TMasterDetailForm.VoiceLiveSave;
+(* The open chat, saved as a typed turn's is (PUT /v1/sessions/<id>, a new
+   chat made by POST /v1/sessions): one save at a time, the next one after
+   it with whatever the chat holds then. *)
+var
+  Base, Token, Sid, Body: string;
+  Gen: Integer;
+begin
+  if FLiveSaving then
+  begin
+    FLiveSaveAgain := True;
+    Exit;
+  end;
+  FLiveSaving := True;
+  FLiveSaveAgain := False;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Sid := FActiveSessionId;
+  Gen := FChatGen;
+  Body := BuildSessionPayload(SnapshotTurns);
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      Text, NewId: string;
+    begin
+      NewId := Sid;
+      try
+        if Sid <> '' then
+        begin
+          Text := HttpText(Base, Token, Sid, 'PUT', '/v1/sessions/' + UrlEncode(Sid),
+            Body, 'application/json', 'application/json', Code);
+          if Code = 409 then
+            NewId := '';
+        end;
+        if NewId = '' then
+        begin
+          Text := HttpText(Base, Token, '', 'POST', '/v1/sessions', Body,
+            'application/json', 'application/json', Code);
+          if IsHttpOk(Code) then
+            NewId := ExtractSessionId(Text);
+        end;
+      except
+        { the next turn's save tries again }
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          FLiveSaving := False;
+          if (Gen = FChatGen) and (NewId <> '') and (FActiveSessionId <> NewId) then
+            FActiveSessionId := NewId;
+          LoadSessions;
+          if FLiveSaveAgain and (Gen = FChatGen) then
+            VoiceLiveSave;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveSaveTurns(const Sid: string;
+  const Turns: TArray<TChatTurn>);
+var
+  Base, Token, Body: string;
+begin
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Body := BuildSessionPayload(Turns);
+  TTask.Run(
+    procedure
+    var
+      Code: Integer;
+      NewSid: string;
+    begin
+      NewSid := Sid;
+      try
+        if NewSid <> '' then
+        begin
+          HttpText(Base, Token, NewSid, 'PUT', '/v1/sessions/' + UrlEncode(NewSid),
+            Body, 'application/json', 'application/json', Code);
+          if Code = 409 then
+            NewSid := '';
+        end;
+        if NewSid = '' then
+          HttpText(Base, Token, '', 'POST', '/v1/sessions', Body,
+            'application/json', 'application/json', Code);
+      except
+      end;
+      TThread.Queue(nil,
+        procedure
+        begin
+          LoadSessions;
+        end);
+    end);
+end;
+
+procedure TMasterDetailForm.VoiceLiveDrop;
+{ the live conversation's socket, speaker and state let go of }
+begin
+  LiveRetire(FLiveLink);
+  FreeAndNil(FLivePlayer);
+  FreeAndNil(FLive);
+  FLiveTurnGen := -1;
+  FLiveOwner := nil;
+  FLiveUIdx := -1;
+  FLiveAIdx := -1;
+  if FLivePaintFrom < MaxInt then
+    VoiceLivePaint;
 end;
 
 { ---- Reply audio: Off, Tones, Droid or Read aloud ---- }
@@ -50085,7 +50983,10 @@ begin
   end;
 end;
 
-procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer);
+procedure TMasterDetailForm.SoundsPlay(const Kind, Style, Say: string; Epoch: Integer;
+  Volume: Integer);
+{ Volume 0..100: a Settings preview, which plays at that volume whatever
+  Reply audio is set to; -1: a reply's sound, at the setting's volume }
 var
   Base, Token, Path, Tail: string;
   Seq: Integer;
@@ -50148,7 +51049,12 @@ begin
               FSndOlderGateway := True;
             (* a newer one is on its way, or meanwhile Sounds went off, a
                conversation began or the chat changed (SoundsCancel) *)
-            if not Ok or not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
+            if not Ok then Exit;
+            if Volume >= 0 then
+            begin
+              if Seq <> FSoundsSeq then Exit;   { a newer preview is on its way }
+            end
+            else if not VoiceSoundMayPlay(FSoundsMode, FVoiceOn,
               Seq, FSoundsSeq, Epoch, FSoundsEpoch) then Exit;
             try
               if FSoundsPlayer = nil then
@@ -50164,7 +51070,10 @@ begin
                 Format('pasclaw-studio-sound-%d-%d.wav', [Int64(TThread.GetTickCount), Seq]));
               Mem.SaveToFile(FSoundsFile);
               FSoundsPlayer.FileName := FSoundsFile;
-              FSoundsPlayer.Volume := FSndVolume / 100;
+              if Volume >= 0 then
+                FSoundsPlayer.Volume := Volume / 100
+              else
+                FSoundsPlayer.Volume := FSndVolume / 100;
               FSoundsPlayer.Play;
             except
               { a sound that will not play is not worth a message }

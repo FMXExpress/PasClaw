@@ -4,7 +4,9 @@
   SET_SECTIONS, reading config.json by dotted path, the editor text a field
   shows and the JSON it turns back into, the merge a Save sends (only what
   changed; every other key, masked secrets included, as it came), the line
-  a save's answer comes to, and the search.
+  a save's answer comes to, and the search. And the lists Studio edits on
+  its own pages (PasClaw.Client.SettingsLists): the fallback chain, the
+  named subagents, the channels and the sounds' preview.
 *)
 program client_settings_schema_tests;
 
@@ -14,7 +16,8 @@ program client_settings_schema_tests;
 uses
   SysUtils, Classes,
   PasClaw.JSON,
-  PasClaw.Client.SettingsSchema;
+  PasClaw.Client.SettingsSchema,
+  PasClaw.Client.SettingsLists;
 
 var
   Failures: Integer = 0;
@@ -105,6 +108,14 @@ begin
   Check(SS_SECTIONS[SsFindSection('voice')].Page = 'Voice', 'voice lands on the Voice page');
   Check(SS_FIELDS[F('tts.engine')].Where = swSpecial, 'the Voice card covers tts.engine');
   Check(SS_FIELDS[F('crons')].Where = swLink, 'crons opens the Cron tab');
+  for I := 0 to SS_FIELD_COUNT - 1 do
+    Check(Copy(SS_FIELDS[I].Target, 1, 4) <> 'web:',
+      SS_FIELDS[I].Path + ': no row sends Studio to the browser');
+  Check(SS_FIELDS[F('fallbacks')].Where = swEditor, 'the chain has its editor');
+  Eq(SS_FIELDS[F('fallbacks')].Card, 'fallbacks', 'which editor');
+  Eq(SS_FIELDS[F('subagents')].Card, 'subagents', 'the subagents'' editor');
+  Eq(SS_FIELDS[F('channels')].Card, 'channels', 'the channels'' editor');
+  Eq(SS_FIELDS[F('$sounds')].Card, 'sounds', 'the sounds'' preview');
   Eq(SS_FIELDS[F('crons')].Target, 'tab:Cron', 'crons'' target');
   Check(SS_FIELDS[F('computer_use.quiet_ms')].Where = swGeneric, 'computer_use.quiet_ms is drawn');
   Eq(SS_FIELDS[F('computer_use.quiet_ms')].Units, 'ms', 'its unit');
@@ -388,6 +399,148 @@ begin
   Check(Length(K) = 2, 'no duplicates');
 end;
 
+procedure TestListFields;
+var
+  Fs: TSlFields;
+  Vals, Caps: TSlStrings;
+  I: Integer;
+begin
+  Fs := SlFields('subagents');
+  Check(Length(Fs) = 6, 'a subagent has the web''s six fields');
+  Eq(Fs[0].Key, 'name', 'name first');
+  Check(Fs[0].Required, 'and needed');
+  Eq(Fs[1].Key, 'model', 'then the model');
+  Check(Fs[1].Kind = slModel, 'a model picker');
+  Check(Fs[3].Kind = slTextArea, 'the system prompt is a text area');
+  Check(Fs[4].Kind = slList, 'the tools a list');
+  Eq(Fs[4].AddCaption, 'Add a tool', 'its add button');
+  Check(Fs[5].Kind = slNum, 'the iteration cap a number');
+  Eq(Fs[5].Hint, '0 means the default (4).', 'its line');
+  Fs := SlFields('channels');
+  Check(Length(Fs) = 3, 'a channel has three');
+  Check(Fs[2].Kind = slSecret, 'the target is a secret');
+  SlSelectOptions(Fs[1], Vals, Caps);
+  Check(Length(Vals) = 6, 'six kinds');
+  Eq(Vals[0], 'discord', 'discord first');
+  Eq(Caps[3], 'Generic webhook', 'a kind''s caption');
+  Eq(SlNoun('channels'), 'channel', 'what one is called');
+  Check(Length(SlFields('nothing')) = 0, 'no fields for an unknown list');
+  Check(Pos('"kind":"discord"', SlNewItem('channels')) > 0, 'a new channel is a Discord one');
+  Check(SlSoundKindCount = 7, 'seven sounds');
+  for I := 0 to SlSoundKindCount - 1 do
+    Check(SlSoundSample(SlSoundKinds[I]) <> '', SlSoundKinds[I] + ' has words for Droid');
+  Eq(SlSoundSample('background'), 'The background job is finished.', 'the web''s sample');
+  Eq(SlSoundCaption('question'), 'needs you', 'question''s button');
+  Eq(SlSoundCaption('done'), 'done', 'the others by name');
+end;
+
+procedure TestListChecks;
+const
+  BASE = '[{"name":"ops","kind":"slack","target":"' + SlMask + '"},' +
+    '{"name":"dev","kind":"discord","target":"' + SlMask + '"}]';
+begin
+  Eq(SlCheckList('channels', BASE, [0, 1], BASE), '', 'the file as it is');
+  Eq(SlCheckList('channels', 'nope', [0, 1], BASE), 'the list did not come out as JSON',
+    'not JSON');
+  Eq(SlCheckList('channels', '[{"name":"ops","kind":"slack","target":"' + SlMask + '"},' +
+    '{"name":"","kind":"discord","target":"x"}]', [0, -1], BASE),
+    'Give the channel a name.', 'a new one without a name');
+  Eq(SlCheckList('channels', '[{"name":"ops","kind":"slack","target":"' + SlMask + '"},' +
+    '{"name":" ops ","kind":"discord","target":"x"}]', [0, -1], BASE),
+    'Another channel is already called "ops".', 'a new one with a name taken');
+  Eq(SlCheckList('channels', '[{"name":"ops2","kind":"slack","target":"' + SlMask + '"}]',
+    [0], BASE),
+    'The saved target belongs to "ops". Enter it again to rename, or keep the old name.',
+    'a rename cannot keep a masked secret');
+  Eq(SlCheckList('channels', '[{"name":"ops2","kind":"slack","target":"https://x"}]',
+    [0], BASE), '', 'a rename with the secret typed again');
+  Eq(SlCheckList('channels', '[{"name":"dev","kind":"slack","target":"https://x"},' +
+    '{"name":"dev","kind":"discord","target":"' + SlMask + '"}]', [0, 1], BASE),
+    'Another channel is already called "dev".', 'a rename onto another''s name');
+  Eq(SlCheckList('channels', '[{"name":"dev","kind":"discord","target":"' + SlMask + '"}]',
+    [1], BASE), '', 'one removed: the other keeps its secret');
+  Eq(SlCheckList('subagents', '[{"name":"rev","model":""}]', [-1], '[]'), '',
+    'a subagent needs only a name');
+  Eq(SlCheckList('subagents', '[{"name":"","model":""}]', [-1], '[]'),
+    'Give the subagent a name.', 'its name');
+end;
+
+procedure TestFallbacks;
+var
+  Root: TJsonObject;
+  P, M: TSlStrings;
+  T: string;
+  E: TSsEdits;
+  Merged, Err: string;
+begin
+  Root := TJsonObject.Parse('{"fallbacks":["openai","gemini"],"fallback_models":["gpt-x"]}');
+  try
+    T := SlFallbacksText(Root);
+    SlFallbacksRows(T, P, M);
+    Check(Length(P) = 2, 'two steps');
+    Eq(P[1], 'gemini', 'in order');
+    Eq(M[0], 'gpt-x', 'a step''s model');
+    Eq(M[1], '', 'a step with none');
+    Eq(SsValueText(Root, F('fallbacks')), T, 'the schema shows the chain as its editor does');
+  finally
+    Root.Free;
+  end;
+  Eq(SlCheckFallbacks(SlFallbacksFrom(['openai', ''], ['', ''])),
+    'Choose a provider for every fallback.', 'a step with no provider');
+  Eq(SlCheckFallbacks(SlFallbacksFrom(['openai'], [''])), '', 'a whole chain');
+  Eq(SlCheckFallbacks('nope'), 'the chain did not come out as JSON', 'not JSON');
+
+  Root := TJsonObject.Parse('{"a":1}');
+  try
+    SlFallbacksApply(Root, SlFallbacksFrom([], []));
+    Check(not Root.Has('fallbacks'), 'an empty chain is not written where there was none');
+    Check(not Root.Has('fallback_models'), 'nor its models');
+    SlFallbacksApply(Root, SlFallbacksFrom(['openai'], ['']));
+    EqJ(SsGetRaw(Root, 'fallbacks'), '["openai"]', 'a step written');
+    Check(not Root.Has('fallback_models'), 'no models: none written');
+    SlFallbacksApply(Root, SlFallbacksFrom(['openai', 'gemini'], ['', 'g-2']));
+    EqJ(SsGetRaw(Root, 'fallback_models'), '["","g-2"]', 'a model: all written, by step');
+    SlFallbacksApply(Root, SlFallbacksFrom([], []));
+    EqJ(SsGetRaw(Root, 'fallbacks'), '[]', 'emptied: kept as an empty list');
+    EqJ(SsGetRaw(Root, 'fallback_models'), '[]', 'its models too, as the file had them');
+  finally
+    Root.Free;
+  end;
+
+  E := TSsEdits.Create;
+  try
+    E.Put('fallbacks', SlFallbacksFrom(['gemini'], ['g-3']));
+    { as Studio's editor writes it (Delphi's ToJSON escapes the mask) }
+    E.Put('channels', '[{"name":"ops","kind":"slack","target":"\u2022\u2022\u2022"},' +
+      '{"name":"new","kind":"discord","target":"https://d"}]');
+    Check(E.Apply('{"fallbacks":["openai"],"channels":[{"name":"ops","kind":"slack",' +
+      '"target":"\u2022\u2022\u2022"}],"x":2}', Merged, Err), 'lists merge: ' + Err);
+    Root := TJsonObject.Parse(Merged);
+    try
+      EqJ(SsGetRaw(Root, 'fallbacks'), '["gemini"]', 'the chain saved');
+      EqJ(SsGetRaw(Root, 'fallback_models'), '["g-3"]', 'with its models');
+      Check(Pos('"new"', SsGetRaw(Root, 'channels')) > 0, 'a channel added');
+      (* the saved one goes back as its mask, and the gateway puts the
+         value back by the name. How the mask's bytes survive re-encoding
+         is Delphi's here (FPC on a C locale turns non-ASCII into "?", see
+         json_utf8_roundtrip_tests), so only that the entry keeps a target *)
+      Check(Pos('"name" : "ops", "kind" : "slack", "target" : "', Merged) > 0,
+        'the saved channel keeps its target: ' + Merged);
+      Eq(SsGetRaw(Root, 'x'), '2', 'the rest kept');
+    finally
+      Root.Free;
+    end;
+    E.Put('fallbacks', SlFallbacksFrom([''], ['']));
+    Check(not E.Apply('{}', Merged, Err), 'a step with no provider is refused');
+    Check(Pos('Choose a provider for every fallback.', Err) > 0, 'in the web''s words: ' + Err);
+    E.Put('fallbacks', SlFallbacksFrom([], []));
+    E.Put('channels', '{"not":"a list"}');
+    Check(not E.Apply('{}', Merged, Err), 'a list must be a list');
+  finally
+    E.Free;
+  end;
+end;
+
 procedure TestSearch;
 begin
   Check(SsFieldMatches(F('computer_use.quiet_ms'), ''), 'an empty search matches all');
@@ -408,6 +561,9 @@ begin
   TestBarText;
   TestCardsForQuery;
   TestSearch;
+  TestListFields;
+  TestListChecks;
+  TestFallbacks;
   if Failures > 0 then
   begin
     WriteLn('client_settings_schema_tests: ', Failures, ' of ', Checks, ' failed');

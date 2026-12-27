@@ -861,6 +861,17 @@ test-client-voice: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/client_voice_tests.pas -o$(BUILDDIR)/client_voice_tests
 	@$(BUILDDIR)/client_voice_tests
 
+# Studio's live voice conversation without the UI (PasClaw.Client.VoiceLive,
+# PasClaw.Client.VoiceLiveWire): SHA-1 and the WebSocket handshake, frames
+# both ways, POST /v1/voice/live's answer, the Live API's messages, the
+# audio, the conversation's state, and the WebSocket link against a
+# stand-in Live API server in the test's own process. Google is not called.
+.PHONY: test-client-voice-live
+test-client-voice-live: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/client_voice_live_tests.pas -o$(BUILDDIR)/client_voice_live_tests
+	@$(BUILDDIR)/client_voice_live_tests
+
 # Studio's Settings without the UI (PasClaw.Client.SettingsSchema): the
 # table generated from the web's SET_SECTIONS, reading config.json by dotted
 # path, the editor text a field shows and the JSON it turns back into, the
@@ -3284,6 +3295,7 @@ TEST_TARGETS += test-file-times
 TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
 TEST_TARGETS += test-studio-inline
 TEST_TARGETS += test-studio-chat-files
+TEST_TARGETS += test-client-voice-live
 
 test-all: $(TEST_TARGETS)
 

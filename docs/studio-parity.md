@@ -215,7 +215,27 @@ changelog for what that covered.
   Windows' `waveIn` device itself (Windows only; dictation keeps FMX's
   capture). `PASCLAW_STUDIO_VOICE_WAV=<file.wav>` plays a WAV as the
   microphone, looped with 4 s between, for testing without one.
-  Not ported: the Gemini Live mode, and reading a long reply piece by piece.
+  Not ported: reading a long reply piece by piece.
+- **Live conversation** (Gemini Live, Settings > Voice > Live conversation) --
+  as the web's: when `GET /v1/tts` says `live.available`, Voice asks
+  `POST /v1/voice/live` for a short-lived token and talks to Google's Live
+  API itself over a WebSocket (setup first, then 16 kHz PCM from the
+  microphone; 24 kHz PCM answers played as they come). What was said and
+  what was answered are the transcripts, shown in the chat as they grow
+  and kept as a typed turn is (PUT `/v1/sessions/<id>`, a new chat by
+  POST). Speaking over an answer stops it (the barge-in); Voice while it
+  speaks drops the rest of that answer; Voice while it listens ends it.
+  If it cannot start, the normal conversation is used with the web's
+  notice; if Google ends it, the web's notice says so. A turn said while
+  another chat is open is saved in the chat it began in. The framing, the
+  messages and the state machine are `PasClaw.Client.VoiceLive`, the
+  socket and the speaker `PasClaw.Client.VoiceLiveWire`
+  (`make test-client-voice-live`, against a stand-in server). Windows
+  only: `wss://` goes through WinHTTP's WebSocket client (Windows 8 and
+  later), the speaker is `waveOut`. Elsewhere Voice keeps the normal
+  conversation. There is no echo cancelling on `waveIn`, so while an
+  answer plays a quiet block is sent as silence and only speaking up
+  interrupts it.
 - **Read aloud** (a Reply audio mode) -- each reply of the open chat read
   out when it finishes, what it said after its last tool line, through that
   reply's own Speak (so it shows Stop); only if that chat is still open and
@@ -662,7 +682,7 @@ shows. Both draw from the same table: `SET_SECTIONS` in
 | Gateway | the connection (URL and token), the hotkey and tray (both Studio's own) | Gateway & security |
 | Providers | Main model, Second model | the rest of Models & providers |
 | Agent | (none) | Agent |
-| Voice | Reading aloud, This device, Dictation, the web voice setup | the rest of Voice: Gemini speech model, live conversation, Replicate address, reply sounds, Gemini transcription |
+| Voice | Reading aloud, This device, Dictation, Try the voice | the rest of Voice: Gemini speech model, live conversation, Replicate address, reply sounds, Gemini transcription |
 | Tools & safety | This computer (Studio's ini); the code language keeps its note on what Automatic is on the gateway's machine | Tools & sandbox |
 | Memory & knowledge | (none) | Memory & knowledge |
 | MCP servers | (none) | MCP servers |
@@ -680,10 +700,20 @@ shows. Both draw from the same table: `SET_SECTIONS` in
 | `crons` | Open Cron | The Cron tab adds, runs and removes jobs |
 | `mcp_servers` | Open MCP | The MCP tab adds, signs in to and removes servers |
 | `skills` | Open Skills | The Skills tab installs and removes them |
-| `fallbacks` | Open in the web UI | Providers > Second model adds one fallback; the whole chain is a card list |
-| `subagents` | Open in the web UI | A card list |
-| `channels` | Open in the web UI | A card list with write-only targets |
-| `$sounds` | Hear them in the web UI | Plays the tones in the browser |
+
+Nothing opens the browser any more (the generator refuses a `web:` target).
+Four rows that did are Studio's own list editors now
+(`studio/PasclawSettingsLists.pas`, their checks in
+`PasClaw.Client.SettingsLists`, `make test-client-settings-schema`). Each one
+is a row of its page and is saved with the page's other changes through
+`TSsEdits`:
+
+| Field | Studio editor | What it does, as the web's control does |
+|---|---|---|
+| `fallbacks` | one row per step: a provider from config.json's providers and a model picker; Add a fallback, Remove | writes `fallbacks` and `fallback_models` together. An empty chain is not written when the file had none, and `fallback_models` is written only when a model is set or the file already had it. "Choose a provider for every fallback." |
+| `subagents` | a card per subagent: Name, Model, Description, System prompt, Tools (one per line), Iteration cap (0 is the default, 4) | a new or renamed one needs a name no other has ("Give the subagent a name.", "Another subagent is already called ..."). Keys the editor has no field for are kept |
+| `channels` | a card per channel: Name, Kind (Discord, Slack, Teams, generic webhook, LINE, WhatsApp), Target (write-only) | the same name checks. A saved target shows as an empty box that keeps it, and goes back masked so the gateway restores it. A renamed channel cannot keep a masked target: the gateway matches it by name, so the editor asks for it again |
+| `$sounds` | a button per sound: yes, no, done, error, needs you, warning, background | plays `GET /v1/sounds/<kind>` in Studio, in the style and at the volume the page shows now (saved or not), with Droid's sample sentence. It plays even when Reply audio is off |
 
 ### The drift guard
 
@@ -694,7 +724,11 @@ cases:
 - the `.inc` is not what the script makes from `webui.html` now, because a
   web field was added or changed and has not reached Studio;
 - a web field has a type the renderer does not know, and has no entry in
-  `SPECIAL` (covered by a Studio card) or `LINK` (a button);
+  `SPECIAL` (covered by a Studio card), `EDITOR` (one of Studio's list
+  editors) or `LINK` (a button to another Studio tab);
+- a `LINK` sends Studio to the web UI (a `web:` target);
+- an `EDITOR` entry's evidence string (`TSsListEditor`, `SoundsPreview`) is
+  gone from `studio/MasterDetail.pas`;
 - a `SPECIAL` or `LINK` entry names a path the web table no longer has;
 - a `SPECIAL` entry's evidence string (for example `FVoTtsEngine` or
   `'replicate_via'`) is gone from `studio/MasterDetail.pas`. That means the
@@ -706,32 +740,32 @@ The fix is usually `python3 scripts/gen-studio-settings.py`, then commit the
 
 ### The table
 
-Before this change, Studio's Settings had a control for 45 of the web's 195
-fields. Now it has all 195.
+When this table was first made, Studio's Settings had a control for 45 of the web's 195
+fields. Now the web has 201, and Studio has a control for all of them.
 
-| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Button to another page |
-|---|---:|---:|---:|---|---:|---:|---:|
-| Models & providers | 29 | 7 | 29 | Providers | 22 | 6 | 1 |
-| Agent | 28 | 1 | 28 | Agent | 27 | 0 | 1 |
-| Voice | 33 | 21 | 33 | Voice | 11 | 21 | 1 |
-| Tools & sandbox | 45 | 11 | 45 | Tools & safety | 44 | 0 | 1 |
-| Memory & knowledge | 7 | 0 | 7 | Memory & knowledge | 7 | 0 | 0 |
-| MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 1 |
-| Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 |
-| Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 |
-| Scheduling | 12 | 0 | 12 | Scheduling | 11 | 0 | 1 |
-| Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 |
-| Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 |
-| Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 |
-| Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 |
-| **All** | **201** | **45** | **201** | | **162** | **32** | **7** |
+| Web section | Web fields | In Studio before | In Studio now | Studio page | Drawn from the schema | Covered by a Studio card | Studio list editor | Button to another tab |
+|---|---:|---:|---:|---|---:|---:|---:|---:|
+| Models & providers | 30 | 7 | 30 | Providers | 23 | 6 | 1 | 0 |
+| Agent | 30 | 1 | 30 | Agent | 29 | 0 | 1 | 0 |
+| Voice | 33 | 21 | 33 | Voice | 11 | 21 | 1 | 0 |
+| Tools & sandbox | 47 | 11 | 47 | Tools & safety | 46 | 0 | 0 | 1 |
+| Memory & knowledge | 7 | 0 | 7 | Memory & knowledge | 7 | 0 | 0 | 0 |
+| MCP servers | 5 | 0 | 5 | MCP servers | 4 | 0 | 0 | 1 |
+| Gateway & security | 7 | 0 | 7 | Gateway | 7 | 0 | 0 | 0 |
+| Channels | 2 | 0 | 2 | Channels | 1 | 0 | 1 | 0 |
+| Scheduling | 12 | 0 | 12 | Scheduling | 11 | 0 | 0 | 1 |
+| Diagnostics | 11 | 1 | 11 | Diagnostics | 10 | 1 | 0 | 0 |
+| Workspaces | 1 | 1 | 1 | Workspace | 0 | 1 | 0 | 0 |
+| Backup & transfer | 8 | 3 | 8 | Workspace | 5 | 3 | 0 | 0 |
+| Advanced | 8 | 0 | 8 | Advanced | 8 | 0 | 0 | 0 |
+| **All** | **201** | **45** | **201** | | **162** | **32** | **4** | **3** |
 
 | Section | Group | Key | How Studio shows it |
 |---|---|---|---|
 | Models & providers | Default model | `default_provider` | card: Providers > Main model |
 | Models & providers | Default model | `default_model` | card: Providers > Main model |
 | Models & providers | Providers | `providers` | card: Providers > Main model and Second model |
-| Models & providers | Fallbacks | `fallbacks` | button: web:settings |
+| Models & providers | Fallbacks | `fallbacks` | Studio editor: fallbacks |
 | Models & providers | Model tiers | `fast_model` | schema (model) |
 | Models & providers | Model tiers | `plan_model` | schema (model) |
 | Models & providers | Model tiers | `background_model` | schema (model) |
@@ -759,7 +793,7 @@ fields. Now it has all 195.
 | Models & providers | Provider-side tools | `gemini_server_tools.google_search` | schema (bool) |
 | Models & providers | Provider-side tools | `relay_wait_timeout_ms` | schema (num) |
 | Agent | Subagents | `subagents_enabled` | schema (bool) |
-| Agent | Subagents | `subagents` | button: web:settings |
+| Agent | Subagents | `subagents` | Studio editor: subagents |
 | Agent | Subagents | `background_jobs_max` | schema (num) |
 | Agent | Context | `compaction.enabled` | schema (bool) |
 | Agent | Context | `compaction.threshold_tokens` | schema (num) |
@@ -808,7 +842,7 @@ fields. Now it has all 195.
 | Voice | Reading aloud | `tts.replicate_base_url` | schema (url) |
 | Voice | Reading aloud | `tts.replicate_api_key` | card: Voice > Reading aloud |
 | Voice | Reading aloud | `tts.voice` | card: Voice > Reading aloud |
-| Voice | Reply sounds | `$sounds` | button: web:settings |
+| Voice | Reply sounds | `$sounds` | Studio editor: sounds |
 | Voice | Reply sounds | `sounds.style` | schema (select) |
 | Voice | Reply sounds | `sounds.volume` | schema (num) |
 | Voice | Reply sounds | `sounds.on_reply` | schema (bool) |
@@ -887,7 +921,7 @@ fields. Now it has all 195.
 | Gateway & security | Access | `gateway.allowed_hosts` | schema (list) |
 | Gateway & security | Access | `gateway.mcp_ask_agent` | schema (bool) |
 | Gateway & security | Access | `cli.attach` | schema (select) |
-| Channels | Outbound channels | `channels` | button: web:settings |
+| Channels | Outbound channels | `channels` | Studio editor: channels |
 | Channels | Inbound | `allow_senders` | schema (list) |
 | Scheduling | Cron jobs | `crons` | button: tab:Cron |
 | Scheduling | Heartbeat | `heartbeat.enabled` | schema (bool) |
