@@ -1027,6 +1027,21 @@ begin
     end;
     Result.PutArray('tool_calls', Arr);
   end;
+  (* Pictures the person attached: the saved file and its type, never the
+     bytes (PasClaw.Providers.MessageImage). Omitted when there are none,
+     as in every older file. *)
+  if Length(M.Images) > 0 then
+  begin
+    Arr := TJsonArray.Create;
+    for i := 0 to High(M.Images) do
+    begin
+      TCO := TJsonObject.Create;
+      TCO.PutStr('mime', M.Images[i].Mime);
+      TCO.PutStr('path', M.Images[i].Path);
+      Arr.AddObject(TCO);
+    end;
+    Result.PutArray('images', Arr);
+  end;
 end;
 
 procedure MessageFromJSON(const Obj: TJsonObject; out M: TMessage);
@@ -1052,6 +1067,26 @@ begin
       if TCO = nil then Continue;
       try
         ToolCallFromJSON(TCO, M.ToolCalls[i]);
+      finally
+        TCO.Free;
+      end;
+    end;
+  finally
+    Arr.Free;
+  end;
+  SetLength(M.Images, 0);
+  Arr := Obj.ChildArray('images');
+  if Arr <> nil then
+  try
+    for i := 0 to Arr.Count - 1 do
+    begin
+      TCO := Arr.ItemObject(i);
+      if TCO = nil then Continue;
+      try
+        if TCO.GetStr('path', '') = '' then Continue;
+        SetLength(M.Images, Length(M.Images) + 1);
+        M.Images[High(M.Images)].Mime := TCO.GetStr('mime', '');
+        M.Images[High(M.Images)].Path := TCO.GetStr('path', '');
       finally
         TCO.Free;
       end;

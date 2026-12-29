@@ -85,7 +85,7 @@ uses
   PasClaw.Gateway.RelayQueue;
 
 type
-  TRelayProvider = class(TProviderBase, ILLMProvider)
+  TRelayProvider = class(TProviderBase, ILLMProvider, IImageInput)
   private
     FDefaultModel:  string;
     FDisplayName:   string;
@@ -115,6 +115,8 @@ type
     function SupportsThinking: Boolean;
     function SupportsNativeSearch: Boolean;
     function SupportsStreaming: Boolean;
+    { iisNo: the relay protocol carries no pictures (see Chat). }
+    function ImageInputSupport(const Model: string): TImageInputSupport;
     { Override the per-Chat timeout. 0 = use RelayDefaultWaitTimeoutMs. }
     property WaitTimeoutMs: Integer read FWaitTimeoutMs write FWaitTimeoutMs;
   end;
@@ -132,6 +134,7 @@ implementation
 
 uses
   PasClaw.JSON,
+  PasClaw.Providers.MessageImage,   { MessagesHaveImages -- refused, not dropped }
   PasClaw.Logger;
 
 function BuildRelayRequestBody(const Messages: array of TMessage;
@@ -372,6 +375,18 @@ var
   Sig:     TWaitResult;
 begin
   FillChar(Result, SizeOf(Result), 0);
+  (* The relay protocol carries text: a worker (a browser tab, a local
+     llama.cpp, a retro machine) has no way to receive a picture. Refuse
+     rather than send the words without the pictures they are about. The
+     gateway's OpenAI routes say the same before a turn starts. *)
+  if MessagesHaveImages(Messages) then
+  begin
+    Result.StatusCode := 400;
+    Result.Content    := '[relay error: ' + MessageImageRefusal +
+                         ' -- the relay sends text only; pick a provider that takes images]';
+    Exit;
+  end;
+
   Q := GetGlobalRelayQueue;
   if Q = nil then
   begin
@@ -489,6 +504,11 @@ end;
 function TRelayProvider.GetName: string;
 begin
   Result := FDisplayName;
+end;
+
+function TRelayProvider.ImageInputSupport(const Model: string): TImageInputSupport;
+begin
+  Result := iisNo;
 end;
 
 function TRelayProvider.SupportsThinking: Boolean;

@@ -49,6 +49,10 @@ const
 
   { maintenance.at: when the gateway runs the nightly pass on its own. }
   DefaultMaintenanceAt = '03:00';
+  { gateway.max_image_bytes / max_images (TGatewayConfig) -- the same
+    values as PasClaw.Providers.MessageImage's defaults }
+  DefaultGatewayMaxImageBytes = Int64(20) * 1024 * 1024;
+  DefaultGatewayMaxImages     = 16;
 
 type
   TGatewayConfig = record
@@ -81,6 +85,14 @@ type
        --no-mcp-ask-agent / --mcp-ask-agent override it per run. Written
        to config.json only when false. *)
     MCPAskAgent: Boolean;
+    (* gateway.max_image_bytes / gateway.max_images -- the pictures an
+       OpenAI-shaped request (/v1/chat/completions, /v1/responses) may
+       carry: decoded bytes per picture (default 20 MB, at most 64 MB)
+       and pictures per request (default 16, at most 100). Written to
+       config.json only when they differ from the defaults. See
+       PasClaw.Providers.MessageImage. *)
+    MaxImageBytes: Int64;
+    MaxImages:     Integer;
   end;
 
   (*  TOtelHeader -- one header pair for OTLP exports. The
@@ -1788,6 +1800,8 @@ begin
   Gateway.BindAddr := '127.0.0.1';
   Gateway.Port     := 8088;
   Gateway.MCPAskAgent := True;
+  Gateway.MaxImageBytes := DefaultGatewayMaxImageBytes;
+  Gateway.MaxImages     := DefaultGatewayMaxImages;
   Gateway.Token    := '';
   { OpenTelemetry diagnostics defaults: off, but pre-populated with
     the OTel Collector localhost address so flipping enabled=true is
@@ -2179,6 +2193,10 @@ begin
       Gw.PutArray('allowed_hosts', HostsArr);
     end;
     if not Gateway.MCPAskAgent then Gw.PutBool('mcp_ask_agent', False);
+    if Gateway.MaxImageBytes <> DefaultGatewayMaxImageBytes then
+      Gw.PutInt('max_image_bytes', Gateway.MaxImageBytes);
+    if Gateway.MaxImages <> DefaultGatewayMaxImages then
+      Gw.PutInt('max_images', Gateway.MaxImages);
     Root.PutObject('gateway', Gw);
 
     (* diagnostics.otel round-trip. Without this block, ANY command
@@ -3089,6 +3107,8 @@ begin
       Gateway.Port     := Obj.GetInt('port',      Gateway.Port);
       Gateway.Token    := Obj.GetStr('token',     Gateway.Token);
       Gateway.MCPAskAgent := Obj.GetBool('mcp_ask_agent', Gateway.MCPAskAgent);
+      Gateway.MaxImageBytes := Obj.GetInt('max_image_bytes', Gateway.MaxImageBytes);
+      Gateway.MaxImages     := Integer(Obj.GetInt('max_images', Gateway.MaxImages));
       Arr := Obj.ChildArray('allowed_hosts');
       if Arr <> nil then
       try

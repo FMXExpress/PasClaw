@@ -163,6 +163,7 @@ uses
   SyncObjs,
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
+  PasClaw.Providers.MessageImage,   { a picture the person attached, as inlineData }
   PasClaw.Logger;
 
 (* Keys that turned out to have no Google Search grounding, for the life
@@ -705,6 +706,10 @@ var
   ToolIds, ToolNames: TStringList;   { id -> name map, parallel arrays }
   Idx, StartIdx: Integer;
   EmitGoogleSearch, NoCalls: Boolean;
+  UserImgs: TLoadedImageArray;
+  Missing: Integer;
+  UserText: string;
+  InlineObj: TJsonObject;
 begin
   ToolIds   := TStringList.Create;
   ToolNames := TStringList.Create;
@@ -865,13 +870,35 @@ begin
         Continue;
       end;
 
-      { Plain user turn. }
+      { Plain user turn. Pictures the person attached (TMessage.Images)
+        go out as inlineData parts after the text; the text part is left
+        out when there is none, as Gemini refuses an empty one beside
+        other parts. }
       Content := TJsonObject.Create;
       Content.PutStr('role', RoleForGemini(Messages[i].Role));
       Parts := TJsonArray.Create;
-      Part := TJsonObject.Create;
-      Part.PutStr('text', Messages[i].Content);
-      Parts.AddObject(Part);
+      UserImgs := nil;
+      Missing := 0;
+      if Messages[i].Role = mrUser then
+        UserImgs := LoadMessageImages(Messages[i], Missing);
+      UserText := Messages[i].Content;
+      if Missing > 0 then
+        UserText := TrimRight(UserText + sLineBreak + sLineBreak + MessageImageMissingNote(Missing));
+      if (UserText <> '') or (Length(UserImgs) = 0) then
+      begin
+        Part := TJsonObject.Create;
+        Part.PutStr('text', UserText);
+        Parts.AddObject(Part);
+      end;
+      for j := 0 to High(UserImgs) do
+      begin
+        Part := TJsonObject.Create;
+        InlineObj := TJsonObject.Create;
+        InlineObj.PutStr('mimeType', UserImgs[j].Mime);
+        InlineObj.PutStr('data',     UserImgs[j].Data);
+        Part.PutObject('inlineData', InlineObj);
+        Parts.AddObject(Part);
+      end;
       Content.PutArray('parts', Parts);
       Contents.AddObject(Content);
     end;

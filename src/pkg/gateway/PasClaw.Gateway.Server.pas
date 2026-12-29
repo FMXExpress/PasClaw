@@ -982,10 +982,20 @@ function SaveChatUpload(const Session, Name: string; Data: TStream;
 function SessionFromUserField(const UserVal: string): string;
 
 { messages[] of an OpenAI-shaped chat request as PasClaw messages: the
-  role and the content string (multimodal parts are not read). False when
-  the array is missing or empty. Shared by /v1/chat/completions and
-  /v1/context so both read a request the same way. }
+  role and the content -- a string, or an array of parts whose text parts
+  are joined. Image parts are left out here (nothing is fetched or
+  saved). False when the array is missing or empty. Shared by
+  /v1/chat/completions and /v1/context so both read a request the same
+  way. }
 function ChatRequestMessages(Req: TJsonObject; out Msgs: TMessageArray): Boolean;
+
+(* The same, and with ReadImages a user message's image_url parts become
+   its pictures (TMessage.Images; PasClaw.Gateway.ImageInput). Status 200
+   when read; 400 with Err when messages[] is missing or empty (Err '') or
+   a picture cannot be used, or is in a message that is not the user's
+   (Err says which). *)
+function ReadChatRequestMessages(Req: TJsonObject; ReadImages: Boolean;
+                                 out Msgs: TMessageArray; out Err: string): Integer;
 
 (* The system side of a /v1/chat/completions turn, shared with
    /v1/context so the breakdown is of the prompt the turn really sends.
@@ -1026,6 +1036,8 @@ implementation
 
 uses
   PasClaw.Workspaces,
+  PasClaw.Gateway.ImageInput,      { image parts on the OpenAI routes }
+  PasClaw.Providers.MessageImage,  { the caps, MessagesHaveImages }
   PasClaw.Gateway.ConfigApply,   { what a PUT /v1/config applied now, what waits }
   PasClaw.Tools.ComputerUse,   { ApplyComputerUseTools -- the Settings switch, live }
   PasClaw.Agent.Verify,   { FormatVerificationNotice -- every route says when a turn is NOT verified }
@@ -1611,14 +1623,19 @@ begin
     Result := Result + LowerCase(IntToHex(Digest[i], 2));
 end;
 
-function ChatRequestMessages(Req: TJsonObject; out Msgs: TMessageArray): Boolean;
+function ReadChatRequestMessages(Req: TJsonObject; ReadImages: Boolean;
+                                 out Msgs: TMessageArray; out Err: string): Integer;
 var
-  MsgArr: TJsonArray;
+  MsgArr, Parts: TJsonArray;
   MsgObj: TJsonObject;
-  i: Integer;
+  i, Count: Integer;
+  Text: string;
+  Imgs: TMessageImageArray;
 begin
-  Result := False;
+  Result := 400;
+  Err := '';
   SetLength(Msgs, 0);
+  Count := 0;
   MsgArr := Req.ChildArray('messages');
   if MsgArr = nil then Exit;
   try
@@ -1631,14 +1648,40 @@ begin
       try
         Msgs[i] := MakeMessage(MsgRoleFromString(MsgObj.GetStr('role', 'user')),
                                 MsgObj.GetStr('content', ''));
+        Parts := MsgObj.ChildArray('content');
+        if Parts <> nil then
+        try
+          Imgs := nil;
+          if not ReadContentParts(Parts, ReadImages, Count, Text, Imgs, Err) then
+          begin
+            Err := Format('messages[%d]: %s', [i, Err]);
+            Exit;
+          end;
+          Msgs[i].Content := Text;
+          if (Length(Imgs) > 0) and (Msgs[i].Role <> mrUser) then
+          begin
+            Err := Format('messages[%d]: images are read only in user messages', [i]);
+            Exit;
+          end;
+          Msgs[i].Images := Imgs;
+        finally
+          Parts.Free;
+        end;
       finally
         MsgObj.Free;
       end;
     end;
-    Result := True;
+    Result := 200;
   finally
     MsgArr.Free;
   end;
+end;
+
+function ChatRequestMessages(Req: TJsonObject; out Msgs: TMessageArray): Boolean;
+var
+  Err: string;
+begin
+  Result := ReadChatRequestMessages(Req, False, Msgs, Err) = 200;
 end;
 
 function ComposeChatSystem(Cfg: TConfig; const UserSys, WorkState: string;
@@ -13024,7 +13067,7 @@ procedure TGatewayServer.HandleChatCompletions(AContext: TIdContext;
    chunk, and the [DONE] terminator. The non-streaming path is
    unchanged: build the full chat.completion JSON and reply once. *)
 var
-  Body, ReqModel, FinishReason, CompId, ReqSession: string;
+  Body, ReqModel, FinishReason, CompId, ReqSession, ImgErr: string;
   Bytes: TBytes;
   Req: TJsonObject;
   Msgs, NewMsgs, StoredMsgs: TMessageArray;
@@ -13137,11 +13180,19 @@ begin
                 Req.GetFloat('temperature', 0),
                 Req.GetInt('max_tokens', 0)]);
 
-    { Walk messages[] -> TMessageArray. We accept the OpenAI shape but
-      pass the raw content string through; multimodal/image parts get
-      flattened by treating content as plain text only. }
-    if not ChatRequestMessages(Req, Msgs) then
+    SetMessageImageLimits(FCfg.Gateway.MaxImageBytes, FCfg.Gateway.MaxImages);
+    { Walk messages[] -> TMessageArray. A content string is the text; an
+      array of parts gives its text parts joined, and a user message's
+      image_url parts become its pictures (TMessage.Images), checked and
+      saved -- or a 400 that says why one cannot be used. }
+    if ReadChatRequestMessages(Req, True, Msgs, ImgErr) <> 200 then
     begin
+      if ImgErr <> '' then
+      begin
+        if FDebugIO then LogDebug('chat/completions -> 400 (%s)', [ImgErr]);
+        WriteJSON(AResp, 400, ImageErrorJSON(ImgErr));
+        Exit;
+      end;
       if FDebugIO then LogDebug('chat/completions -> 400 (no messages[])');
       WriteJSON(AResp, 400,
         '{"error":{"message":"missing or empty messages[]","type":"invalid_request_error"}}');
@@ -13248,6 +13299,14 @@ begin
       if FDebugIO then LogDebug('chat/completions -> 503 (no provider configured)');
       WriteJSON(AResp, 503,
         '{"error":{"message":"no provider configured","type":"server_error"}}');
+      Exit;
+    end;
+    { Pictures for a provider that cannot carry them (the relay): say so
+      now, before a turn starts, rather than send the words alone. }
+    if MessagesHaveImages(Msgs) and (ProviderImageSupport(Prim, ReqModel) = iisNo) then
+    begin
+      if FDebugIO then LogDebug('chat/completions -> 400 (images for a text-only provider)');
+      WriteJSON(AResp, 400, ImageErrorJSON(MessageImageRefusal));
       Exit;
     end;
 
@@ -14699,12 +14758,28 @@ var
   FB: TLLMProviderArray;
   FBModels: TStringArray;
   SnapModel: string;
+  InputImgs: TMessageImageArray;
+  ImgCount: Integer;    { pictures read so far: the cap is per request }
+  ImgErr: string;
+  OneImg: TMessageImage;
 
   procedure AppendMessage(Role: TMsgRole; const Content: string);
   begin
     if Trim(Content) = '' then Exit;
     SetLength(Msgs, MsgCount + 1);
     Msgs[MsgCount] := MakeMessage(Role, Content);
+    Inc(MsgCount);
+  end;
+
+  { A message with the pictures its parts carried: kept when it has
+    either text or pictures. }
+  procedure AppendMessageImages(Role: TMsgRole; const Content: string;
+                                const Images: TMessageImageArray);
+  begin
+    if (Trim(Content) = '') and (Length(Images) = 0) then Exit;
+    SetLength(Msgs, MsgCount + 1);
+    Msgs[MsgCount] := MakeMessage(Role, Content);
+    Msgs[MsgCount].Images := Images;
     Inc(MsgCount);
   end;
 
@@ -14774,67 +14849,31 @@ var
     Inc(MsgCount);
   end;
 
-  function FlattenTextArray(Arr: TJsonArray): string;
-  var
-    PartObj: TJsonObject;
-    NestedArr: TJsonArray;
-    PartText, NestedText: string;
-    j: Integer;
-  begin
-    Result := '';
-    if Arr = nil then Exit;
-    for j := 0 to Arr.Count - 1 do
-    begin
-      PartText := Arr.ItemStr(j, '');
-      if PartText = '' then
-      begin
-        PartObj := Arr.ItemObject(j);
-        if PartObj <> nil then
-        try
-          PartText := PartObj.GetStr('text', '');
-          if PartText = '' then PartText := PartObj.GetStr('input_text', '');
-          if PartText = '' then PartText := PartObj.GetStr('output_text', '');
-          if PartText = '' then
-          begin
-            NestedArr := PartObj.ChildArray('content');
-            if NestedArr <> nil then
-            try
-              NestedText := FlattenTextArray(NestedArr);
-              PartText := NestedText;
-            finally
-              NestedArr.Free;
-            end;
-          end;
-        finally
-          PartObj.Free;
-        end;
-      end;
-      if Trim(PartText) <> '' then
-      begin
-        if Result <> '' then Result := Result + sLineBreak;
-        Result := Result + PartText;
-      end;
-    end;
-  end;
-
-  function ExtractMessageContent(Obj: TJsonObject): string;
+  (* A message item's text and the pictures its input_image parts carry
+     (PasClaw.Gateway.ImageInput). False with Err for a picture that
+     cannot be used. *)
+  function ExtractMessageContent(Obj: TJsonObject; out Text: string;
+                                 out Images: TMessageImageArray; out Err: string): Boolean;
   var
     ContentArr: TJsonArray;
   begin
-    Result := '';
+    Result := True;
+    Text := '';
+    Images := nil;
+    Err := '';
     if Obj = nil then Exit;
     ContentArr := Obj.ChildArray('content');
     if ContentArr <> nil then
     try
-      Result := FlattenTextArray(ContentArr);
+      Result := ReadContentParts(ContentArr, True, ImgCount, Text, Images, Err);
     finally
       ContentArr.Free;
     end
     else
     begin
-      Result := Obj.GetStr('content', '');
-      if Result = '' then Result := Obj.GetStr('text', '');
-      if Result = '' then Result := Obj.GetStr('input_text', '');
+      Text := Obj.GetStr('content', '');
+      if Text = '' then Text := Obj.GetStr('text', '');
+      if Text = '' then Text := Obj.GetStr('input_text', '');
     end;
   end;
 
@@ -14895,6 +14934,8 @@ begin
       after RunToolLoop completes so a failed loop can still emit a
       proper 502 JSON response (no SSE headers committed yet). }
 
+    SetMessageImageLimits(FCfg.Gateway.MaxImageBytes, FCfg.Gateway.MaxImages);
+    ImgCount := 0;
     InputArr := Req.ChildArray('input');
     if InputArr <> nil then
     try
@@ -14906,8 +14947,35 @@ begin
           ItemType := LowerCase(Trim(InputObj.GetStr('type', 'message')));
           if (ItemType = '') or (ItemType = 'message') then
           begin
-            InputText := ExtractMessageContent(InputObj);
-            AppendMessage(MsgRoleFromString(InputObj.GetStr('role', 'user')), InputText);
+            if not ExtractMessageContent(InputObj, InputText, InputImgs, ImgErr) then
+            begin
+              WriteJSON(AResp, 400, ImageErrorJSON(Format('input[%d]: %s', [i, ImgErr])));
+              Exit;
+            end;
+            if (Length(InputImgs) > 0) and
+               (MsgRoleFromString(InputObj.GetStr('role', 'user')) <> mrUser) then
+            begin
+              WriteJSON(AResp, 400, ImageErrorJSON(Format(
+                'input[%d]: images are read only in user messages', [i])));
+              Exit;
+            end;
+            AppendMessageImages(MsgRoleFromString(InputObj.GetStr('role', 'user')),
+                                InputText, InputImgs);
+          end
+          else if IsImagePart(InputObj) then
+          begin
+            { A picture sent as an input item of its own (input_image
+              outside a message): the user's, as a message of its own.
+              One that cannot be used is a 400, never skipped. }
+            if not ReadImagePart(InputObj, ImgCount, OneImg, ImgErr) then
+            begin
+              WriteJSON(AResp, 400, ImageErrorJSON(Format('input[%d]: %s', [i, ImgErr])));
+              Exit;
+            end;
+            InputImgs := nil;
+            SetLength(InputImgs, 1);
+            InputImgs[0] := OneImg;
+            AppendMessageImages(mrUser, '', InputImgs);
           end
           else if ItemType = 'function_call' then
           begin
@@ -14946,9 +15014,11 @@ begin
           end
           else
           begin
-            { Unknown item type (reasoning, image, computer_call, …)
-              -- log at debug and skip. Phase 2 covers function_call /
-              function_call_output; the rest are future scope. }
+            { Unknown item type (reasoning, computer_call, …) -- log at
+              debug and skip. Phase 2 covers function_call /
+              function_call_output; pictures are read above (an image
+              item that cannot be used is a 400, not skipped); the rest
+              are future scope. }
             LogDebug('responses: skipping unsupported input item type "%s"',
                      [ItemType]);
           end;
@@ -15044,6 +15114,13 @@ begin
     begin
       WriteJSON(AResp, 503,
         '{"error":{"message":"no provider configured","type":"server_error"}}');
+      Exit;
+    end;
+    { Pictures for a provider that cannot carry them (the relay): a 400
+      now, as /v1/chat/completions does. }
+    if MessagesHaveImages(Msgs) and (ProviderImageSupport(Prim, ReqModel) = iisNo) then
+    begin
+      WriteJSON(AResp, 400, ImageErrorJSON(MessageImageRefusal));
       Exit;
     end;
 

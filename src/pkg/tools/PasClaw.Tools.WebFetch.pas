@@ -54,6 +54,16 @@ procedure RegisterWebFetchTool(R: TToolRegistry);
 function FetchTextGuarded(const URL: string; MaxBytes: Integer;
                           out Body, Err: string): Boolean;
 
+(* The bytes at an https:// URL a client handed the gateway (an image
+   part's URL), for a caller that is not the model. Always guarded,
+   whatever sandbox.block_private_networks says: the SSRF pre-check on
+   the URL and on every redirect (a private, loopback or link-local
+   address is refused; so is a redirect off https). False with Err on
+   refusal, network failure, a non-2xx status, or a body over MaxBytes
+   -- the download stops there. *)
+function FetchBytesGuarded(const URL: string; MaxBytes: Integer;
+                           out Bytes: TBytes; out Err: string): Boolean;
+
 implementation
 
 uses
@@ -73,6 +83,10 @@ type
      try/except in Tool_WebFetch surfaces it as the same "SSRF
      blocked" string a direct hit would produce. *)
   TWebFetchRedirectGuard = class
+  public
+    { guard every redirect, whatever NetworkBlockingActive says, and
+      refuse one that leaves https (FetchBytesGuarded) }
+    Always: Boolean;
     procedure OnRedirect(var Dest: string;
                           var Allow: Boolean;
                           var Reason: string);
@@ -98,7 +112,13 @@ var
   Why: string;
 begin
   Allow := True;
-  if not NetworkBlockingActive then Exit;
+  if not (Always or NetworkBlockingActive) then Exit;
+  if Always and IsAbsoluteHttpURL(Dest) and not SameText(Copy(Dest, 1, 8), 'https://') then
+  begin
+    Allow := False;
+    Reason := 'redirect to ' + Dest + ' refused (not https)';
+    Exit;
+  end;
 
   { Same-origin redirects retain the host that already passed the
     pre-check. Two flavours:
@@ -415,6 +435,80 @@ begin
       end;
     end;
     Body := TEncoding.UTF8.GetString(Sink.Bytes);
+    Result := True;
+  finally
+    Sink.Free;
+    Guard.Free;
+  end;
+end;
+
+function FetchBytesGuarded(const URL: string; MaxBytes: Integer;
+                           out Bytes: TBytes; out Err: string): Boolean;
+var
+  Guard: TWebFetchRedirectGuard;
+  Resp: THTTPResult;
+  Headers: array of THeaderPair;
+  Sink: TCappedBodyStream;
+  Declared: Int64;
+begin
+  Result := False;
+  SetLength(Bytes, 0);
+  Err := '';
+  SetLength(Headers, 0);
+  if not LowerStartsWith(URL, 'https://') then
+  begin
+    Err := 'only https:// URLs';
+    Exit;
+  end;
+  if URLIsLocal(URL, Err) then
+  begin
+    Err := 'refused: ' + Err;
+    Exit;
+  end;
+  Err := '';
+  if MaxBytes < 1 then MaxBytes := 1;
+  Resp := Default(THTTPResult);
+  Guard := TWebFetchRedirectGuard.Create;
+  Guard.Always := True;
+  { one byte over the cap tells "too large" from "exactly the cap" }
+  Sink := TCappedBodyStream.Create(MaxBytes + 1);
+  try
+    try
+      Resp := GetURLToStreamGuarded(URL, Sink, Headers, 20,
+                                    'Mozilla/5.0 (PasClaw image fetch)', 'image/*',
+                                    Guard.OnRedirect);
+    except
+      on E: Exception do
+        if not Sink.Full then
+        begin
+          Err := E.Message;
+          Exit;
+        end;
+    end;
+    if Sink.Full then
+    begin
+      Err := Format('larger than the limit of %d bytes', [MaxBytes]);
+      Exit;
+    end;
+    if (Resp.StatusCode < 200) or (Resp.StatusCode >= 300) then
+    begin
+      Err := 'HTTP ' + IntToStr(Resp.StatusCode);
+      if Resp.ErrorMsg <> '' then Err := Err + ': ' + Resp.ErrorMsg;
+      Exit;
+    end;
+    if Resp.ErrorMsg <> '' then
+    begin
+      Err := Resp.ErrorMsg;
+      Exit;
+    end;
+    Declared := DeclaredContentLength(Resp.RespHeaders);
+    if (Declared >= 0) and (Length(Sink.Bytes) < Declared) then
+    begin
+      Err := Format('connection closed after %d of %d bytes',
+                    [Length(Sink.Bytes), Declared]);
+      Exit;
+    end;
+    Bytes := Sink.Bytes;
     Result := True;
   finally
     Sink.Free;

@@ -35,6 +35,18 @@ type
     ProviderSignature: string;
   end;
 
+  (* A picture a person attached to a user message (an image part sent to
+     /v1/chat/completions or /v1/responses). The bytes are NOT here: they
+     are in Path, a file PasClaw saved in its own chat-images directory
+     (PasClaw.Providers.MessageImage), so a session file keeps a short
+     reference, never megabytes of base64. A provider reads the file when
+     it builds a request, and only from that directory. *)
+  TMessageImage = record
+    Mime: string;   { image/png, image/jpeg, image/gif or image/webp }
+    Path: string;   { the saved file }
+  end;
+  TMessageImageArray = array of TMessageImage;
+
   { A chat message. The Content field holds plain text; ToolCalls and
     ToolCallId are non-empty for assistant tool-call responses and tool-result
     inputs respectively. }
@@ -58,6 +70,9 @@ type
        sends back only a blob it wrote (ReasoningCarryFor). Gemini's
        thoughtSignature stays on the tool call (ProviderSignature). *)
     ReasoningCarry: string;
+    (* Pictures attached to a user message, oldest first; empty for every
+       other message and in every session written before they existed. *)
+    Images:     TMessageImageArray;
   end;
 
   { A tool exposed to the model (OpenAI-compatible function shape; Anthropic
@@ -354,6 +369,7 @@ begin
   SetLength(Result.ToolCalls, 0);
   Result.Thinking   := '';
   Result.ReasoningCarry := '';
+  SetLength(Result.Images, 0);
 end;
 
 end.
