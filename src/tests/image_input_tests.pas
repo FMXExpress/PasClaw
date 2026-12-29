@@ -30,6 +30,7 @@ program image_input_tests;
 {$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes,
   PasClaw.JSON,
   PasClaw.Crypto.HMAC,
@@ -376,6 +377,18 @@ begin
   Bad.Path := Other;
   Check(not LoadMessageImage(Bad, L), 'load: a file outside the directory is not read');
   DeleteFile(Other);
+  { one of our names, in our directory, but the bytes are not a PNG }
+  Other := MessageImageDir + 'img-' + StringOfChar('a', 64) + '.png';
+  F := TFileStream.Create(Other, fmCreate);
+  try
+    F.WriteBuffer(JPEG[0], Length(JPEG));
+  finally
+    F.Free;
+  end;
+  Bad := Img;
+  Bad.Path := Other;
+  Check(not LoadMessageImage(Bad, L), 'load: a .png whose bytes are a JPEG is not sent');
+  DeleteFile(Other);
   Bad := Img;
   Bad.Path := MessageImageDir + 'notes.png';
   Check(not LoadMessageImage(Bad, L), 'load: a name SaveMessageImage does not give');
@@ -562,6 +575,7 @@ begin
   Check(not DecodeBase64Strict('aGVsb', B), 'base64: one dangling character');
   Check(not DecodeBase64Strict('aGV*', B), 'base64: a character outside the alphabet');
   Check(not DecodeBase64Strict('aGVsbG8===', B), 'base64: too much padding');
+  Check(not DecodeBase64Strict('aG==aGVs', B), 'base64: padding in the middle');
   Check(SniffImageMime(PNG) = 'image/png', 'sniff png');
   Check(SniffImageMime(JPEG) = 'image/jpeg', 'sniff jpeg');
   Check(SniffImageMime(GIF) = 'image/gif', 'sniff gif');
