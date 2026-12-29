@@ -350,6 +350,11 @@ type
     (* A skill that no session has invoked in this many days is listed
        as unused in the report. It is never removed automatically. *)
     UnusedSkillDays:    Integer;
+    (* maintenance.chat_images_days -- a saved chat picture
+       (<home>/chat-images) that no saved conversation names is removed
+       once it is this many days old. A picture any conversation names is
+       never removed, however old. Default 1; at least 1. *)
+    ChatImagesDays:     Integer;
     (* Ask the background model for a short critique of the day's
        sessions and write it to memory/reviews/<date>.md. One provider
        call per pass; off by default because it costs money. *)
@@ -1931,6 +1936,7 @@ begin
   Maintenance.At                 := DefaultMaintenanceAt;
   Maintenance.KeepSupersededDays := 30;
   Maintenance.UnusedSkillDays    := 30;
+  Maintenance.ChatImagesDays     := 1;
   Maintenance.Review             := False;
   Maintenance.Backup             := False;
   Backup.Dir         := '';        { empty = <home>/backups }
@@ -2510,7 +2516,7 @@ begin
       Root.PutArray('instructions', Arr);
     end;
     if (Maintenance.KeepSupersededDays <> 30) or (Maintenance.UnusedSkillDays <> 30)
-       or Maintenance.Review or Maintenance.Backup or not Maintenance.Auto
+       or (Maintenance.ChatImagesDays <> 1) or Maintenance.Review or Maintenance.Backup or not Maintenance.Auto
        or (Maintenance.At <> DefaultMaintenanceAt) then
     begin
       Tmp := TJsonObject.Create;
@@ -2521,6 +2527,8 @@ begin
           Tmp.PutStr('at', Maintenance.At);
         Tmp.PutInt ('keep_superseded_days', Maintenance.KeepSupersededDays);
         Tmp.PutInt ('unused_skill_days',    Maintenance.UnusedSkillDays);
+        if Maintenance.ChatImagesDays <> 1 then
+          Tmp.PutInt('chat_images_days', Maintenance.ChatImagesDays);
         Tmp.PutBool('review',               Maintenance.Review);
         Tmp.PutBool('backup',               Maintenance.Backup);
         Root.PutObject('maintenance', Tmp);
@@ -3500,6 +3508,8 @@ begin
     try
       Maintenance.KeepSupersededDays := Integer(Obj.GetInt('keep_superseded_days', Maintenance.KeepSupersededDays));
       Maintenance.UnusedSkillDays    := Integer(Obj.GetInt('unused_skill_days',    Maintenance.UnusedSkillDays));
+      Maintenance.ChatImagesDays     := Integer(Obj.GetInt('chat_images_days',     Maintenance.ChatImagesDays));
+      if Maintenance.ChatImagesDays < 1 then Maintenance.ChatImagesDays := 1;
       Maintenance.Review             := Obj.GetBool('review', Maintenance.Review);
       Maintenance.Backup             := Obj.GetBool('backup', Maintenance.Backup);
       Maintenance.Auto               := Obj.GetBool('auto', Maintenance.Auto);

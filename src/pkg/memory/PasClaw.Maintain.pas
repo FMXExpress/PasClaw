@@ -64,6 +64,7 @@ uses
   SysUtils, Classes,
   PasClaw.Config,
   PasClaw.Providers.Intf,
+  PasClaw.Session.ChatImages,   { TChatImageSweep -- the report's chat pictures }
   PasClaw.Skills.Loader;
 
 const
@@ -94,6 +95,9 @@ type
     { sessions.cleanup_days: chats untouched this long go, with their
       subagents. 0 = off. }
     CleanupDays:        Integer;
+    { maintenance.chat_images_days: an unreferenced saved chat picture
+      older than this goes (PasClaw.Session.ChatImages). }
+    ChatImagesDays:     Integer;
     CoreBudget: Integer;
     Review:     Boolean;
     Provider:   ILLMProvider;  { required when Review }
@@ -121,6 +125,8 @@ type
     SubagentsRemoved: Integer;
     { Chats sessions.cleanup_days removed (or would), by id. }
     ChatsRemoved: TArray<string>;
+    { Saved chat pictures no conversation names (PasClaw.Session.ChatImages). }
+    ChatImages: TChatImageSweep;
     InputTokens, OutputTokens: Int64;
     FailureSamples: TArray<string>;
     { One line per recurring pattern, most frequent first, at most
@@ -277,6 +283,19 @@ begin
   Arr[High(Arr)] := S;
 end;
 
+{ "1 day" / "3 days" without the number: the word alone. }
+function Plural2(N: Integer; const One, Many: string): string;
+begin
+  if N = 1 then Result := One else Result := Many;
+end;
+
+function SizeText(N: Int64): string;
+begin
+  if N < 1024 then Result := IntToStr(N) + ' B'
+  else if N < 1024 * 1024 then Result := IntToStr(N div 1024) + ' KB'
+  else Result := FormatFloat('0.0', N / (1024 * 1024)) + ' MB';
+end;
+
 function Plural(N: Integer; const One, Many: string): string;
 begin
   if N = 1 then Result := IntToStr(N) + ' ' + One else Result := IntToStr(N) + ' ' + Many;
@@ -360,6 +379,13 @@ begin
     if R.SubagentsRemoved > 0 then
       L.Add(Format('- subagent conversations whose chat no longer exists: %d %s',
                    [R.SubagentsRemoved, Line]));
+    if R.ChatImages.Aborted then
+      L.Add('- saved chat pictures: none removed (' + R.ChatImages.Reason + ')')
+    else if R.ChatImages.Removed > 0 then
+      L.Add(Format('- saved chat pictures no conversation names, older than %d %s (maintenance.chat_images_days): %d %s, %s; %d kept',
+                   [O.ChatImagesDays, Plural2(O.ChatImagesDays, 'day', 'days'), R.ChatImages.Removed, Line,
+                    SizeText(R.ChatImages.BytesRemoved),
+                    R.ChatImages.Referenced + R.ChatImages.TooNew]));
     if Length(R.FailureSamples) > 0 then
     begin
       L.Add('- failure samples:');
@@ -455,6 +481,7 @@ begin
     Result.KeepSupersededDays := Cfg.Maintenance.KeepSupersededDays;
     Result.UnusedSkillDays    := Cfg.Maintenance.UnusedSkillDays;
     Result.CleanupDays        := Cfg.SessionsCleanupDays;
+    Result.ChatImagesDays     := Cfg.Maintenance.ChatImagesDays;
     Result.CoreBudget         := Cfg.MemoryCoreBudgetBytes;
     Result.Review             := Cfg.Maintenance.Review;
     Result.DoBackup           := Cfg.Maintenance.Backup;
@@ -470,6 +497,7 @@ begin
   begin
     Result.KeepSupersededDays := 30;
     Result.UnusedSkillDays    := 30;
+    Result.ChatImagesDays     := DefaultChatImagesDays;
     Result.CoreBudget         := 16384;
     Result.KeepDaily := 7; Result.KeepWeekly := 4; Result.KeepMonthly := 6;
     Result.BackupWithSecrets := True;
@@ -621,6 +649,20 @@ begin
   except
     on E: Exception do
       AddStr(R.Warnings, 'subagent conversations: ' + E.Message);
+  end;
+
+  { 2c. Saved chat pictures nothing names any more: after the chat and
+    subagent cleanups above, so a picture only they named can go. A
+    picture any kept conversation names stays, however old. If a
+    conversation file cannot be read, nothing goes this run. }
+  try
+    R.ChatImages := SweepChatImages(O.Home, ChatImageSessionDirs(O.Home),
+                                    O.ChatImagesDays, O.NowUnix, O.DryRun);
+    if R.ChatImages.Aborted then
+      AddStr(R.Warnings, 'chat pictures: none removed -- ' + R.ChatImages.Reason);
+  except
+    on E: Exception do
+      AddStr(R.Warnings, 'chat pictures: ' + E.Message);
   end;
 
   { 3 + 3b + 4a. Sessions: stats over SinceDays, recurring patterns over
@@ -859,6 +901,9 @@ begin
                    [O.Today, R.FactsRemoved, R.FactsActive, R.SessionsScanned, R.ToolCalls,
                     R.ToolFailures, R.RecurringCount, R.ScarsNew,
                     Length(R.UnusedSkills), Length(R.OverlapPairs)]);
+  if R.ChatImages.Removed > 0 then
+    Result := Result + Format('; %d chat pictures removed (%d bytes)',
+                              [R.ChatImages.Removed, R.ChatImages.BytesRemoved]);
   if R.BackupPath <> '' then Result := Result + '; backup ' + ExtractFileName(R.BackupPath);
   if R.ReportPath <> '' then Result := Result + '; report ' + R.ReportPath;
   if Length(R.Warnings) > 0 then
