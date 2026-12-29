@@ -135,6 +135,7 @@ uses
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Providers.ToolImage,   { a screenshot a tool returned, as an image_url }
+  PasClaw.Providers.MessageImage,   { a picture the person attached, as an image_url }
   PasClaw.Providers.Stream;
 
 function NoOpenAIServerTools: TOpenAIServerTools;
@@ -349,6 +350,46 @@ var
     SetLength(PendingImages, 0);
   end;
 
+  (* A user message with pictures the person attached (TMessage.Images):
+     content as parts, the text and then an image_url part per picture,
+     each a data URL -- the same shape the screenshots above go out in. *)
+  procedure PutUserParts(Dest: TJsonObject; const Msg: TMessage);
+  var
+    Parts: TJsonArray;
+    Part, Url: TJsonObject;
+    Imgs: TLoadedImageArray;
+    Missing, k: Integer;
+    Text: string;
+  begin
+    Imgs := LoadMessageImages(Msg, Missing);
+    Text := Msg.Content;
+    if Missing > 0 then
+      Text := TrimRight(Text + sLineBreak + sLineBreak + MessageImageMissingNote(Missing));
+    if Length(Imgs) = 0 then
+    begin
+      Dest.PutStr('content', Text);
+      Exit;
+    end;
+    Parts := TJsonArray.Create;
+    if Text <> '' then
+    begin
+      Part := TJsonObject.Create;
+      Part.PutStr('type', 'text');
+      Part.PutStr('text', Text);
+      Parts.AddObject(Part);
+    end;
+    for k := 0 to High(Imgs) do
+    begin
+      Part := TJsonObject.Create;
+      Part.PutStr('type', 'image_url');
+      Url := TJsonObject.Create;
+      Url.PutStr('url', 'data:' + Imgs[k].Mime + ';base64,' + Imgs[k].Data);
+      Part.PutObject('image_url', Url);
+      Parts.AddObject(Part);
+    end;
+    Dest.PutArray('content', Parts);
+  end;
+
 begin
   PendingImages := nil;
   Root := TJsonObject.Create;
@@ -421,6 +462,8 @@ begin
       { a screenshot that newer ones replaced says so in its text }
       if Messages[i].Role = mrTool then
         M.PutStr('content', ToolImageText(Messages, ToolImages, i))
+      else if (Messages[i].Role = mrUser) and (Length(Messages[i].Images) > 0) then
+        PutUserParts(M, Messages[i])
       else
         M.PutStr('content', Messages[i].Content);
 

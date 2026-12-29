@@ -55,6 +55,19 @@ type
     procedure SetEntryName(const Name: string);
   end;
 
+  (* Whether a provider can take the pictures a user message carries
+     (TMessage.Images). A provider that does not implement IImageInput is
+     iisUnknown: the pictures are sent, and a model that cannot read them
+     answers with its own error. iisNo is for a provider that has no way
+     to carry them at all (the relay): the gateway refuses such a request
+     with a 400 before the turn starts. *)
+  TImageInputSupport = (iisUnknown, iisNo, iisYes);
+
+  IImageInput = interface
+    ['{6F1E1A1B-7B0E-4B53-B6E3-71D9F1F1A003}']
+    function ImageInputSupport(const Model: string): TImageInputSupport;
+  end;
+
   { What the built-in providers descend from: carries the entry name. }
   TProviderBase = class(TInterfacedObject, IProviderEntry)
   private
@@ -69,7 +82,18 @@ type
    one, else GetName; lowercase. '' for nil. *)
 function ProviderEntryName(const P: ILLMProvider): string;
 
+{ P's IImageInput answer for Model; iisUnknown when it has none. }
+function ProviderImageSupport(const P: ILLMProvider; const Model: string): TImageInputSupport;
+
 implementation
+
+function ProviderImageSupport(const P: ILLMProvider; const Model: string): TImageInputSupport;
+var
+  I: IImageInput;
+begin
+  Result := iisUnknown;
+  if (P <> nil) and Supports(P, IImageInput, I) then Result := I.ImageInputSupport(Model);
+end;
 
 function TProviderBase.GetEntryName: string;
 begin

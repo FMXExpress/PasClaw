@@ -49,6 +49,10 @@ const
 
   { maintenance.at: when the gateway runs the nightly pass on its own. }
   DefaultMaintenanceAt = '03:00';
+  { gateway.max_image_bytes / max_images (TGatewayConfig) -- the same
+    values as PasClaw.Providers.MessageImage's defaults }
+  DefaultGatewayMaxImageBytes = Int64(20) * 1024 * 1024;
+  DefaultGatewayMaxImages     = 16;
 
 type
   TGatewayConfig = record
@@ -81,6 +85,14 @@ type
        --no-mcp-ask-agent / --mcp-ask-agent override it per run. Written
        to config.json only when false. *)
     MCPAskAgent: Boolean;
+    (* gateway.max_image_bytes / gateway.max_images -- the pictures an
+       OpenAI-shaped request (/v1/chat/completions, /v1/responses) may
+       carry: decoded bytes per picture (default 20 MB, at most 64 MB)
+       and pictures per request (default 16, at most 100). Written to
+       config.json only when they differ from the defaults. See
+       PasClaw.Providers.MessageImage. *)
+    MaxImageBytes: Int64;
+    MaxImages:     Integer;
   end;
 
   (*  TOtelHeader -- one header pair for OTLP exports. The
@@ -338,6 +350,11 @@ type
     (* A skill that no session has invoked in this many days is listed
        as unused in the report. It is never removed automatically. *)
     UnusedSkillDays:    Integer;
+    (* maintenance.chat_images_days -- a saved chat picture
+       (<home>/chat-images) that no saved conversation names is removed
+       once it is this many days old. A picture any conversation names is
+       never removed, however old. Default 1; at least 1. *)
+    ChatImagesDays:     Integer;
     (* Ask the background model for a short critique of the day's
        sessions and write it to memory/reviews/<date>.md. One provider
        call per pass; off by default because it costs money. *)
@@ -1788,6 +1805,8 @@ begin
   Gateway.BindAddr := '127.0.0.1';
   Gateway.Port     := 8088;
   Gateway.MCPAskAgent := True;
+  Gateway.MaxImageBytes := DefaultGatewayMaxImageBytes;
+  Gateway.MaxImages     := DefaultGatewayMaxImages;
   Gateway.Token    := '';
   { OpenTelemetry diagnostics defaults: off, but pre-populated with
     the OTel Collector localhost address so flipping enabled=true is
@@ -1917,6 +1936,7 @@ begin
   Maintenance.At                 := DefaultMaintenanceAt;
   Maintenance.KeepSupersededDays := 30;
   Maintenance.UnusedSkillDays    := 30;
+  Maintenance.ChatImagesDays     := 1;
   Maintenance.Review             := False;
   Maintenance.Backup             := False;
   Backup.Dir         := '';        { empty = <home>/backups }
@@ -2179,6 +2199,10 @@ begin
       Gw.PutArray('allowed_hosts', HostsArr);
     end;
     if not Gateway.MCPAskAgent then Gw.PutBool('mcp_ask_agent', False);
+    if Gateway.MaxImageBytes <> DefaultGatewayMaxImageBytes then
+      Gw.PutInt('max_image_bytes', Gateway.MaxImageBytes);
+    if Gateway.MaxImages <> DefaultGatewayMaxImages then
+      Gw.PutInt('max_images', Gateway.MaxImages);
     Root.PutObject('gateway', Gw);
 
     (* diagnostics.otel round-trip. Without this block, ANY command
@@ -2492,7 +2516,7 @@ begin
       Root.PutArray('instructions', Arr);
     end;
     if (Maintenance.KeepSupersededDays <> 30) or (Maintenance.UnusedSkillDays <> 30)
-       or Maintenance.Review or Maintenance.Backup or not Maintenance.Auto
+       or (Maintenance.ChatImagesDays <> 1) or Maintenance.Review or Maintenance.Backup or not Maintenance.Auto
        or (Maintenance.At <> DefaultMaintenanceAt) then
     begin
       Tmp := TJsonObject.Create;
@@ -2503,6 +2527,8 @@ begin
           Tmp.PutStr('at', Maintenance.At);
         Tmp.PutInt ('keep_superseded_days', Maintenance.KeepSupersededDays);
         Tmp.PutInt ('unused_skill_days',    Maintenance.UnusedSkillDays);
+        if Maintenance.ChatImagesDays <> 1 then
+          Tmp.PutInt('chat_images_days', Maintenance.ChatImagesDays);
         Tmp.PutBool('review',               Maintenance.Review);
         Tmp.PutBool('backup',               Maintenance.Backup);
         Root.PutObject('maintenance', Tmp);
@@ -3089,6 +3115,8 @@ begin
       Gateway.Port     := Obj.GetInt('port',      Gateway.Port);
       Gateway.Token    := Obj.GetStr('token',     Gateway.Token);
       Gateway.MCPAskAgent := Obj.GetBool('mcp_ask_agent', Gateway.MCPAskAgent);
+      Gateway.MaxImageBytes := Obj.GetInt('max_image_bytes', Gateway.MaxImageBytes);
+      Gateway.MaxImages     := Integer(Obj.GetInt('max_images', Gateway.MaxImages));
       Arr := Obj.ChildArray('allowed_hosts');
       if Arr <> nil then
       try
@@ -3480,6 +3508,8 @@ begin
     try
       Maintenance.KeepSupersededDays := Integer(Obj.GetInt('keep_superseded_days', Maintenance.KeepSupersededDays));
       Maintenance.UnusedSkillDays    := Integer(Obj.GetInt('unused_skill_days',    Maintenance.UnusedSkillDays));
+      Maintenance.ChatImagesDays     := Integer(Obj.GetInt('chat_images_days',     Maintenance.ChatImagesDays));
+      if Maintenance.ChatImagesDays < 1 then Maintenance.ChatImagesDays := 1;
       Maintenance.Review             := Obj.GetBool('review', Maintenance.Review);
       Maintenance.Backup             := Obj.GetBool('backup', Maintenance.Backup);
       Maintenance.Auto               := Obj.GetBool('auto', Maintenance.Auto);

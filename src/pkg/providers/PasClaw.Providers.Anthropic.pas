@@ -158,6 +158,7 @@ uses
   PasClaw.Providers.HTTP,
   PasClaw.Providers.Stream,
   PasClaw.Providers.ToolImage,   { a screenshot a tool returned, as an image block }
+  PasClaw.Providers.MessageImage,   { a picture the person attached, as an image block }
   PasClaw.Logger;
 
 function NoAnthropicServerTools: TAnthropicServerTools;
@@ -391,6 +392,9 @@ var
   i, j, k, Emitted, LastIdx, ImgIdx, MaxTok, Room, TurnStart, Major, Minor: Integer;
   Sys, Level, Family, Carry: string;
   ToolImages: TToolImageArray;
+  UserImgs: TLoadedImageArray;
+  Missing: Integer;
+  UserText: string;
   Style: TAnthropicThinkStyle;
   ThinkOn, SendCarry, AnyCarry, ForcedTool: Boolean;
 begin
@@ -642,10 +646,34 @@ begin
       end
       else
       begin
-        Block := TJsonObject.Create;
-        Block.PutStr('type', 'text');
-        Block.PutStr('text', Messages[i].Content);
-        ContentArr.AddObject(Block);
+        { Pictures the person attached (TMessage.Images): image blocks,
+          ahead of the text as Anthropic's guide puts them. An empty text
+          block is refused, so a message that is only pictures has none. }
+        UserImgs := nil;
+        Missing := 0;
+        if Messages[i].Role = mrUser then
+          UserImgs := LoadMessageImages(Messages[i], Missing);
+        for k := 0 to High(UserImgs) do
+        begin
+          ImgPart := TJsonObject.Create;
+          ImgPart.PutStr('type', 'image');
+          ImgSrc := TJsonObject.Create;
+          ImgSrc.PutStr('type',       'base64');
+          ImgSrc.PutStr('media_type', UserImgs[k].Mime);
+          ImgSrc.PutStr('data',       UserImgs[k].Data);
+          ImgPart.PutObject('source', ImgSrc);
+          ContentArr.AddObject(ImgPart);
+        end;
+        UserText := Messages[i].Content;
+        if Missing > 0 then
+          UserText := TrimRight(UserText + sLineBreak + sLineBreak + MessageImageMissingNote(Missing));
+        if (UserText <> '') or (Length(UserImgs) = 0) then
+        begin
+          Block := TJsonObject.Create;
+          Block.PutStr('type', 'text');
+          Block.PutStr('text', UserText);
+          ContentArr.AddObject(Block);
+        end;
       end;
       Msg.PutArray('content', ContentArr);
       MsgArr.AddObject(Msg);

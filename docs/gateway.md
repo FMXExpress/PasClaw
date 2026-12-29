@@ -95,8 +95,8 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/backups/<name>/restore` | POST | `pasclaw restore` into this gateway's home: `{"force": true}` overlays an existing workspace (without it, 409 with `needs_force`). Answers `files`, `workspace`, `workspace_dir`, `config_written`, `config_backup` (the `.bak`), `redacted` (keys to re-enter), `restart_required: true` and a `note`: restart PasClaw to load what came back. |
 | `/v1/stats/reset` | POST | Set every saved counter back to zero; conversations are kept. The Stats tab's **Reset totals** button. |
 | `/v1/chat` | POST | PasClaw JSON chat endpoint accepting `{"message":"..."}`. With `verification.scenarios` configured the response carries `verification: {ok, rounds, passed, failed, summary}`, the result of the held-out checks PasClaw ran after the model's final answer. |
-| `/v1/chat/completions` | POST | OpenAI Chat Completions-compatible. Streams with `stream: true`. With `verification.scenarios` configured, an answer whose held-out checks still fail ends with `[verification: … -- this answer is NOT verified …]`, streamed or not, and a non-streaming reply also carries the `verification` object. When the provider refuses (bad key, unreachable, rate limit after retries) the answer is an error, not the provider's text dressed as a reply: HTTP 502 `{"error": {"message", "type": "provider_error", "upstream_status"}}`, or with `stream: true` an OpenAI error frame then `[DONE]`. A named session keeps the user's message and gains no assistant turn for it. |
-| `/v1/responses` | POST | OpenAI Responses-compatible. String or message-array `input`. Streams with `stream: true`. Held-out verification is reported as on `/v1/chat/completions` when PasClaw runs the tool loop (no client-supplied `tools`). |
+| `/v1/chat/completions` | POST | OpenAI Chat Completions-compatible. A user message's `image_url` parts are sent to the model ([pictures](#pictures-on-the-openai-routes)). Streams with `stream: true`. With `verification.scenarios` configured, an answer whose held-out checks still fail ends with `[verification: … -- this answer is NOT verified …]`, streamed or not, and a non-streaming reply also carries the `verification` object. When the provider refuses (bad key, unreachable, rate limit after retries) the answer is an error, not the provider's text dressed as a reply: HTTP 502 `{"error": {"message", "type": "provider_error", "upstream_status"}}`, or with `stream: true` an OpenAI error frame then `[DONE]`. A named session keeps the user's message and gains no assistant turn for it. |
+| `/v1/responses` | POST | OpenAI Responses-compatible. String or message-array `input`; `input_image` parts are sent to the model ([pictures](#pictures-on-the-openai-routes)). Streams with `stream: true`. Held-out verification is reported as on `/v1/chat/completions` when PasClaw runs the tool loop (no client-supplied `tools`). |
 | `/v1/permissions` | GET | Permission requests waiting for an answer (`{"pending":[{id, session, tool, resource, args, reason, action}]}`). `action` is the exact action as text for a person: the tool's name, then one line per argument. A request appears when a `permissions` rule says `ask` during a turn, or for every call to a tool that is not read-only when `permissions_ask_before` is `always`; the same object is published as a `permission_request` desktop event. |
 | `/v1/permissions/<id>` | POST | Answer one: `{"answer":"allow"}` (once), `"session"` (remember for that session), or `"deny"`. 404 once it has been answered, has timed out (`permissions_ask_timeout_sec`, then refused as unanswered), or was withdrawn because the streamed turn that raised it was stopped by its client. A streamed `/v1/chat/completions` request sent with `X-PasClaw-Asks: inline` (the web UI sends it) also gets each ask as a `: pasclaw-ask {id, tool, resource, args, reason}` SSE comment and the outcome as `: pasclaw-ask-resolved {id, answer}`, and the web UI draws it as a card in the chat; other clients never see a question they cannot show. With neither that stream nor a desktop-events subscriber, an `ask` is not asked and is refused at once. See [Security → Permissions](./security.md#permissions-ordered-rules). |
 | `/v1/workflows` | GET, POST | Saved workflows; save one (the operator's saves are not staged). `/v1/workflows/<id>`: GET, PUT, DELETE. |
@@ -660,6 +660,32 @@ curl http://127.0.0.1:8088/v1/responses \
 Tool passthrough so Codex CLI can drive its own tools. Streaming is intentionally unsupported — Codex CLI doesn't stream on this route.
 
 Server-side `call_id` → `thoughtSignature` cache means stock OpenAI-Responses clients round-trip Gemini 3's signed function calls across turns even when they strip PasClaw's `provider_signature` extension.
+
+## Pictures on the OpenAI routes
+
+A user message can carry pictures, and they reach the model as images, not dropped:
+
+```sh
+# /v1/chat/completions: image_url parts ({"url": ...} or a bare string; "detail" is accepted, not forwarded)
+curl http://127.0.0.1:8088/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model":"claude-opus-4-7","messages":[{"role":"user","content":[
+    {"type":"text","text":"What is in this picture?"},
+    {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo..."}}]}]}'
+
+# /v1/responses: input_image parts (a data URL or an https URL)
+curl http://127.0.0.1:8088/v1/responses -H 'Content-Type: application/json' -d '{
+  "model":"claude-opus-4-7","input":[{"role":"user","content":[
+    {"type":"input_text","text":"And this one?"},
+    {"type":"input_image","image_url":"https://example.com/cat.jpg"}]}]}'
+```
+
+- **What is taken:** PNG, JPEG, GIF and WebP, as a base64 `data:` URL or an `https://` URL. The type is read from the bytes (a JPEG labelled `image/png` goes out as `image/jpeg`); a `data:` URL must also name one of the four types. A `content` array's text parts are joined as before. An `input_image` sent as an input item of its own is a user message with that picture.
+- **Caps:** 20 MB per picture once decoded and 16 pictures per request by default; `gateway.max_image_bytes` (at most 64 MB) and `gateway.max_images` (at most 100) in config.json change them.
+- **https URLs are fetched by the gateway**, not passed on: always through the SSRF guard (a private, loopback, link-local or cloud-metadata address is refused, on the URL and on every redirect, whatever `sandbox.block_private_networks` says), https only, a redirect off https refused, the same caps, 20 s. Every provider then gets the same checked bytes (Gemini and the local OpenAI-compatible servers take no URLs), and the conversation keeps the picture as it was.
+- **Refused with a 400**, `{"error":{"message":..., "type":"invalid_request_error"}}`, saying which message and picture: another type (`image/bmp`, SVG), bytes that are not a picture, a malformed data URL (not base64, bad characters, padding inside), over a cap, an `http://`, `file:` or private URL, a fetch that fails, a `file_id` (PasClaw has no Files API), a part of type `image`, and a picture in a message that is not the user's. Nothing goes to the model then.
+- **A provider that cannot take pictures:** the relay (its workers take text) answers `400 "this model does not accept images"` before the turn starts. For the other providers PasClaw cannot know whether a model reads pictures, so they are sent and a text-only model's own error comes back (a 502 `provider_error`). See [Providers → Pictures](./providers.md#pictures).
+- **Stored as a reference:** each picture is saved once as `<PasClaw home>/chat-images/img-<sha-256>.<ext>`, and the message keeps `"images": [{"mime", "path"}]` in its session file, never base64. With `session_context` the stored pictures go to the model again on later turns. A picture whose file is gone is not sent; the message's text says it is no longer available. Older session files load unchanged. The [maintenance pass](./maintenance.md#what-one-pass-does) removes a picture once no saved conversation names it (live file, `.log.jsonl`, `.orig.json`, subagent, any workspace) and it is older than `maintenance.chat_images_days` (default 1); a picture a kept conversation names is never removed, however old, and a session file that cannot be read or parsed stops the cleanup for that run.
+- `/v1/context` reads the text of a `content` array and leaves pictures out (nothing is fetched or saved). The web chat and Studio still attach files through `/v1/uploads` and name them in the message; they do not send image parts.
 
 ## `/v1/stats` — operator metrics
 

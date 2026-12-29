@@ -174,6 +174,19 @@ Auto-detected per provider on supported routes:
 - **OpenAI `web_search_options`** — server-side web search, default-on for genuine OpenAI endpoints only (compatibility shims skip it).
 - **Perplexity Sonar citation collation** — one synthesised answer plus the source URLs the model consulted.
 
+## Pictures
+
+A picture in a user message (sent to the gateway as an `image_url` / `input_image` part; see [Gateway → Pictures](./gateway.md#pictures-on-the-openai-routes)) is sent as real image content:
+
+| Family | How the picture goes out |
+|---|---|
+| Anthropic | an `image` block, `source: {type: "base64", media_type, data}`, before the message's text block |
+| OpenAI Chat Completions (OpenAI and every compatible backend: OpenRouter, Groq, Ollama, vLLM, LM Studio, ...) | the message's `content` becomes parts: a `text` part, then an `image_url` part per picture with a `data:` URL |
+| Gemini | an `inlineData` part (`mimeType`, `data`) per picture after the text part |
+| Relay | refused: the relay protocol carries text only, so the gateway answers `400 "this model does not accept images"` and the provider itself returns a 400 rather than drop them |
+
+A message with only pictures gets no empty text block or part. Whether a given model can read pictures is not known to PasClaw: a text-only model on an OpenAI-compatible server is sent them and its own error comes back. PasClaw has no OpenAI Responses-API provider; `/v1/responses` requests go through the families above.
+
 ## Minimal local-provider configs
 
 Ollama:
