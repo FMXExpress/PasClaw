@@ -335,13 +335,18 @@ anth_pair_gate = threading.Barrier(2, timeout=10)   # the two streams take turns
 
 
 def anth_prompt_index(msgs):
-    """The last user message that carries text (not only tool results)."""
+    """The last user message that is the user's (not tool results, which can
+    carry a text block after them: the turn's call note)."""
     for i in range(len(msgs) - 1, -1, -1):
         m = msgs[i]
         if m.get("role") != "user":
             continue
         c = m.get("content")
-        if isinstance(c, str) or any(b.get("type") == "text" for b in c or []):
+        if isinstance(c, str):
+            return i
+        if any(b.get("type") == "tool_result" for b in c or []):
+            continue
+        if any(b.get("type") == "text" for b in c or []):
             return i
     return 0
 

@@ -686,14 +686,14 @@ begin
   Headers := BuildAuthHeaders;
 
   LogDebug('%s POST %s (model=%s, body=%d bytes)', [FDisplayName, URL, UseModel, Length(Body)]);
-  { 600s read timeout: a high-effort model on a complex one-shot task
+  { provider_timeout_seconds (600 by default) read timeout: a high-effort model on a complex one-shot task
     can take 2-3 minutes to emit a reasoning preamble + a multi-KB
     tool-call body. 120s was tight for that and broke bench cells
     where a slow Claude subagent took ~130s to publish its first
     reply to the localhost stub. The 600s ceiling covers slow-think
     scenarios without affecting the happy path -- the read returns
     as soon as the body lands; the timeout is a ceiling, not a wait. }
-  Resp := PostJSON(URL, Body, Headers, 600);
+  Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
   (* A server that does not know reasoning_effort refuses the request and
      names the field. Ask once more without it, and leave it out for this
      server and model from now on. *)
@@ -704,7 +704,7 @@ begin
     NoteEffortRefused(EffortKey);
     Body := BuildOAIRequestFor(Messages, Tools, UseModel, Options, ServerTools,
                                FDisplayName, False);
-    Resp := PostJSON(URL, Body, Headers, 600);
+    Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
   end;
 
   Result.StatusCode := Resp.StatusCode;
@@ -959,9 +959,9 @@ begin
     Acc.Resp := Default(TLLMResponse);
     LogDebug('%s POST %s stream (model=%s, body=%d bytes)',
              [FDisplayName, URL, UseModel, Length(Body)]);
-    { Same 600 s ceiling as Chat: it bounds each read, and a stream that
+    { Same ceiling as Chat (provider_timeout_seconds): it bounds each read, and a stream that
       is producing tokens never waits that long between them. }
-    PostSSE(URL, Body, BuildAuthHeaders, 600, Acc.OnEvent, Status, ErrMsg, Raw, Events);
+    PostSSE(URL, Body, BuildAuthHeaders, ProviderTimeoutSeconds, Acc.OnEvent, Status, ErrMsg, Raw, Events);
     { As Chat: refused over reasoning_effort, asked again without it. }
     if SentEffort and RefusesReasoningEffort(Status, ErrMsg + ' ' + Raw) then
     begin
@@ -972,7 +972,7 @@ begin
       Acc.Resp := Default(TLLMResponse);
       Acc.Failed := '';
       Acc.Done := False;
-      PostSSE(URL, Body, BuildAuthHeaders, 600, Acc.OnEvent, Status, ErrMsg, Raw, Events);
+      PostSSE(URL, Body, BuildAuthHeaders, ProviderTimeoutSeconds, Acc.OnEvent, Status, ErrMsg, Raw, Events);
     end;
     Result := Acc.Resp;
     Result.StatusCode := Status;
@@ -1009,6 +1009,19 @@ begin
         Result.FinishReason := 'error';
         SetLength(Result.ToolCalls, 0);
       end;
+    end
+    else if (Acc.Failed = '') and (Events > 0) and (not Acc.Done) and
+            (Acc.Resp.FinishReason = '') then
+    begin
+      { The stream ended with neither a finish_reason nor [DONE]: the
+        connection broke, or stalled past the wait, in the middle of the
+        answer. What arrived is not the answer. No status -- the loop asks
+        again, as for any transport failure. }
+      if ErrMsg = '' then ErrMsg := 'the connection closed before the answer ended';
+      Result.StatusCode := -1;
+      Result.Content := Format('%s stream broke off: %s', [FDisplayName, ErrMsg]);
+      Result.FinishReason := 'error';
+      SetLength(Result.ToolCalls, 0);
     end
     else if Acc.Failed <> '' then
     begin

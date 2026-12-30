@@ -181,6 +181,17 @@ type
        text (parts:[{text:""}] + groundingMetadata) for a rank-these-passages
        prompt. Off by default; providers without server tools ignore it. *)
     DisableServerTools: Boolean;
+    (* What this one call should tell the model and no later call will:
+       the turn's clock, the progress ledger, the turn's working state and
+       the working directory's current listing. Only a provider that says
+       it takes it (ICallNote) is given it, and it puts it AFTER the cached
+       prefix of the request -- the Anthropic builder as a last text block
+       of the last user message, past the last cache breakpoint -- so the
+       system prompt and the history stay byte-identical from call to call
+       and from turn to turn. Every other provider is called as before,
+       with these in the system prompt and the history (the tool loop
+       decides; see PasClaw.Tools.ToolLoop). *)
+    CallNote:      string;
     Extra:         string;   { provider-specific JSON object }
   end;
 
@@ -198,6 +209,16 @@ const
   { The most thinking text kept per round (TMessage.Thinking). }
   MaxStoredThinkingChars = 12 * 1024;
   ThinkingTruncatedMark  = ' [thinking truncated]';
+  (* Headers of the system prompt's parts that change from turn to turn,
+     as their makers write them, so the tool loop can move them out of the
+     cached prefix for a provider that takes a call note (ICallNote):
+     PasClaw.Session.Store.FormatWorkingStateBlock's header and the line of
+     PasClaw.Agent.Prompt.BuildWorkspaceSection that lists the working
+     directory. *)
+  WorkingStateHeader     = '## Working state from prior turns';
+  WorkspaceListingLabel  = 'Top-level entries: ';
+  DefaultProviderTimeoutSeconds = 600;
+  MinProviderTimeoutSeconds     = 30;
 
 (* A thinking level as TChatOptions carries it: "off", "low", "medium" or
    "high", lower case; "" for "default", an empty value, or anything else. *)
@@ -213,6 +234,15 @@ function IsThinkingLevelName(const S: string): Boolean;
    advisor, distilling, routing) does not read it. *)
 procedure SetConfiguredThinkingLevel(const Level: string);
 function ConfiguredThinkingLevel: string;
+(* The longest a provider request waits for the next bytes of its answer,
+   in seconds (config.json's "provider_timeout_seconds", default
+   DefaultProviderTimeoutSeconds). A request that is not streamed gets
+   nothing until the whole answer is written, so this is how long a big
+   answer may take; a streamed one never waits that long between pieces.
+   Values under MinProviderTimeoutSeconds are raised to it; 0 restores the
+   default. Set when the config loads. *)
+procedure SetProviderTimeoutSeconds(Seconds: Integer);
+function ProviderTimeoutSeconds: Integer;
 { S cut to MaxStoredThinkingChars, with ThinkingTruncatedMark when cut. }
 function CapThinking(const S: string): string;
 (* Blob without its "<provider>:" tag when Provider wrote it, else ''. *)
@@ -232,6 +262,21 @@ var
 
 const
   ThinkingLevels: array[0..4] of string = ('', 'off', 'low', 'medium', 'high');
+
+var
+  GProviderTimeoutSec: Integer = DefaultProviderTimeoutSeconds;
+
+procedure SetProviderTimeoutSeconds(Seconds: Integer);
+begin
+  if Seconds <= 0 then Seconds := DefaultProviderTimeoutSeconds
+  else if Seconds < MinProviderTimeoutSeconds then Seconds := MinProviderTimeoutSeconds;
+  GProviderTimeoutSec := Seconds;
+end;
+
+function ProviderTimeoutSeconds: Integer;
+begin
+  Result := GProviderTimeoutSec;
+end;
 
 function NormalizeThinkingLevel(const S: string): string;
 var

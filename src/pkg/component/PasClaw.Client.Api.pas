@@ -303,6 +303,21 @@ type
   TToolTraceProc = procedure(const Kind, Name, Detail: string;
     IsErr: Boolean) of object;
 
+  (* The model's thinking as a turn streams it (the gateway's
+     ": pasclaw-thinking" comments): Text is a piece of round Round's
+     thinking; First marks the round's first piece, and an empty first
+     piece means what was shown for that round starts over. *)
+  TChatThinkingProc = procedure(const Text: string; First: Boolean;
+    Round: Integer) of object;
+
+  { What a turn cost, summed over all its provider calls, and how many
+    rounds it took: the gateway's ": pasclaw-usage" comment at its end. }
+  TChatUsage = record
+    InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens: Int64;
+    Iterations: Integer;
+  end;
+  TChatUsageProc = procedure(const U: TChatUsage) of object;
+
   (* ---- request tracing ----
 
      Every call this client makes to the gateway, reported as it completes.
@@ -461,6 +476,8 @@ type
     FSessionId: string;
     FSessionContext: Boolean;
     FTurn: TChatTurnOptions;
+    FOnThinking: TChatThinkingProc;
+    FOnUsage: TChatUsageProc;
     FTimeoutMs: Integer;
     FModelTimeoutMs: Integer;
     FLastError: string;
@@ -545,6 +562,11 @@ type
        went out with no mode at all and the gateway ran it in BUILD mode,
        mutating tools and all. *)
     property TurnOptions: TChatTurnOptions read FTurn write FTurn;
+    (* Called, on the thread making the turn, as the turn's thinking
+       streams and when its usage arrives at the end; nil = not wanted.
+       The terminal's `--attach` shows them as a local turn does. *)
+    property OnThinking: TChatThinkingProc read FOnThinking write FOnThinking;
+    property OnUsage: TChatUsageProc read FOnUsage write FOnUsage;
     (* The JSON body Chat posts. Separate so what a turn asks for can be
        read without a gateway on the other end. *)
     function ChatRequestBody(const HistoryJSON, System_: string): string;
@@ -1435,7 +1457,11 @@ type
     FAbort: Boolean;
     procedure Consume(const Data: string);
     procedure HandleToolComment(const Payload: string);
+    procedure HandleThinkingComment(const Payload: string);
+    procedure HandleUsageComment(const Payload: string);
   public
+    OnThinking: TChatThinkingProc;
+    OnUsage: TChatUsageProc;
     constructor Create(AOnChunk: TChatChunkProc;
       AOnTool: TToolTraceProc = nil);
     function Write(const Buffer; Count: Longint): Longint; override;
@@ -1489,6 +1515,49 @@ begin
       if not IsErr then Detail := Obj.GetStr('result', '');
     end;
     if Name <> '' then FOnTool(Kind, Name, Detail, IsErr);
+  finally
+    Obj.Free;
+  end;
+end;
+
+procedure TSSEStream.HandleThinkingComment(const Payload: string);
+var
+  Obj: TJsonObject;
+begin
+  if not Assigned(OnThinking) then Exit;
+  try
+    Obj := TJsonObject.Parse(Payload);
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    OnThinking(Obj.GetStr('text', ''), Obj.GetBool('first', False),
+               Integer(Obj.GetInt('round', 1)));
+  finally
+    Obj.Free;
+  end;
+end;
+
+procedure TSSEStream.HandleUsageComment(const Payload: string);
+var
+  Obj: TJsonObject;
+  U: TChatUsage;
+begin
+  if not Assigned(OnUsage) then Exit;
+  try
+    Obj := TJsonObject.Parse(Payload);
+  except
+    Exit;
+  end;
+  if Obj = nil then Exit;
+  try
+    U.InputTokens      := Obj.GetInt('input_tokens', 0);
+    U.OutputTokens     := Obj.GetInt('output_tokens', 0);
+    U.CacheReadTokens  := Obj.GetInt('cache_read_tokens', 0);
+    U.CacheWriteTokens := Obj.GetInt('cache_write_tokens', 0);
+    U.Iterations       := Integer(Obj.GetInt('iterations', 0));
+    OnUsage(U);
   finally
     Obj.Free;
   end;
@@ -1555,7 +1624,11 @@ begin
     if Line[1] = ':' then
     begin
       if HasPrefix(Line, ': pasclaw-tool ') then
-        HandleToolComment(Trim(Copy(Line, 16, MaxInt)));
+        HandleToolComment(Trim(Copy(Line, 16, MaxInt)))
+      else if HasPrefix(Line, ': pasclaw-thinking ') then
+        HandleThinkingComment(Trim(Copy(Line, 20, MaxInt)))
+      else if HasPrefix(Line, ': pasclaw-usage ') then
+        HandleUsageComment(Trim(Copy(Line, 17, MaxInt)));
       { nothing to show, but a moment to ask the caller whether to stop }
       if AskStop then Break;
       Continue;
@@ -7459,6 +7532,8 @@ begin
   FLastError := '';
 
   Sink := TSSEStream.Create(OnChunk, OnTool);
+  Sink.OnThinking := FOnThinking;
+  Sink.OnUsage := FOnUsage;
   Req  := nil;
   Started := Now;
   { A streamed turn carries its own liveness: chunks keep arriving, and a
@@ -7515,6 +7590,8 @@ begin
   Err := '';
   FLastError := '';
   Sink := TSSEStream.Create(OnChunk, OnTool);
+  Sink.OnThinking := FOnThinking;
+  Sink.OnUsage := FOnUsage;
   Req  := nil;
   Started := Now;
   { no read timeout and registered, for the reasons on the Indy version }

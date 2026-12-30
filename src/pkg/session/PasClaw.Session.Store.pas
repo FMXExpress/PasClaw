@@ -2028,7 +2028,7 @@ begin
      (Meta.WorkingState.LastError = '') then
     Exit;
 
-  Result := '## Working state from prior turns' + sLineBreak;
+  Result := WorkingStateHeader + sLineBreak;
 
   if Length(Meta.WorkingState.EditedFiles) > 0 then
   begin

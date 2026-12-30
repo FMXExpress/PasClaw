@@ -85,6 +85,15 @@ type
        wants thinking shown without changing how the provider is called
        (the gateway while "thinking" is "default"). *)
     ThoughtsAfterRound: Boolean;
+    (* Every provider call of the loop is streamed when the provider can
+       stream (SupportsStreaming), with or without a callback that shows
+       the text: bytes flow while the model writes, so a long answer (a
+       big file written by a model thinking hard) never sits silent past
+       the transport's wait for the next bytes. Retries and fallbacks are
+       streamed too, shown to nobody. True asks the old way: one plain
+       request per call, the whole reply at once -- for a caller that
+       needs exactly that (a test of the plain path). *)
+    NoStreamCalls: Boolean;
     OnToolCall:    procedure(const Name, ArgsJSON: string) of object;
     OnToolResult:  procedure(const Name, ResultText, Err: string) of object;
     (* Cooperative cancellation. Asked at every SAFE BOUNDARY -- before
@@ -288,9 +297,12 @@ type
        thread's shell session id around every dispatch, as Workspace is.
        The docker backend keys its container on it. '' = inherit. *)
     ShellSessionId: string;
-    { Bounded same-provider retry on a transient HTTP status. 0 disables.
-      Populated from TConfig; see the field comments there for why this
-      excludes status <= 0. }
+    (* Bounded same-provider retry on a transient HTTP status, and on a
+       transport failure that says the connection stalled or broke (a read
+       timeout, "Operation too slow", a reset -- IsTransientTransportFailure).
+       0 disables. Populated from TConfig; see the field comments there for
+       why other status <= 0 answers (no handler, an unknown host) are not
+       retried. *)
     ProviderRetryAttempts:  Integer;
     ProviderRetryBackoffMs: Integer;
     { The longest wait a provider may ask for (TLLMResponse.RetryAfterMs)
@@ -868,6 +880,170 @@ function IsTransientHttpStatus(Status: Integer): Boolean;
 begin
   Result := (Status = 408) or (Status = 429) or
             ((Status >= 500) and (Status < 600));
+end;
+
+(* A call that got no answer (status <= 0) because the connection stalled
+   or broke on the way, not because nothing could be sent: the read waited
+   past its limit (libcurl's "Operation too slow", Indy's read timeout), the
+   peer reset or closed the connection mid-answer, the TLS stream ended
+   early. Asking again is worth it -- the same request usually goes through.
+   A refusal that will repeat (no TLS handler, an unknown host, a relay with
+   no gateway, connection refused) is not in the list: retrying it only
+   delays the same answer. Status > 0 is never a transport failure. *)
+function IsTransientTransportFailure(Status: Integer; const Text: string): Boolean;
+const
+  Marks: array[0..17] of string = (
+    'too slow', 'timed out', 'timeout', 'time-out',
+    'connection reset', 'reset by peer', 'econnreset', '# 10054', '# 104',
+    'connection closed', 'closed gracefully', 'broken pipe', 'unexpected eof',
+    'empty reply', 'transfer closed', 'recv failure', 'send failure',
+    'stream broke off');
+var
+  L: string;
+  i: Integer;
+begin
+  Result := False;
+  if Status > 0 then Exit;
+  L := LowerCase(Text);
+  for i := Low(Marks) to High(Marks) do
+    if Pos(Marks[i], L) > 0 then Exit(True);
+end;
+
+(* One provider call, streamed when the loop streams and the provider can,
+   with nothing shown: the bytes keep the connection alive while a long
+   answer is written. For a retry or a fallback, which answers in place of
+   what a stream may already have shown. *)
+(* SP (the persistent prompt Base plus this iteration's folds) with the
+   ledger right after Base -- where the fold always went, ahead of the
+   recovery nudge, the background results and the steering. *)
+function WithLedger(const SP, Base, Ledger: string): string;
+var
+  Tail: string;
+begin
+  if Ledger = '' then Exit(SP);
+  if Copy(SP, 1, Length(Base)) <> Base then
+  begin
+    Result := SP;
+    if Result <> '' then Result := Result + sLineBreak + sLineBreak;
+    Exit(Result + Ledger);
+  end;
+  Tail := Copy(SP, Length(Base) + 1, MaxInt);
+  Result := Base;
+  if Result <> '' then Result := Result + sLineBreak + sLineBreak;
+  Result := Result + Ledger;
+  if (Tail <> '') and (Copy(Tail, 1, Length(sLineBreak)) <> sLineBreak) then
+    Result := Result + sLineBreak + sLineBreak;
+  Result := Result + Tail;
+end;
+
+(* SP without the parts that change from turn to turn -- the working-state
+   block (WorkingStateHeader and its lines) and the working directory's
+   listing (the WorkspaceListingLabel line) -- which are put in Moved,
+   for the call note. Anything else stays where it is. Trimmed, so the
+   blank line a block was joined with does not stay behind either: the
+   prompt reads the same whether this turn had a working state or not. *)
+function WithoutTurnVolatile(const SP: string; out Moved: string): string;
+var
+  L: TStringList;
+  i: Integer;
+  Line: string;
+  InState: Boolean;
+
+  procedure Take(const S: string);
+  begin
+    if Moved <> '' then Moved := Moved + sLineBreak;
+    Moved := Moved + S;
+  end;
+
+begin
+  Moved := '';
+  if (Pos(WorkingStateHeader, SP) = 0) and (Pos(WorkspaceListingLabel, SP) = 0) then
+    Exit(Trim(SP));
+  L := TStringList.Create;
+  try
+    L.Text := SP;
+    InState := False;
+    i := 0;
+    while i < L.Count do
+    begin
+      Line := L[i];
+      if InState and ((Copy(Line, 1, 17) = 'Recently edited: ') or
+                      (Copy(Line, 1, 12) = 'Last shell: ') or
+                      (Copy(Line, 1, 17) = 'Last tool error: ')) then
+      begin
+        Take(Line);
+        L.Delete(i);
+        Continue;
+      end;
+      InState := False;
+      if Line = WorkingStateHeader then
+      begin
+        if Moved <> '' then Take('');
+        Take(Line);
+        L.Delete(i);
+        InState := True;
+        Continue;
+      end;
+      if Copy(Line, 1, Length(WorkspaceListingLabel)) = WorkspaceListingLabel then
+      begin
+        if Moved <> '' then Take('');
+        Take('The working directory''s t' + Copy(Line, 2, MaxInt));
+        L.Delete(i);
+        Continue;
+      end;
+      Inc(i);
+    end;
+    Result := Trim(L.Text);
+  finally
+    L.Free;
+  end;
+end;
+
+(* The call note: the turn's volatile prompt parts, its clock and the
+   progress ledger, a blank line apart. *)
+function JoinCallNote(const Volatile, Clock, Ledger: string): string;
+begin
+  Result := Volatile;
+  if Trim(Clock) <> '' then
+  begin
+    if Result <> '' then Result := Result + sLineBreak + sLineBreak;
+    Result := Result + '[current date/time: ' + Clock + ']';
+  end;
+  if Ledger <> '' then
+  begin
+    if Result <> '' then Result := Result + sLineBreak + sLineBreak;
+    Result := Result + Ledger;
+  end;
+end;
+
+{ Hist and Opts for a call to P: the note shape when P takes a call note. }
+procedure CallShape(const P: ILLMProvider;
+                    const PlainHist, NoteHist: TMessageArray;
+                    const PlainOpts, NoteOpts: TChatOptions;
+                    out Hist: TMessageArray; out Opts: TChatOptions);
+begin
+  if ProviderTakesCallNote(P) then
+  begin
+    Hist := NoteHist;
+    Opts := NoteOpts;
+  end
+  else
+  begin
+    Hist := PlainHist;
+    Opts := PlainOpts;
+  end;
+end;
+
+function QuietProviderCall(const Cfg: TToolLoopConfig; P: ILLMProvider;
+                           const Hist: array of TMessage;
+                           const Tools: array of TToolDefinition;
+                           const Model: string;
+                           const Options: TChatOptions): TLLMResponse;
+begin
+  if (not Cfg.NoStreamCalls) and P.SupportsStreaming then
+    Result := P.ChatStream(Hist, Tools, Model, Options, nil)
+  else
+    Result := P.Chat(Hist, Tools, Model, Options);
 end;
 
 const
@@ -3080,6 +3256,13 @@ var
   CallHist: TMessageArray;   { Hist + the turn clock; never persisted }
   TurnClock: string;         { stamped once per turn -- see HistWithTurnClock }
   LiveOptions: TChatOptions;
+  (* The two shapes of this iteration's call (CallShape): for a provider
+     that takes a call note, the history as stored and a system prompt
+     without what changes between calls, with the note beside them; for
+     any other, the clock in the history and the ledger in the system
+     prompt, as always. CallHist/CallOpts is the primary's. *)
+  PlainHist, NoteHist: TMessageArray;
+  PlainOpts, NoteOpts, CallOpts: TChatOptions;
   Dispatches: array of TToolCallDispatch;
   Batches: TToolBatchArray;
   Batch: TToolBatch;
@@ -3331,16 +3514,14 @@ begin
       first call's system prompt pristine preserves the cross-turn
       prefix-cache hit (the block only exists on iterations >= 2 and is
       deliberately cache-stable across them; see FormatLedgerBlock). }
+    (* Made here, placed at the call (CallShape): in the system prompt
+       right after its persistent part, as before, or -- for a provider
+       that takes a call note -- in the note, where a ledger that changes
+       on every iteration that writes a file does not move the system
+       prompt and with it the whole cached history. *)
+    LedgerBlock := '';
     if (not Cfg.DisableProgressLedger) and (Iter > 1) then
-    begin
       LedgerBlock := FormatLedgerBlock(Ledger, Cfg.Mode = pmPlan);
-      if LedgerBlock <> '' then
-      begin
-        if LiveOptions.SystemPrompt <> '' then
-          LiveOptions.SystemPrompt := LiveOptions.SystemPrompt + sLineBreak + sLineBreak;
-        LiveOptions.SystemPrompt := LiveOptions.SystemPrompt + LedgerBlock;
-      end;
-    end;
 
     { No-tool-call recovery fold. A prior iteration ended with no usable tool
       call for a recoverable reason (output-ceiling truncation or a malformed
@@ -3484,7 +3665,17 @@ begin
       call and every fallback below send the same history: a fallback
       answers the turn just as the primary would. Hist itself is untouched,
       so the persisted transcript stays clean. }
-    CallHist := HistWithTurnClock(Hist, TurnClock);
+    PlainHist := HistWithTurnClock(Hist, TurnClock);
+    PlainOpts := LiveOptions;
+    PlainOpts.SystemPrompt := WithLedger(LiveOptions.SystemPrompt, PersistentSP,
+                                         LedgerBlock);
+    NoteHist := Copy(Hist, 0, Length(Hist));
+    NoteOpts := LiveOptions;
+    NoteOpts.SystemPrompt := WithoutTurnVolatile(LiveOptions.SystemPrompt,
+                                                 NoteOpts.CallNote);
+    NoteOpts.CallNote := JoinCallNote(NoteOpts.CallNote, TurnClock, LedgerBlock);
+    CallShape(Cfg.Provider, PlainHist, NoteHist, PlainOpts, NoteOpts,
+              CallHist, CallOpts);
 
     { gen_ai chat span (tier-2 instrumentation). Wraps the actual
       provider request -- naming follows openclaw / Langfuse so
@@ -3501,17 +3692,22 @@ begin
       StreamedThought := '';
       try
         if (Assigned(Cfg.OnTextDelta) or
-            (Assigned(Cfg.OnThoughtDelta) and not Cfg.ThoughtsAfterRound)) and
+            (Assigned(Cfg.OnThoughtDelta) and not Cfg.ThoughtsAfterRound) or
+            not Cfg.NoStreamCalls) and
            Cfg.Provider.SupportsStreaming then
         begin
           { Streamed: the caller sees the text (and thinking) as it is
-            written. }
+            written -- and a caller that shows neither still gets bytes
+            flowing, so a long answer does not stall the transport. Thinking
+            the caller wants after the round (ThoughtsAfterRound, no text
+            callback) is not passed on live: the round's end passes it. }
           Streamer := TLoopTextStreamer.Create;
           try
             Streamer.Fn := Cfg.OnTextDelta;
-            Streamer.ThoughtFn := Cfg.OnThoughtDelta;
+            if Assigned(Cfg.OnTextDelta) or not Cfg.ThoughtsAfterRound then
+              Streamer.ThoughtFn := Cfg.OnThoughtDelta;
             Resp := Cfg.Provider.ChatStream(CallHist, Tools, Cfg.Model,
-                                            LiveOptions, Streamer.OnChunk);
+                                            CallOpts, Streamer.OnChunk);
           finally
             StreamedText := Streamer.Text;
             StreamedThought := Streamer.ThoughtText;
@@ -3525,7 +3721,7 @@ begin
             { another request answers the round }
             RetractStreamedThought(Cfg, StreamedThought);
             Resp := ChatWithEmptyRetry(Cfg.Provider, CallHist, Tools, Cfg.Model,
-                                        LiveOptions, Cfg.StreamReliability);
+                                        CallOpts, Cfg.StreamReliability);
           end;
         end
         else
@@ -3534,7 +3730,7 @@ begin
             is a one-shot call -- identical to the pre-PR behaviour. }
           Resp := ChatWithEmptyRetry(Cfg.Provider, CallHist,
                                       Tools, Cfg.Model,
-                                      LiveOptions, Cfg.StreamReliability);
+                                      CallOpts, Cfg.StreamReliability);
       except
         on E: Exception do
         begin
@@ -3590,7 +3786,9 @@ begin
     RetryCancelled := False;
     MaxWaitMs := Cfg.ProviderRetryMaxWaitMs;
     if MaxWaitMs <= 0 then MaxWaitMs := DefaultProviderRetryMaxWaitMs;
-    while IsTransientHttpStatus(Resp.StatusCode)
+    while (IsTransientHttpStatus(Resp.StatusCode) or
+           IsTransientTransportFailure(Resp.StatusCode,
+                                       LastProviderErrText + ' ' + Resp.Content))
           and (RetryAttempt < Cfg.ProviderRetryAttempts) do
     begin
       if Resp.RetryAfterMs > MaxWaitMs then
@@ -3615,7 +3813,8 @@ begin
       { the retry answers, not the stream }
       RetractStreamedThought(Cfg, StreamedThought);
       try
-        Resp := Cfg.Provider.Chat(CallHist, Tools, Cfg.Model, LiveOptions);
+        Resp := QuietProviderCall(Cfg, Cfg.Provider, CallHist, Tools,
+                                  Cfg.Model, CallOpts);
         LastProviderErrText := '';
       except
         on E: Exception do
@@ -3656,8 +3855,11 @@ begin
             primary would, and dropping the clock here would lose it during
             exactly the outages and rate limits that engage fallbacks
             (Codex P2, PR #543). }
-          Resp := Cfg.Fallbacks[fbi].Chat(CallHist, Tools, FallbackModel,
-                                          LiveOptions);
+          { in the shape this fallback takes }
+          CallShape(Cfg.Fallbacks[fbi], PlainHist, NoteHist, PlainOpts, NoteOpts,
+                    CallHist, CallOpts);
+          Resp := QuietProviderCall(Cfg, Cfg.Fallbacks[fbi], CallHist, Tools,
+                                    FallbackModel, CallOpts);
           { Successful call clears the diagnostic -- only the LAST failed
             attempt's text should surface to hooks. }
           LastProviderErrText := '';

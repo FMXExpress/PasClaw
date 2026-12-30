@@ -1024,12 +1024,16 @@ type
     (* Bounded same-provider retry on an explicitly transient HTTP status
        (408 / 429 / 5xx) before the fallback walk. 0 disables.
 
-       Deliberately NOT applied to status <= 0. IsRetryableStatus counts
-       those as retryable because a socket reset looks like one, but so does
-       every permanent local misconfiguration -- a relay with no gateway, a
-       missing OpenSSL handler, an unresolvable host. Retrying those just
-       buys latency before the identical failure, and the fallback walk
-       already covers "this provider is down". *)
+       Applied to status <= 0 only when the error says the connection
+       stalled or broke mid-call -- a read timeout ("Operation too slow"),
+       a reset, a stream that ended early (ToolLoop's
+       IsTransientTransportFailure): the same request usually goes through.
+       NOT to the other status <= 0 answers. IsRetryableStatus counts all of
+       them as retryable, but they include every permanent local
+       misconfiguration -- a relay with no gateway, a missing OpenSSL
+       handler, an unresolvable host. Retrying those just buys latency
+       before the identical failure, and the fallback walk already covers
+       "this provider is down". *)
     ProviderRetryAttempts:  Integer;
     ProviderRetryBackoffMs: Integer;
     (* The longest wait a provider may ask for before a retry (a 429's
@@ -1038,6 +1042,12 @@ type
        quota asks for hours, and then there is no retry -- the fallback
        walk or the error comes at once. Default 60000. *)
     ProviderRetryMaxWaitMs: Integer;
+    (* "provider_timeout_seconds": the longest a model request waits for
+       the next bytes of its answer (PasClaw.Providers.Types.
+       ProviderTimeoutSeconds). Default 600; at least 30. A streamed
+       request gets bytes as the model writes; one that is not streamed
+       gets nothing until the whole answer is written. *)
+    ProviderTimeoutSec: Integer;
     (* "thinking": how hard the model of a main agent loop (a chat turn,
        `pasclaw agent`, the TUI, ACP, a subagent) is asked to think:
        "default" sends nothing, so the provider decides as it did before
@@ -1884,6 +1894,7 @@ begin
   ProviderRetryAttempts  := 2;    { matches StreamReliability.EmptyRetryAttempts }
   ProviderRetryBackoffMs := 750;  { doubles per attempt: 750, 1500; a longer wait the provider asks for wins }
   ProviderRetryMaxWaitMs := 60000; { a per-minute limit's wait, not a daily quota's }
+  ProviderTimeoutSec := DefaultProviderTimeoutSeconds;
   Thinking             := '';    { "default": the provider decides, as before the key }
   MaxIterationsWrapUp    := True;  { one closing summary call at the step limit }
   MaxIterations          := 0;     { each surface's own default }
@@ -3324,6 +3335,7 @@ begin
     ProviderRetryAttempts  := Integer(Root.GetInt('provider_retry_attempts',   ProviderRetryAttempts));
     ProviderRetryBackoffMs := Integer(Root.GetInt('provider_retry_backoff_ms', ProviderRetryBackoffMs));
     ProviderRetryMaxWaitMs := Integer(Root.GetInt('provider_retry_max_wait_ms', ProviderRetryMaxWaitMs));
+    ProviderTimeoutSec := Integer(Root.GetInt('provider_timeout_seconds', ProviderTimeoutSec));
     MaxIterationsWrapUp    := Root.GetBool('max_iterations_wrapup', MaxIterationsWrapUp);
     MaxIterations          := Integer(Root.GetInt('max_iterations', MaxIterations));
     if MaxIterations < 0 then MaxIterations := 0;
@@ -4108,6 +4120,8 @@ begin
   SetExecuteCodeDefaultLang(C.ExecuteCodeDefaultLang);
   { The thinking level a main agent loop starts from (ApplyThinkingConfig). }
   SetConfiguredThinkingLevel(C.Thinking);
+  { How long a model request waits for the next bytes of its answer. }
+  SetProviderTimeoutSeconds(C.ProviderTimeoutSec);
   { The permission rule list is read at every tool dispatch, on whichever
     thread dispatches, so it is a locked process-global in
     PasClaw.Permissions rather than a field threaded through every loop
