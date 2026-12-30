@@ -34,6 +34,7 @@ The main `README.md` at the repo root is the landing page. These docs go deeper.
 - [Editors: the Agent Client Protocol](./acp.md) — `pasclaw acp` for Zed, JetBrains and other ACP clients: tool calls with diffs, permission prompts, plans, modes, saved sessions.
 - [Desktop](./desktop.md) — the desktop client: workspaces, projects/tasks/jobs, the app factory, answer pages, and the system suite.
 - [Computer use](./computer-use.md) — the agent sees and works the real screen, mouse and keyboard (`screen_capture`, `screen_click`, `screen_type`, ...): off by default, read-only unless `control` is on, hard floors, the pause when you take over, the risks.
+- [Relay provider](./providers-relay.md) — workers that connect in and serve the gateway's model calls: the wire protocol, `pasclaw relay`, and the file worker (`pasclaw relay --dir`), where an outside agent or a person answers request files and needs no API key.
 - [Local models](./local-models.md) — a GGUF model run inside PasClaw Studio (64-bit Windows) by llama.cpp and served to the gateway as a relay worker: the DLLs to download, the catalog and downloads, the settings, *Use for chats*, and what a local model cannot do yet (tools, streaming).
 - [Workspaces plan](./workspaces-plan.md) — making a workspace a real isolation boundary, and putting virtual desktops inside it.
 - [Auto-router upgrade plan](./autoroute-upgrade-plan.md) — typed reasons, circuits, one cheap tier, and an offline tuning loop, borrowed at scale from experiential.
