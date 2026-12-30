@@ -152,6 +152,7 @@ implementation
 
 uses
   Classes,
+  PasClaw.Utils,     { Utf8SafeTruncate, Utf8SafeTail }
   PasClaw.JSON,
   PasClaw.Tokenizer,
   PasClaw.Logger;
@@ -220,11 +221,11 @@ function Preview(const S: string; Chars: Integer): string;
 begin
   if Chars < 40 then Chars := 40;
   if Length(S) <= Chars * 2 then Exit(S);
-  Result := Copy(S, 1, Chars) +
+  Result := Utf8SafeTruncate(S, Chars) +
             sLineBreak + '... [' +
             IntToStr(Length(S) - Chars * 2) + ' characters omitted] ...' +
             sLineBreak +
-            Copy(S, Length(S) - Chars + 1, Chars);
+            Utf8SafeTail(S, Chars);
 end;
 
 function RoleName(R: TMsgRole): string;

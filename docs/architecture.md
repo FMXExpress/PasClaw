@@ -94,10 +94,15 @@ loop while Iter < MaxIterations:
 
   # 4. Roll usage + fire hooks + OnText
   Loop.TotalUsage += Resp.Usage
+  Cfg.OnRunningStats(usage since the last call)   # meta.stats while the turn runs
   HooksOnError if Resp not 2xx
 
   # 5. If no tool_calls: append assistant text, return success
   if Resp.ToolCalls empty:
+    if the reply only announces a next step (AnnouncesNextStep), this turn
+       has run tools, build mode, and no nudge yet this turn:
+      Hist += [assistant: Resp.Content, user: AnnouncedStepNudgeText]
+      continue
     Loop.Content = Resp.Content
     return True
 
@@ -142,6 +147,12 @@ A turn that reaches the cap while the model still asks for tools is unfinished. 
 - **Stops.** A turn the operator stopped never reaches the wrap-up.
 
 Callers then add one line after the summary (`FormatMaxIterNotice`): `[stopped at the N-step limit -- reply "continue" to carry on, or raise the limit (...)]`. The gateway's hint reads "Steps per turn in Settings (`max_iterations` in config) or `--max-iter`". Without a summary they print the longer notice, which names the tools in flight and lists the work done. A subagent returns its summary to the parent followed by a line saying it stopped at its limit (`LoopResultText`). The web UI shows a **Continue** button under a reply that ends with either notice; it sends `continue`.
+
+### A reply that only announces its next step
+
+A long build turn once ended on the assistant line `Now the phase-1 HTTP test.`: an ordinary stop, no tool call, the work undone. The truncation recovery did not apply, because that only covers a reply cut off at the output limit or a malformed function call (`finish_reason` `length`, `max_tokens`, `MALFORMED_FUNCTION_CALL`). The loop now answers such a reply once per turn. The line stays in the history as the assistant's, and the loop adds a user message saying that nothing happened. It asks the model to make the call now if the step still needs doing, or to give its final answer. Then the loop goes on.
+
+`AnnouncesNextStep` decides what counts as such a reply. It must be one line of at most 160 characters and one sentence, with no question mark. It must open the way an announcement does (`Now`, `Next`, `Let me`, `Let's`, `I'll`, `I will`, `I'm going to`, `Then`, `On to`, `Moving on`) and end in `.`, `:` or `...`. It must not say that something is finished (`done`, `complete`, `pass`, `works`, `fixed`, `ready`, ...), and it must not be `Let me know ...`. The loop looks only when the turn has already run tools itself (tool results carried in from an earlier turn do not count), in build mode, with tools on offer, and not on an error. A second such reply in the same turn ends the turn as before, so the nudge cannot loop. If the model was in fact done, it costs one model call and the second reply is the answer. `TToolLoopConfig.DisableAnnouncedStepNudge` turns it off for a loop.
 
 ### Compaction
 
@@ -193,6 +204,8 @@ Tools are records of `(Name, Description, Schema, Handler, IsCore, Category)`. T
 - `PasClaw.Providers.Gemini` (`pfGemini`).
 
 Each implements `Chat(Messages, Tools, Model, Options): TLLMResponse` and `ChatStream(...)`. Streaming uses Indy's SSE parser; the non-stream variant is one-shot.
+
+Every request body leaves the provider's encoder as valid UTF-8 (`Utf8Scrub`, in Anthropic, OpenAI-compatible, Gemini and the relay). An ill-formed sequence in a message or tool result is replaced with U+FFFD, and the text around it is kept, so one bad byte cannot make the whole request invalid JSON and stop the turn with a 400. Text that is already well formed is sent byte for byte.
 
 `ChatWithEmptyRetry` (in `PasClaw.Stream.Reliability`) wraps `Provider.Chat` with N retries on empty-turn responses (`Content='' + no tool calls + finish_reason='stop'`). Default 0; CLI agent and gateway opt in via `Cfg.StreamReliability.EmptyRetryAttempts`.
 

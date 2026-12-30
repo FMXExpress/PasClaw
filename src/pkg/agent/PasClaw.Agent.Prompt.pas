@@ -818,7 +818,7 @@ begin
   Result := Trim(Body);
   Original := Length(Result);
   if Original > ProjectRulesMaxBytes then
-    Result := Copy(Result, 1, ProjectRulesMaxBytes) + sLineBreak + sLineBreak +
+    Result := Utf8SafeTruncate(Result, ProjectRulesMaxBytes) + sLineBreak + sLineBreak +
               Format('(... %d byte(s) elided -- %s exceeded the %d byte cap)',
                      [Original - ProjectRulesMaxBytes, What, ProjectRulesMaxBytes]);
 end;
@@ -1012,7 +1012,7 @@ begin
   Original := Length(Body);
   if Original > ProjectRulesMaxBytes then
   begin
-    Body := Copy(Body, 1, ProjectRulesMaxBytes) + sLineBreak + sLineBreak +
+    Body := Utf8SafeTruncate(Body, ProjectRulesMaxBytes) + sLineBreak + sLineBreak +
             Format('(... %d byte(s) elided -- AGENTS.md exceeded the %d byte ' +
                    'cap; read the full file with read_file if you need the tail)',
                    [Original - ProjectRulesMaxBytes, ProjectRulesMaxBytes]);

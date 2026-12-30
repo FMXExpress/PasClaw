@@ -636,7 +636,7 @@ begin
     Exit;
   end;
   if Length(Body) > MaxMessage then
-    Body := Copy(Body, 1, MaxMessage) + #10 + '[truncated]';
+    Body := Utf8SafeTruncate(Body, MaxMessage) + #10 + '[truncated]';
   if not GetAgent(ToName, Info) then
   begin
     Err := 'no such agent: ' + ToName;

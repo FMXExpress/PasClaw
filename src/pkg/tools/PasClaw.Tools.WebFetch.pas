@@ -69,6 +69,7 @@ implementation
 uses
   Classes,
   PasClaw.JSON,
+  PasClaw.Utils,     { Utf8SafeTruncate }
   PasClaw.Logger,
   PasClaw.Providers.HTTP,
   PasClaw.Search.HTMLText,
@@ -680,7 +681,7 @@ begin
   begin
     Result := Resp.Body;
     if Length(Result) > MaxChars then
-      Result := Copy(Result, 1, MaxChars) + #10 + '…(truncated' + TruncatedNote;
+      Result := Utf8SafeTruncate(Result, MaxChars) + #10 + '…(truncated' + TruncatedNote;
   end
   else
   begin

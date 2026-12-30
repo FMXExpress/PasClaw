@@ -635,10 +635,15 @@ type
     procedure ApplyCheckpointSession(const ReqSession: string);
     { ApplyCheckpointSession(reqSession) + BeginTurn + RunToolLoop, serialized
       per session via that context's turn lock when checkpoints are on. }
+    (* RunningStats: the turn is recorded into ReqSession's own stats at
+       the end (RecordGatewayTurn), so they are written there after every
+       model call too (TStatsFlush). False for a turn whose counters go to
+       an endpoint bucket instead. *)
     function RunCheckpointedLoop(const ReqSession: string;
                             const Cfg: TToolLoopConfig;
                             var Messages: array of TMessage;
-                            out Loop: TToolLoopResult): Boolean;
+                            out Loop: TToolLoopResult;
+                            RunningStats: Boolean = True): Boolean;
     procedure HandleLogs(AContext: TIdContext;
                           ARequest: TIdHTTPRequestInfo;
                           AResp: TIdHTTPResponseInfo);
@@ -1277,6 +1282,52 @@ begin
   end;
 end;
 
+type
+  (* Running session stats for a gateway turn: after every model call the
+     loop hands over what it has run up (TToolLoopConfig.OnRunningStats)
+     and this adds it to the named session's meta.stats on disk, so a long
+     turn's tokens -- and its cost -- show while it runs, not only when it
+     ends. PersistGatewaySession then adds only the rest
+     (UnpersistedTurnStats). Wired only for turns PersistGatewaySession
+     records into that same session; the stats lock serialises the
+     load-update-save with every other writer of a session's stats. *)
+  TStatsFlush = class
+  private
+    FSessionId: string;
+  public
+    constructor Create(const ASessionId: string);
+    function OnRunningStats(const Usage: TUsageInfo;
+                            ToolCalls, TruncatedBytes: Int64): Boolean;
+  end;
+
+constructor TStatsFlush.Create(const ASessionId: string);
+begin
+  inherited Create;
+  FSessionId := ASessionId;
+end;
+
+function TStatsFlush.OnRunningStats(const Usage: TUsageInfo;
+                                    ToolCalls, TruncatedBytes: Int64): Boolean;
+var
+  D: TSessionStats;
+begin
+  Result := False;
+  if not IsSafeSessionId(FSessionId) then Exit;
+  D := Default(TSessionStats);
+  D.InputTokens          := Usage.InputTokens;
+  D.OutputTokens         := Usage.OutputTokens;
+  D.CacheReadTokens      := Usage.CacheReadTokens;
+  D.CacheCreatedTokens   := Usage.CacheCreatedTokens;
+  D.ToolCalls            := ToolCalls;
+  D.TruncationBytesSaved := TruncatedBytes;
+  GGatewayStatsLock.Enter;
+  try
+    Result := AddSessionFileStats(FSessionId, D);
+  finally
+    GGatewayStatsLock.Leave;
+  end;
+end;
+
 const
   { Bucket session ids. These are real session JSON files written
     under $PASCLAW_HOME/workspace/sessions/ -- HandleStats walks
@@ -1475,6 +1526,8 @@ var
   S: TSession;
   i: Integer;
   Refusal: string;
+  RestUsage: TUsageInfo;
+  RestToolCalls, RestTruncated: Int64;
 begin
   Result := False;
   if Trim(SessionId) = '' then Exit;
@@ -1545,13 +1598,17 @@ begin
          and a `pasclaw resume` of the same session finds it too. *)
       UpdateWorkingStateAfterTurn(S.Meta, S.Messages);
       if Cfg.StatsCollectionEnabled then
+      begin
+        { Only what TStatsFlush has not written into this file already. }
+        UnpersistedTurnStats(Loop, RestUsage, RestToolCalls, RestTruncated);
         AccumulateTurnStats(S.Meta,
-                            Loop.TotalUsage.InputTokens,
-                            Loop.TotalUsage.OutputTokens,
-                            Loop.TotalUsage.CacheReadTokens,
-                            Loop.TotalUsage.CacheCreatedTokens,
-                            Loop.ToolCallsDispatched,
-                            Loop.TruncatedBytesSaved);
+                            RestUsage.InputTokens,
+                            RestUsage.OutputTokens,
+                            RestUsage.CacheReadTokens,
+                            RestUsage.CacheCreatedTokens,
+                            RestToolCalls,
+                            RestTruncated);
+      end;
       S.AutoTitle;
       S.Touch;
       S.Save;
@@ -1601,11 +1658,15 @@ procedure AccumulateGatewayStats(const Cfg: TConfig;
   the file. Bucket granularity is fine for the contention we
   expect (operator driving one tab at a time); per-bucket locks
   could come later if a multi-tenant deploy showed contention. }
+var
+  RestUsage: TUsageInfo;
+  RestToolCalls, RestTruncated: Int64;
 begin
+  { What a TStatsFlush already put in a named session stays counted there
+    (a turn whose session could not be saved falls back to here). }
+  UnpersistedTurnStats(Loop, RestUsage, RestToolCalls, RestTruncated);
   AccumulateGatewayStatsRaw(Cfg, BucketId, Title, ProviderName, Model,
-                            Loop.TotalUsage,
-                            Loop.ToolCallsDispatched,
-                            Loop.TruncatedBytesSaved);
+                            RestUsage, RestToolCalls, RestTruncated);
 end;
 
 procedure RecordGatewayTurn(const Cfg: TConfig;
@@ -9717,7 +9778,7 @@ end;
 
 function TGatewayServer.RunCheckpointedLoop(const ReqSession: string;
   const Cfg: TToolLoopConfig; var Messages: array of TMessage;
-  out Loop: TToolLoopResult): Boolean;
+  out Loop: TToolLoopResult; RunningStats: Boolean): Boolean;
 { Indy serves on worker threads, so two requests can run turns at once. Select
   this thread's session context, then serialize the BeginTurn+loop on THAT
   session's turn lock: same session can't tear its own turn, different sessions
@@ -9728,6 +9789,7 @@ var
   LocalCfg: TToolLoopConfig;
   RoutedNm: string;
   Flush: TCompactFlush;
+  StatsFlush: TStatsFlush;
 begin
   { Task-difficulty auto-router (opt-in via FCfg.AutoRouter). Applied here so
     EVERY gateway/serve chat path -- the four RunCheckpointedLoop call sites
@@ -9753,6 +9815,14 @@ begin
     Flush := TCompactFlush.Create(ReqSession);
     LocalCfg.CompactOpts.OnBefore := Flush.OnBefore;
   end;
+  { meta.stats after every model call, for a turn recorded into this
+    session (see TStatsFlush) }
+  StatsFlush := nil;
+  if RunningStats and FCfg.StatsCollectionEnabled and IsSafeSessionId(ReqSession) then
+  begin
+    StatsFlush := TStatsFlush.Create(ReqSession);
+    LocalCfg.OnRunningStats := StatsFlush.OnRunningStats;
+  end;
   { The keep-alive copies this turn's provider / model / system block /
     tools so its pings hit the same cached prefix. Cheap; no-op unless
     prompt_cache.warm is on (WarmTick checks). }
@@ -9773,6 +9843,7 @@ begin
       Result := RunToolLoop(LocalCfg, Messages, Loop);
   finally
     Flush.Free;
+    StatsFlush.Free;
   end;
 
   { Opt-in distilled memory: on a successful turn, fire a background pass
@@ -10930,6 +11001,7 @@ var
   FastModel: string;
   TurnLock: TCriticalSection;
   Narrator: TAgentNarrator;
+  StatsFlush: TStatsFlush;
 begin
   Reply := '';
   Err := '';
@@ -11047,6 +11119,13 @@ begin
   Narrator := TAgentNarrator.Create(Info.Name);
   LoopCfg.OnToolCall   := Narrator.OnToolCall;
   LoopCfg.ShouldCancel := OperatorPaused;
+  { the agent's session stats after every model call (see TStatsFlush) }
+  StatsFlush := nil;
+  if FCfg.StatsCollectionEnabled then
+  begin
+    StatsFlush := TStatsFlush.Create(Sid);
+    LoopCfg.OnRunningStats := StatsFlush.OnRunningStats;
+  end;
 
   TurnLock := SessionTurnLock(Sid);
   TurnLock.Enter;
@@ -11097,6 +11176,7 @@ begin
   finally
     TurnLock.Leave;
     Narrator.Free;
+    StatsFlush.Free;
   end;
 end;
 
@@ -15401,7 +15481,8 @@ begin
       if FCfg.StreamReliability.ToolCallRepairEnabled then
         RepairOrphanedToolCalls(Msgs);
 
-      if not RunCheckpointedLoop(ReqSessionId(ARequest), LoopCfg, Msgs, Loop) then
+      { RunningStats off: this endpoint's counters go to its bucket }
+      if not RunCheckpointedLoop(ReqSessionId(ARequest), LoopCfg, Msgs, Loop, False) then
       begin
         ReplyObj := BuildResponsesObject(RespId, ReqModel, 'failed', '',
                                           EmptyToolCalls, ToolsRawJSON,

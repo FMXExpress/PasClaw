@@ -35,6 +35,13 @@ uses
 type
   { A piece of a reply as the model writes it; First marks a round's first. }
   TToolLoopTextDeltaFn = procedure(const Delta: string; First: Boolean) of object;
+  (* Usage the loop has run up since it last handed any on: the tokens of
+     the provider calls made since then, and the tool calls dispatched and
+     truncation bytes saved meanwhile. True = written down (the session's
+     meta.stats on disk), so the loop counts it as persisted; False = not,
+     and it is handed on again, summed with what follows. *)
+  TToolLoopRunningStatsFn = function(const Usage: TUsageInfo;
+                                     ToolCalls, TruncatedBytes: Int64): Boolean of object;
 
   TToolLoopConfig = record
     Provider:      ILLMProvider;
@@ -96,6 +103,16 @@ type
     NoStreamCalls: Boolean;
     OnToolCall:    procedure(const Name, ArgsJSON: string) of object;
     OnToolResult:  procedure(const Name, ResultText, Err: string) of object;
+    (* Session stats while the turn runs. Called after every provider call
+       (the wrap-up's included) with what has not been persisted yet, so a
+       caller can add it to the session's meta.stats at once: a turn that
+       runs for half an hour shows its tokens, and so its cost, as it goes
+       instead of only when it ends. What a call returns True for is in
+       TToolLoopResult.PersistedUsage / PersistedToolCalls /
+       PersistedTruncatedBytes, and the end of the turn adds only the rest
+       (UnpersistedTurnStats), so every token is counted once. nil = the
+       end of the turn counts everything, as before. *)
+    OnRunningStats: TToolLoopRunningStatsFn;
     (* Cooperative cancellation. Asked at every SAFE BOUNDARY -- before
        a provider call, and after a tool batch has fully joined -- and
        never anywhere else.
@@ -246,6 +263,15 @@ type
        on wherever config allows it (max_iterations_wrapup, default true);
        True switches it off for this loop whatever config says. *)
     DisableLimitWrapUp: Boolean;
+    (* Announced-step nudge opt-out. A reply in the middle of a task that
+       only announces its next step -- "Now the phase-1 HTTP test." -- and
+       calls no tool ended the turn there, the work undone (seen live: a
+       build run stopped on exactly that line). The loop now answers such a
+       reply once per turn with AnnouncedStepNudgeText and goes on; what
+       counts as one is AnnouncesNextStep, and it is only looked at when
+       this turn has already run tools, in build mode. True switches it
+       off for this loop. *)
+    DisableAnnouncedStepNudge: Boolean;
     (* Added to LimitWrapUpInstruction on that call, after a space: how
        this loop wants the wrap-up shaped. A subagent names its report
        headings here, so a run stopped at its step limit still answers in
@@ -365,6 +391,13 @@ type
        message history. Zero on a single-shot response that needed
        no tool use. *)
     ToolCallsDispatched: Int64;
+    (* What of TotalUsage / ToolCallsDispatched / TruncatedBytesSaved the
+       Cfg.OnRunningStats callback already wrote to the session while the
+       turn ran. Zero without the callback. The end of the turn adds
+       TotalUsage minus this (UnpersistedTurnStats), not TotalUsage. *)
+    PersistedUsage:          TUsageInfo;
+    PersistedToolCalls:      Int64;
+    PersistedTruncatedBytes: Int64;
     (* The final history at the moment RunToolLoop returns, with all
        in-flight compactions applied. Interactive callers (Cmd.Agent's
        RunInteractive, the TUI) read this back into their own message
@@ -607,6 +640,15 @@ const
   (* What the model is told on the step-limit wrap-up call. It rides as a
      trailing user message on that one request and is never kept in the
      history. Exported so tests assert on it rather than on a copy. *)
+  AnnouncedStepMaxChars = 160;
+  (* The one user message the loop adds after a reply that only announced
+     its next step (AnnouncesNextStep). It must never trap a model that was
+     in fact done: answering is always allowed. *)
+  AnnouncedStepNudgeText =
+    '[You said what you would do next but called no tool, so nothing ' +
+    'happened and the turn would end here. If that step still needs doing, ' +
+    'do it now with a tool call. If the task is finished, give your final ' +
+    'answer instead.]';
   LimitWrapUpInstruction =
     '[step limit reached] You have used every tool step allowed for this ' +
     'turn, so no more tools can run now. Do not call any tools. Reply with ' +
@@ -628,6 +670,23 @@ const
           re-run instead of promising a continue that would start fresh. }
 function FormatMaxIterNotice(const Loop: TToolLoopResult; MaxIter: Integer;
                             const HowToRaise: string; Resumable: Boolean): string;
+
+(* True when Reply reads as the model saying what it will do next rather
+   than answering: one short line (at most AnnouncedStepMaxChars, no line
+   break, no question, one sentence) that opens the way an announcement
+   does -- "Now", "Next", "Let me", "Let's", "I'll", "I will", "I'm going
+   to", "Then", "On to", "Moving on" -- and ends in ".", ":" or "...".
+   A line that says something is finished ("done", "complete", "pass",
+   "works", "fixed", "ready", ...) is not one, nor "Let me know ...".
+   Pure, for the test; the loop also asks that the turn has run tools. *)
+function AnnouncesNextStep(const Reply: string): Boolean;
+
+(* What of the turn's counters is not in the session yet: TotalUsage,
+   ToolCallsDispatched and TruncatedBytesSaved minus what
+   Cfg.OnRunningStats already persisted while the turn ran. What the end
+   of a turn adds to meta.stats -- all of it when there was no callback. *)
+procedure UnpersistedTurnStats(const Loop: TToolLoopResult; out Usage: TUsageInfo;
+                               out ToolCalls, TruncatedBytes: Int64);
 
 { The same idea for a loop an operator stopped: the notice to append when
   Cfg.ShouldCancel said yes, and '' when it did not (so callers can append
@@ -2098,6 +2157,81 @@ begin
                      [Loop.Iterations, Integer(Loop.ToolCallsDispatched)]);
 end;
 
+function AnnouncesNextStep(const Reply: string): Boolean;
+const
+  Openers: array[0..12] of string = (
+    'now ', 'now, ', 'next ', 'next, ', 'next:', 'let me ', 'let''s ',
+    'i''ll ', 'i will ', 'i''m going to ', 'then ', 'on to ', 'moving on');
+  Finished: array[0..17] of string = (
+    'done', 'complete', 'finished', 'pass', 'works', 'working', 'fixed',
+    'ready', 'succeed', 'success', 'all set', 'in place', 'green',
+    'let me know', 'resolved', 'that''s it', 'nothing left', 'no further');
+var
+  T, L: string;
+  i: Integer;
+  Last: Char;
+  Opens: Boolean;
+begin
+  Result := False;
+  T := Trim(Reply);
+  if (T = '') or (Length(T) > AnnouncedStepMaxChars) then Exit;
+  if (Pos(#10, T) > 0) or (Pos(#13, T) > 0) or (Pos('?', T) > 0) then Exit;
+  { one sentence: nothing ends before the last character }
+  if (Pos('. ', T) > 0) or (Pos('! ', T) > 0) or (Pos('; ', T) > 0) then Exit;
+  Last := T[Length(T)];
+  if not CharInSet(Last, ['.', ':']) then Exit;
+  L := LowerCase(T);
+  Opens := False;
+  for i := Low(Openers) to High(Openers) do
+    if Copy(L, 1, Length(Openers[i])) = Openers[i] then
+    begin
+      Opens := True;
+      Break;
+    end;
+  if not Opens then Exit;
+  for i := Low(Finished) to High(Finished) do
+    if Pos(Finished[i], L) > 0 then Exit;
+  Result := True;
+end;
+
+procedure UnpersistedTurnStats(const Loop: TToolLoopResult; out Usage: TUsageInfo;
+                               out ToolCalls, TruncatedBytes: Int64);
+begin
+  Usage := Default(TUsageInfo);
+  Usage.InputTokens        := Loop.TotalUsage.InputTokens        - Loop.PersistedUsage.InputTokens;
+  Usage.OutputTokens       := Loop.TotalUsage.OutputTokens       - Loop.PersistedUsage.OutputTokens;
+  Usage.CacheReadTokens    := Loop.TotalUsage.CacheReadTokens    - Loop.PersistedUsage.CacheReadTokens;
+  Usage.CacheCreatedTokens := Loop.TotalUsage.CacheCreatedTokens - Loop.PersistedUsage.CacheCreatedTokens;
+  ToolCalls      := Loop.ToolCallsDispatched - Loop.PersistedToolCalls;
+  TruncatedBytes := Loop.TruncatedBytesSaved - Loop.PersistedTruncatedBytes;
+end;
+
+(* After a provider call: hand Cfg.OnRunningStats what the turn has run up
+   since the last hand-over, and mark it persisted when the callback wrote
+   it. A callback that raises costs the turn nothing: it is logged and the
+   counters are handed on again next time. *)
+procedure HandOnRunningStats(const Cfg: TToolLoopConfig; var Loop: TToolLoopResult);
+var
+  U: TUsageInfo;
+  TC, TB: Int64;
+begin
+  if not Assigned(Cfg.OnRunningStats) then Exit;
+  UnpersistedTurnStats(Loop, U, TC, TB);
+  if (U.InputTokens = 0) and (U.OutputTokens = 0) and (U.CacheReadTokens = 0) and
+     (U.CacheCreatedTokens = 0) and (TC = 0) and (TB = 0) then Exit;
+  try
+    if Cfg.OnRunningStats(U, TC, TB) then
+    begin
+      Loop.PersistedUsage          := Loop.TotalUsage;
+      Loop.PersistedToolCalls      := Loop.ToolCallsDispatched;
+      Loop.PersistedTruncatedBytes := Loop.TruncatedBytesSaved;
+    end;
+  except
+    on E: Exception do
+      LogWarn('stats: running session stats not written: %s', [E.Message]);
+  end;
+end;
+
 function FormatMaxIterNotice(const Loop: TToolLoopResult; MaxIter: Integer;
   const HowToRaise: string; Resumable: Boolean): string;
 var
@@ -2258,14 +2392,14 @@ function LedgerSquash(const S: string; MaxLen: Integer): string;
 var
   W: string;
 begin
-  W := Copy(S, 1, MaxLen * 4);
+  W := Utf8SafeTruncate(S, MaxLen * 4);
   W := StringReplace(W, #13, ' ', [rfReplaceAll]);
   W := StringReplace(W, #10, ' ', [rfReplaceAll]);
   W := StringReplace(W, #9,  ' ', [rfReplaceAll]);
   while Pos('  ', W) > 0 do
     W := StringReplace(W, '  ', ' ', [rfReplaceAll]);
   W := Trim(W);
-  if Length(W) > MaxLen then W := Copy(W, 1, MaxLen) + '...';
+  if Length(W) > MaxLen then W := Utf8SafeTruncate(W, MaxLen) + '...';
   Result := W;
 end;
 
@@ -2460,7 +2594,7 @@ begin
     else if Nm = 'todo_write' then
     begin
       S := LedgerArg(Args, 'checklist');
-      if Trim(S) <> '' then L.Checklist := Copy(S, 1, LedgerChecklistMax);
+      if Trim(S) <> '' then L.Checklist := Utf8SafeTruncate(S, LedgerChecklistMax);
     end;
   end;
 end;
@@ -2718,7 +2852,7 @@ const
 function OneLine(const S: string; Max: Integer): string;
 begin
   Result := StringReplace(StringReplace(S, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
-  if Length(Result) > Max then Result := Copy(Result, 1, Max - 3) + '...';
+  if Length(Result) > Max then Result := Utf8SafeTruncate(Result, Max - 3) + '...';
 end;
 
 function TLoopDispatcher.JobStopped: Boolean;
@@ -3278,6 +3412,7 @@ var
   ReadPaths, ReadHashes: TArray<string>;   { per-turn read-dedup state (C3) }
   Steers: TSteeringMessageArray;
   TruncRetries: Integer;      { truncation-recovery: retries spent so far }
+  AnnounceNudges: Integer;    { announced-step nudges sent this turn (at most 1) }
   VerifyRound, VerifyMax: Integer;   { held-out scenario rounds run / allowed }
   VerifyResults: TScenarioResults;
   TruncNudgePending: Boolean; { fold the corrective nudge next iteration }
@@ -3384,6 +3519,7 @@ begin
   SetLength(ReadPaths, 0);
   SetLength(ReadHashes, 0);
   TruncRetries := 0;
+  AnnounceNudges := 0;
   VerifyRound := 0;
   VerifyMax := Cfg.VerifyMaxRounds;
   if VerifyMax <= 0 then VerifyMax := DefaultVerifyMaxRounds;
@@ -3961,6 +4097,8 @@ begin
     Inc(Loop.TotalUsage.OutputTokens,       Resp.Usage.OutputTokens);
     Inc(Loop.TotalUsage.CacheReadTokens,    Resp.Usage.CacheReadTokens);
     Inc(Loop.TotalUsage.CacheCreatedTokens, Resp.Usage.CacheCreatedTokens);
+    { and into the session now, not only when the turn ends }
+    HandOnRunningStats(Cfg, Loop);
 
     { Provider failure surfaces to hooks. After the fallback walk
       above, fire OnError(hsProviderCall) whenever the final status
@@ -4096,6 +4234,30 @@ begin
         LogWarn('toolloop: unrecoverable turn (finish=%s) with no tool call; ' +
                 'nudging toward tool use, retry %d/%d',
                 [Resp.FinishReason, TruncRetries, MaxTruncRetries]);
+        Continue;
+      end;
+      (* A reply that only announces its next step ("Now the phase-1 HTTP
+         test.") in the middle of a task: the model meant to call a tool
+         and did not, and the turn would end with the work undone. Keep
+         the line in the history and answer it once with
+         AnnouncedStepNudgeText -- do it, or say you are done -- then go
+         on. Only when THIS turn has already run tools (tool results carried
+         in from an earlier turn do not count), in build mode with tools on
+         offer, on an ordinary stop; once per turn. *)
+      if (not Cfg.DisableAnnouncedStepNudge) and (AnnounceNudges < 1) and
+         (Cfg.Mode <> pmPlan) and (Length(Tools) > 0) and
+         (Loop.ToolCallsDispatched > 0) and
+         not SameText(Resp.FinishReason, 'error') and
+         AnnouncesNextStep(Resp.Content) then
+      begin
+        Inc(AnnounceNudges);
+        LogInfo('toolloop: the reply only announced a next step (%s) and ' +
+                'called no tool -- asking once for the call or a final answer',
+                [LedgerSquash(Resp.Content, 80)]);
+        SetLength(Hist, Length(Hist) + 2);
+        Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+        Hist[High(Hist) - 1].Thinking := RoundThinking;
+        Hist[High(Hist)]     := MakeMessage(mrUser, AnnouncedStepNudgeText);
         Continue;
       end;
       (* Held-out verification: the model says it is done; the operator's
@@ -4554,6 +4716,7 @@ begin
     Inc(Loop.TotalUsage.OutputTokens,       WrapResp.Usage.OutputTokens);
     Inc(Loop.TotalUsage.CacheReadTokens,    WrapResp.Usage.CacheReadTokens);
     Inc(Loop.TotalUsage.CacheCreatedTokens, WrapResp.Usage.CacheCreatedTokens);
+    HandOnRunningStats(Cfg, Loop);
   end;
   Result := True;
   finally

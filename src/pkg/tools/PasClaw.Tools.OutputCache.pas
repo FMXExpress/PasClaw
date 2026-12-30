@@ -55,11 +55,32 @@ function StashAndMaybeTruncate(const Body: string; Cap: Integer;
 
 { Read a slice of a stashed output. Offset/Len in bytes (Length()
   semantics). Len < 0 means "to end". Used by the tool_output_get
-  handler; also exposed for tests. }
+  handler; also exposed for tests.
+
+  Both ends of the slice sit on character boundaries: a start inside a
+  multi-byte character moves back to that character's first byte, and an
+  end inside one moves back before it (or forward past it, when that is
+  the only character the slice would hold). A slice cut through `≤` once
+  went to Anthropic as half a character and the request came back 400
+  "invalid unicode code point", ending the turn. Start is the 0-based
+  offset actually used, Next the offset just past the slice -- the offset
+  to ask for next -- and Total the stashed body's byte count. }
 function FetchStashedOutput(const Handle: string;
                             Offset, Len: Integer;
                             out Bytes: string;
-                            out ErrMsg: string): Boolean;
+                            out ErrMsg: string): Boolean; overload;
+function FetchStashedOutput(const Handle: string;
+                            Offset, Len: Integer;
+                            out Bytes: string;
+                            out Start, Next, Total: Integer;
+                            out ErrMsg: string): Boolean; overload;
+
+{ What tool_output_get hands the model for a slice: the bytes, and when
+  the slice is not the whole body a last line naming the byte range,
+  where the offset moved to a character boundary, and the next offset
+  (or that this is the end). Pure; exposed for tests. }
+function FormatStashSlice(const Handle, Bytes: string;
+                          Requested, Start, Next, Total: Integer): string;
 
 { How many entries are currently held + total bytes -- surfaced by
   /stats. Cheap to call; takes the lock for the snapshot. }
@@ -105,6 +126,7 @@ implementation
 
 uses
   PasClaw.Tools.Types,
+  PasClaw.Utils,      { Utf8SafeTruncate, Utf8SafeTail, Utf8CharStart }
   PasClaw.JSON;
 
 const
@@ -174,9 +196,11 @@ begin
     if TailBytes < 0 then TailBytes := 0;
   end;
 
-  Head := Copy(Body, 1, HeadBytes);
+  { Whole characters only: the head and tail go to the model inside a
+    JSON string, and half a character there is an invalid request. }
+  Head := Utf8SafeTruncate(Body, HeadBytes);
   if Length(Body) > TailBytes then
-    Tail := Copy(Body, Length(Body) - TailBytes + 1, TailBytes)
+    Tail := Utf8SafeTail(Body, TailBytes)
   else
     Tail := '';
   Elided := Length(Body) - Length(Head) - Length(Tail);
@@ -211,12 +235,26 @@ function FetchStashedOutput(const Handle: string;
                             out Bytes: string;
                             out ErrMsg: string): Boolean;
 var
+  Start, Next, Total: Integer;
+begin
+  Result := FetchStashedOutput(Handle, Offset, Len, Bytes, Start, Next, Total, ErrMsg);
+end;
+
+function FetchStashedOutput(const Handle: string;
+                            Offset, Len: Integer;
+                            out Bytes: string;
+                            out Start, Next, Total: Integer;
+                            out ErrMsg: string): Boolean;
+var
   Full: string;
-  Idx, Take: Integer;
+  Idx, Stop: Integer;
 begin
   Result  := False;
   Bytes   := '';
   ErrMsg  := '';
+  Start   := 0;
+  Next    := 0;
+  Total   := 0;
   if Handle = '' then
   begin
     ErrMsg := 'handle required';
@@ -235,20 +273,57 @@ begin
     GLock.Leave;
   end;
 
+  Total := Length(Full);
   if Offset < 0 then Offset := 0;
-  if Offset >= Length(Full) then
+  if Offset >= Total then
   begin
-    Bytes := '';
+    Start := Total;
+    Next  := Total;
     Exit(True);
   end;
-  if Len < 0 then
-    Take := Length(Full) - Offset
+  { 1-based indexes from here: Start1 is the first byte, Stop the byte
+    just past the slice. }
+  Start := Utf8CharStart(Full, Offset + 1) - 1;
+  if (Len < 0) or (Int64(Offset) + Len >= Total) then
+    Stop := Total + 1
   else
-    Take := Len;
-  if Offset + Take > Length(Full) then
-    Take := Length(Full) - Offset;
-  Bytes  := Copy(Full, Offset + 1, Take);
+  begin
+    Stop := Utf8CharStart(Full, Offset + Len + 1);
+    { A len smaller than the character at the start would give nothing
+      back and the model would ask again for ever: take that one whole. }
+    if (Stop <= Start + 1) and (Len > 0) then
+    begin
+      Stop := Start + 2;
+      while (Stop <= Total) and (Utf8CharStart(Full, Stop) <> Stop) do Inc(Stop);
+    end;
+  end;
+  Bytes  := Copy(Full, Start + 1, Stop - Start - 1);
+  Next   := Stop - 1;
   Result := True;
+end;
+
+function FormatStashSlice(const Handle, Bytes: string;
+                          Requested, Start, Next, Total: Integer): string;
+var
+  Note: string;
+begin
+  Result := Bytes;
+  if (Start = 0) and (Next >= Total) then Exit;   { the whole body: as before }
+  if Requested < 0 then Requested := 0;
+  if Start >= Total then
+    Exit(Format('[tool_output_get: offset %d is past the end (%d bytes); handle="%s"]',
+                [Requested, Total, Handle]));
+  Note := Format('[tool_output_get: bytes %d-%d of %d', [Start, Next, Total]);
+  if Start <> Requested then
+    Note := Note + Format('; offset %d moved to %d, a character boundary', [Requested, Start]);
+  if Next < Total then
+    Note := Note + Format('; next offset=%d (call tool_output_get(handle="%s", offset=%d) for more)]',
+                          [Next, Handle, Next])
+  else
+    Note := Note + '; end of output]';
+  if (Result <> '') and (Result[Length(Result)] <> #10) then
+    Result := Result + sLineBreak;
+  Result := Result + Note;
 end;
 
 procedure GetOutputCacheStats(out EntryCount: Integer; out TotalBytes: Int64);
@@ -328,7 +403,7 @@ function Tool_OutputGet(const ArgsJSON: string; out ErrMsg: string): string;
 var
   Obj: TJsonObject;
   Handle: string;
-  Offset, Len: Integer;
+  Offset, Len, Start, Next, Total: Integer;
   Bytes, Err: string;
 begin
   Result := '';
@@ -355,12 +430,12 @@ begin
   finally
     Obj.Free;
   end;
-  if not FetchStashedOutput(Handle, Offset, Len, Bytes, Err) then
+  if not FetchStashedOutput(Handle, Offset, Len, Bytes, Start, Next, Total, Err) then
   begin
     ErrMsg := Err;
     Exit;
   end;
-  Result := Bytes;
+  Result := FormatStashSlice(Handle, Bytes, Offset, Start, Next, Total);
 end;
 
 procedure RegisterOutputCacheTool(R: TToolRegistry);
@@ -372,8 +447,8 @@ begin
   T.Description := 'Read a slice of a stashed tool output. The truncation notice on a previous tool result contains the handle.';
   T.Schema      := '{"type":"object","properties":{' +
                    '"handle":{"type":"string","description":"Handle from the truncation notice."},' +
-                   '"offset":{"type":"integer","description":"Byte offset to start at (default 0)."},' +
-                   '"len":{"type":"integer","description":"Bytes to return; -1 = to end (default -1)."}' +
+                   '"offset":{"type":"integer","description":"Byte offset to start at (default 0); moved back to the start of a character if it falls inside one."},' +
+                   '"len":{"type":"integer","description":"Bytes to return; -1 = to end (default -1). The slice ends on a character boundary; its last line gives the next offset."}' +
                    '},"required":["handle"]}';
   T.Handler     := Tool_OutputGet;
   T.IsCore      := True;

@@ -30,6 +30,9 @@ function HTMLToText(const HTML: string; MaxChars: Integer): string;
 
 implementation
 
+uses
+  PasClaw.Utils;     { Utf8SafeTruncate }
+
 function StripBlock(const S, OpenLower, CloseLower: string): string;
 var
   i, Hit, EndPos: Integer;
@@ -130,7 +133,7 @@ begin
   S := DecodeEntities(S);
   S := CollapseWhitespace(S);
   if (MaxChars > 0) and (Length(S) > MaxChars) then
-    S := Copy(S, 1, MaxChars) + #10 + '…(truncated)';
+    S := Utf8SafeTruncate(S, MaxChars) + #10 + '…(truncated)';
   Result := S;
 end;
 

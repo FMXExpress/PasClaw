@@ -492,6 +492,26 @@ type
 function ResetSessionStats(const Id: string;
                            BeforeReplace: TResetStatsProbe = nil): Boolean;
 
+(* Add Delta to the stats in session Id's FILE -- the file as it is on
+   disk now, not a session someone holds in memory -- and save it, the
+   atomic way Save always does. For a turn's running counters
+   (TToolLoopConfig.OnRunningStats): meta.stats used to be written only
+   when a turn ended, so a turn that ran for half an hour showed no cost
+   until it was over. A caller that holds the session's meta adds the
+   same Delta to it as well, so its own save at the end of the turn keeps
+   it; the end of the turn then adds only what is left
+   (UnpersistedTurnStats). Delta.Turns is added as given -- a running turn
+   passes 0 and the turn counts once, when it ends.
+
+   A session with no file yet gets one: its meta, these stats and no
+   messages, which the turn's own save replaces. A file that is there but
+   does not parse is left alone. False then, for an unsafe id, or when
+   the save failed; it never raises. Callers in one process serialise on
+   the session themselves (the gateway's stats lock). *)
+function AddSessionFileStats(const Id: string; const Delta: TSessionStats): Boolean;
+(* Delta added to S, field by field. *)
+procedure AddSessionStats(var S: TSessionStats; const Delta: TSessionStats);
+
 (* Pin a session to the top of the chat lists, or take the pin off.
 
    The pin is not in the session file. It is "<id>.pin" beside it: one
@@ -2606,6 +2626,49 @@ begin
     if not FileExists(Path) then Exit;   { deleted meanwhile: nothing to clear }
   end;
   LogWarn('session %s: stats not reset -- the file kept changing', [Id]);
+end;
+
+procedure AddSessionStats(var S: TSessionStats; const Delta: TSessionStats);
+begin
+  Inc(S.InputTokens,          Delta.InputTokens);
+  Inc(S.OutputTokens,         Delta.OutputTokens);
+  Inc(S.CacheReadTokens,      Delta.CacheReadTokens);
+  Inc(S.CacheCreatedTokens,   Delta.CacheCreatedTokens);
+  Inc(S.Turns,                Delta.Turns);
+  Inc(S.ToolCalls,            Delta.ToolCalls);
+  Inc(S.TruncationBytesSaved, Delta.TruncationBytesSaved);
+end;
+
+function AddSessionFileStats(const Id: string; const Delta: TSessionStats): Boolean;
+var
+  Path: string;
+  S: TSession;
+begin
+  Result := False;
+  if SessionStatsEmpty(Delta) then Exit(True);
+  if not IsSafeSessionId(Id) then Exit;
+  Path := SessionPath(Id);
+  if Path = '' then Exit;
+  try
+    S := TSession.Create(Id);
+    try
+      if not S.MetaExists then
+      begin
+        { There, but not a session we can read: never overwrite it. }
+        if FileExists(Path) then Exit;
+        S.Meta.CreatedAt := NowUnix;
+        S.Meta.UpdatedAt := S.Meta.CreatedAt;
+      end;
+      AddSessionStats(S.Meta.Stats, Delta);
+      S.Save;
+      Result := True;
+    finally
+      S.Free;
+    end;
+  except
+    on E: Exception do
+      LogWarn('session %s: running stats not saved: %s', [Id, E.Message]);
+  end;
 end;
 
 { The `pinned_at` a session file from before the pin file may hold. }

@@ -379,6 +379,7 @@ implementation
 uses
   SyncObjs, DateUtils,
   PasClaw.JSON,
+  PasClaw.Utils,          { Utf8SafeTruncate }
   PasClaw.Crypto.HMAC;    { BytesToBase64 / Base64ToBytes }
 
 function TCUAsker.AskedBefore(const Req: TCURequest): Boolean;
@@ -1105,7 +1106,7 @@ end;
 function Shown(const S: string; Max: Integer): string;
 begin
   Result := StringReplace(StringReplace(S, #13, '', [rfReplaceAll]), #10, '\n', [rfReplaceAll]);
-  if Length(Result) > Max then Result := Copy(Result, 1, Max) + '...';
+  if Length(Result) > Max then Result := Utf8SafeTruncate(Result, Max) + '...';
 end;
 
 function ButtonName(Button: Integer): string;
