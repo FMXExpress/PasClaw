@@ -300,6 +300,12 @@ function ProcessCommandLine(Pid: Integer): string;
 function ProcessParentPidOf(Pid: Integer): Integer;
 function ProcessIsZombie(Pid: Integer): Boolean;
 
+(* Pid and its descendants as they are now (/proc, else ps), parents
+   before children; on Windows and FreePascalOS Pid alone. Taken before a
+   stop signals anything, so a child its parent's death hands to init is
+   still known. *)
+procedure ProcessTreeOf(Pid: Integer; Tree: TList);
+
 { The procfs mount TerminateProcessTree reads the process table from.
   '/proc' in production; a test points it at a path that does not exist
   to exercise the `ps` fallback -- the path macOS and the BSDs take --
@@ -874,6 +880,17 @@ begin
   Result := False;
 end;
 {$ENDIF}
+
+procedure ProcessTreeOf(Pid: Integer; Tree: TList);
+begin
+  {$IFNDEF MSWINDOWS}{$IFNDEF FREEPASCALOS}
+  CollectTree(Pid, Tree);
+  {$ELSE}
+  Tree.Add(Pointer(NativeInt(Pid)));
+  {$ENDIF}{$ELSE}
+  Tree.Add(Pointer(NativeInt(Pid)));
+  {$ENDIF}
+end;
 
 procedure SetHandleNoInherit(Handle: NativeUInt);
 {$IFDEF FPC}{$IFDEF UNIX}

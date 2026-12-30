@@ -127,6 +127,24 @@ begin
   Check('ls | xargs chmod +x', False, 'after xargs');
   Check('ch''mod'' 0777 /etc', False, 'quoted chmod outside (guardfall A)');
   Check('chmod +x "a;b" /etc/passwd', False, 'a quoted ; does not split the command');
+  { review #817: options after the mode are read too }
+  Check('chmod 755 --reference=/etc/shadow run.sh', False, '--reference after the mode');
+  Check('chmod 755 run.sh --reference=/etc/shadow', False, '--reference after the file');
+  Check('chmod 755 run.sh -L', False, 'an unknown option after the file');
+  Check('chmod 755 -R build', True, '-R after the mode');
+  Check('chmod 755 build -v', True, '-v after the file');
+  Check('chmod 644 -- -odd-name', True, 'after --, a word with a dash is a file name');
+  { review #817: a cd before the chmod moves where its paths are }
+  Check('cd /tmp && chmod 777 victim', False, 'cd, then a relative chmod');
+  Check('cd tests && chmod +x run.sh', False, 'even a cd inside the workspace');
+  Check('(cd /tmp; chmod 777 victim)', False, 'cd in a subshell');
+  Check('pushd /tmp && chmod 777 victim', False, 'pushd');
+  Check('popd; chmod 777 victim', False, 'popd');
+  Check('for d in a b; do chmod +x run.sh; cd /tmp; done', False, 'a cd after it in a loop');
+  Check('. ./env.sh && chmod +x run.sh', False, 'a sourced script, which may cd');
+  Check('source env.sh; chmod +x run.sh', False, 'source');
+  Check('builtin cd /tmp; chmod 777 victim', False, 'builtin cd');
+  CheckWhy('cd /tmp && chmod 777 victim', 'changes directory', 'the refusal says why');
   Check('chmod', False, 'no mode, no file');
   Check('chmod +x', False, 'no file');
   Check('bash -c ''chmod +x run.sh''', False, 'inside a nested shell: not read, refused');
@@ -169,6 +187,20 @@ begin
   Check('ps aux | grep php | awk ''{print $2}'' | xargs -r kill', False,
         'kill after xargs, as in the build run');
   Check('sudo kill 4242', False, 'after sudo');
+  { review #817: an operand that sh reads as a process group, in either order }
+  Check('kill -TERM -12345 4242', False, 'a process group after the signal');
+  Check('kill -TERM 4242 -12345', False, 'a process group after a pid');
+  Check('kill -s TERM -12345 4242', False, 'a process group after -s SIG');
+  Check('kill -9 -- -4242', False, 'a process group after --');
+  Check('kill -TERM -- 4242', True, 'the signal, --, then a pid');
+  Check('kill 4242 -9', False, 'an option after a pid');
+  Check('kill -9 -TERM 4242', False, 'two signals');
+  Check('kill 0', False, 'pid 0: our own process group');
+  Check('kill -9 0', False, 'pid 0 after a signal');
+  Check('kill -1', False, 'every process, as the only word');
+  Check('kill -s', False, '-s with no signal');
+  Check('kill 4242 %1', False, 'a job after a pid');
+  Check('kill +4242', False, 'a signed pid');
   CheckWhy('pkill -f php', 'shell_processes', 'the refusal names the tool');
   CheckWhy('kill 4444', 'not started by this agent', 'and why this one');
   CheckWhy('kill 4444', 'shell_processes', 'and the tool');

@@ -78,6 +78,8 @@ PLANS = {
     "LIST": ("shell_processes", {"action": "list"}),
     "PKILL": ("shell_exec", {"command": "pkill -f 'sleep 1235'"}),
     "STOPMATCH": ("shell_processes", {"action": "stop", "match": "sleep 1235"}),
+    "PARENT": ("shell_background", {"command": "sh -c 'sleep 1237 & wait'", "timeout_sec": 600}),
+    "STOPPARENT": ("shell_processes", {"action": "stop", "match": "sleep 1237 & wait"}),
 }
 
 
@@ -302,6 +304,20 @@ def main():
         if not procs_with("sleep 1234"):
             fail("stop by match stopped a process it did not match")
         ok("shell_processes stops one by match, and only that one")
+        # review #817: a parent stopped takes its children with it
+        gw.turn("PARENT")
+        for _ in range(50):
+            if procs_with("sleep 1237") and procs_with("sleep 1237 & wait"):
+                break
+            time.sleep(0.1)
+        if not procs_with("sleep 1237 & wait"):
+            fail("premise: sh -c 'sleep 1237 & wait' is not running")
+        out = gw.turn("STOPPARENT")
+        time.sleep(0.3)
+        if procs_with("sleep 1237"):
+            fail("stopping sh -c 'sleep 1237 & wait' left its sleep running: %s\n%s"
+                 % (procs_with("sleep 1237"), out[:400]))
+        ok("stopping a parent (sh -c 'sleep & wait') stops its child too")
         out = gw.turn("ESCAPE")  # left running for the shutdown
 
         # ---- SIGTERM ----
@@ -375,7 +391,7 @@ def main():
     finally:
         if gw is not None:
             gw.kill()
-        for p in procs_with("sleep 1234") + procs_with("sleep 1235"):
+        for p in procs_with("sleep 1234") + procs_with("sleep 1235") + procs_with("sleep 1237"):
             try:
                 os.kill(p, signal.SIGKILL)
             except OSError:

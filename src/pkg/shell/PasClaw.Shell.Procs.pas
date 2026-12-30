@@ -183,59 +183,86 @@ begin
     if L[i].Pid = Pid then Exit(True);
 end;
 
-procedure SendTerm(Pid: Integer);
+procedure SendSig(Pid: Integer; Kill: Boolean);
 begin
+  if Pid <= 1 then Exit;
   {$IFDEF MSWINDOWS}
   TerminateProcessTree(Pid);
   {$ELSE}{$IFDEF FPC}{$IFDEF UNIX}
-  fpKill(Pid, SIGTERM);
+  if Kill then fpKill(Pid, SIGKILL) else fpKill(Pid, SIGTERM);
   {$ENDIF}{$ELSE}
-  kill(Pid, SIGTERM);
+  if Kill then kill(Pid, SIGKILL) else kill(Pid, SIGTERM);
   {$ENDIF}{$ENDIF}
 end;
 
-{ Up to Ms for every pid in L to be gone; then the rest are killed with
-  their trees. }
-procedure WaitThenKill(const L: TAgentProcessArray; Ms: Integer);
+(* Stop the given pids and everything under them. The trees are taken
+   first: `sh -c 'sleep 60 & wait'` dies of its SIGTERM and its sleep goes
+   to init, out of the reach of a tree walk made afterwards. Each process
+   of the captured set gets SIGTERM, children first; up to Ms is given
+   for all to go; what is left gets SIGKILL. *)
+procedure StopTrees(const Roots: array of Integer; Ms: Integer);
 var
-  i, Waited: Integer;
-  Left: Boolean;
+  Tree: TList;
+  i, j, Waited, Pid: Integer;
+  Left, Seen: Boolean;
+  All: array of Integer;
 begin
+  SetLength(All, 0);
+  Tree := TList.Create;
+  try
+    for i := 0 to High(Roots) do
+    begin
+      Tree.Clear;
+      ProcessTreeOf(Roots[i], Tree);
+      for j := 0 to Tree.Count - 1 do
+      begin
+        Pid := Integer(NativeInt(Tree[j]));
+        Seen := False;
+        for Waited := 0 to High(All) do
+          if All[Waited] = Pid then begin Seen := True; Break; end;
+        if (not Seen) and (Pid > 1) then
+        begin
+          SetLength(All, Length(All) + 1);
+          All[High(All)] := Pid;
+        end;
+      end;
+    end;
+  finally
+    Tree.Free;
+  end;
+  for i := High(All) downto 0 do SendSig(All[i], False);
   Waited := 0;
   repeat
     Left := False;
-    for i := 0 to High(L) do
-      if Running(L[i].Pid) then begin Left := True; Break; end;
+    for i := 0 to High(All) do
+      if Running(All[i]) then begin Left := True; Break; end;
     if not Left then Exit;
     Sleep(50);
     Inc(Waited, 50);
   until Waited >= Ms;
-  for i := 0 to High(L) do
-    if Running(L[i].Pid) then TerminateProcessTree(L[i].Pid);
+  for i := High(All) downto 0 do
+    if Running(All[i]) then SendSig(All[i], True);
 end;
 
 function StopAgentProcess(Pid: Integer): Boolean;
-var
-  One: TAgentProcessArray;
 begin
   Result := IsAgentProcess(Pid);
   if not Result then Exit;
-  SendTerm(Pid);
-  SetLength(One, 1);
-  One[0].Pid := Pid;
-  WaitThenKill(One, 2000);
+  StopTrees([Pid], 2000);
 end;
 
 function StopAllAgentProcesses: Integer;
 var
   L: TAgentProcessArray;
+  R: array of Integer;
   i: Integer;
 begin
   L := ListAgentProcesses;
   Result := Length(L);
   if Result = 0 then Exit;
-  for i := 0 to High(L) do SendTerm(L[i].Pid);
-  WaitThenKill(L, 2000);
+  SetLength(R, Length(L));
+  for i := 0 to High(L) do R[i] := L[i].Pid;
+  StopTrees(R, 2000);
 end;
 
 function FormatAgentProcesses(const L: TAgentProcessArray): string;

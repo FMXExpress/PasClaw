@@ -2426,8 +2426,12 @@ begin
   for i := 1 to Words.Count - 1 do
   begin
     W := Words[i];
-    if (not EndOpts) and (Mode = '') and (W = '--') then begin EndOpts := True; Continue; end;
-    if (not EndOpts) and (Mode = '') and (Copy(W, 1, 1) = '-') and not IsModeWord(W) then
+    if (not EndOpts) and (W = '--') then begin EndOpts := True; Continue; end;
+    (* An option is read wherever it stands until `--`: GNU chmod takes
+       `chmod 755 --reference=ref f` and `chmod 755 f -L` too. Only a
+       mode-looking word in the mode's place (`-x`) is the mode. *)
+    if (not EndOpts) and (Copy(W, 1, 1) = '-') and
+       not ((Mode = '') and IsModeWord(W)) then
     begin
       if (W = '--recursive') or (W = '--verbose') or (W = '--changes') or
          (W = '--silent') or (W = '--quiet') then Continue;
@@ -2478,30 +2482,38 @@ begin
 end;
 
 function KillAllowed(Words: TStringList; Globs: TBits; out Why: string): Boolean;
+(* kill [-SIG | -s SIG | -n NUM] [--] PID...: the signal only in the first
+   place, then operands. Every operand is a literal pid above 1 that the
+   agent started: no process group (-12345, which sh reads as one after
+   the signal), no 0 or -1, no %job, no name. *)
 var
   i, Pid, Pids: Integer;
   W: string;
-  EndOpts, TakeSig: Boolean;
 begin
   Result := False;
   Why := '';
   Pids := 0;
-  EndOpts := False;
-  TakeSig := False;
   for i := 1 to Words.Count - 1 do
+    if Globs[i] then begin Why := '"' + Words[i] + '" is a pattern'; Exit; end;
+  i := 1;
+  if i < Words.Count then
   begin
     W := Words[i];
-    if Globs[i] then begin Why := '"' + W + '" is a pattern'; Exit; end;
-    if TakeSig then begin TakeSig := False; Continue; end;   { the signal of -s / -n }
-    if (not EndOpts) and (Pids = 0) then
+    if (W = '-l') or (W = '-L') then Exit(True);   { lists signal names }
+    if (W = '-s') or (W = '-n') then
     begin
-      if W = '--' then begin EndOpts := True; Continue; end;
-      if (W = '-s') or (W = '-n') then begin TakeSig := True; Continue; end;
-      if (W = '-l') or (W = '-L') then Exit(True);   { lists signal names }
-      if (Length(W) >= 2) and (W[1] = '-') then Continue;   { -9, -TERM, -SIGKILL }
-    end;
+      if i + 1 >= Words.Count then begin Why := 'a signal option has no signal'; Exit; end;
+      Inc(i, 2);
+    end
+    else if (W <> '--') and (Length(W) >= 2) and (W[1] = '-') then
+      Inc(i);   { -9, -TERM, -SIGKILL }
+  end;
+  if (i < Words.Count) and (Words[i] = '--') then Inc(i);
+  while i < Words.Count do
+  begin
+    W := Words[i];
     Pid := StrToIntDef(W, -1);
-    if Pid <= 1 then
+    if (Pid <= 1) or (W[1] = '-') or (W[1] = '+') then
     begin
       Why := '"' + W + '" is not a process id (a process group, %job or name is not taken)';
       Exit;
@@ -2512,10 +2524,45 @@ begin
       Exit;
     end;
     Inc(Pids);
+    Inc(i);
   end;
-  if TakeSig then begin Why := 'a signal option has no signal'; Exit; end;
   if Pids = 0 then begin Why := 'it names no process id'; Exit; end;
   Result := True;
+end;
+
+(* Whether Cmd can run a command somewhere else than where it starts: a
+   cd, pushd, popd or chdir anywhere in it (a later loop pass, a subshell
+   or a function runs after it too), or a script sourced into the shell,
+   which may cd. A chmod in such a command is not allowed: its relative
+   paths were checked against the start directory. *)
+function CommandMayChangeDir(const Cmd: string; const Segs: TSegRanges): Boolean;
+const
+  WordChars = ['a'..'z', 'A'..'Z', '0'..'9', '_', '-'];
+var
+  i, St: Integer;
+  T, Seg: string;
+begin
+  Result := True;
+  i := 1;
+  while i <= Length(Cmd) do
+  begin
+    if CharInSet(Cmd[i], WordChars) then
+    begin
+      St := i;
+      while (i <= Length(Cmd)) and CharInSet(Cmd[i], WordChars) do Inc(i);
+      T := LowerCase(Copy(Cmd, St, i - St));
+      if (T = 'cd') or (T = 'pushd') or (T = 'popd') or (T = 'chdir') or
+         (T = 'source') then Exit;
+    end
+    else
+      Inc(i);
+  end;
+  for i := 0 to High(Segs) do
+  begin
+    Seg := TrimLeft(Copy(Cmd, Segs[i].Start, Segs[i].Len));
+    if (Seg = '.') or (Copy(Seg, 1, 2) = '. ') or (Copy(Seg, 1, 2) = '.'#9) then Exit;
+  end;
+  Result := False;
 end;
 
 (* Cmd with each simple command that is an allowed chmod or kill blanked
@@ -2553,7 +2600,14 @@ begin
       end;
       if Words.Count = 0 then Continue;
       W0 := Words[0];
-      if W0 = 'chmod' then Ok := ChmodAllowed(Words, Globs, W)
+      if (W0 = 'chmod') and CommandMayChangeDir(Cmd, Segs) then
+      begin
+        Ok := False;
+        W := 'the command changes directory (cd, pushd, popd, source) as well, so ' +
+             'its paths cannot be checked: run chmod in a command of its own, with ' +
+             'the cwd argument for the directory';
+      end
+      else if W0 = 'chmod' then Ok := ChmodAllowed(Words, Globs, W)
       else if W0 = 'kill' then Ok := KillAllowed(Words, Globs, W)
       else Continue;
       if Ok then
