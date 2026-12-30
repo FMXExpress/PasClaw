@@ -78,6 +78,9 @@ class Worker:
         msgs = req.get("messages") or []
         last = msgs[-1] if msgs else {}
         users = [m for m in msgs if m.get("role") == "user"]
+        # A worker whose own backend failed: an error, no usage.
+        if any("backend is down" in (m.get("content") or "") for m in users):
+            return {"error": "upstream backend unreachable"}
         # Turn 1 (one user message, nothing done yet): one tool call.
         if len(users) == 1 and last.get("role") == "user":
             return {"content": "", "finish_reason": "tool_calls",
@@ -173,6 +176,20 @@ class Home:
     def path(self, sid):
         return os.path.join(self.sessions, sid + ".json")
 
+    def turn_raw(self, text, sid):
+        r = urllib.request.Request(self.base + "/v1/chat/completions",
+                                   data=json.dumps({"model": "relay-model", "session_context": True,
+                                                    "messages": [
+                                       {"role": "user", "content": text}]}).encode(),
+                                   method="POST")
+        r.add_header("Content-Type", "application/json")
+        r.add_header("X-PasClaw-Session", sid)
+        try:
+            resp = urllib.request.urlopen(r, timeout=120)
+            return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+
     def turn(self, text, sid):
         r = urllib.request.Request(self.base + "/v1/chat/completions",
                                    data=json.dumps({"model": "relay-model", "session_context": True,
@@ -261,6 +278,19 @@ def main():
         if any(CLOCK in m.get("content", "") for m in stored):
             fail("a stored user message's text carries the clock")
         print("  ok: the session keeps each message's clock beside its text, not in it")
+
+        # ---- a worker error is no inference: no estimated tokens ----
+        n0 = len(w.requests)
+        h.turn_raw("the backend is down", "relay2")
+        if len(w.requests) == n0:
+            fail("the failing turn reached no worker")
+        inp, out = (0, 0)
+        if os.path.exists(h.path("relay2")):
+            inp, out = stats_in(h.path("relay2"))
+        if inp or out:
+            fail("a relay reply that was an error (no usage) recorded "
+                 "input_tokens=%d output_tokens=%d (want 0: no inference ran)" % (inp, out))
+        print("  ok: a worker's error reply records no estimated tokens")
         print("relay_usage_history_e2e: OK")
     finally:
         w.stop = True

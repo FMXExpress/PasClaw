@@ -454,7 +454,11 @@ begin
         if Req.ResponseValid then
         begin
           Result := DecodeResponse(Req.Response, EffMod);
-          EstimateMissingUsage(Result, Messages, Tools, Options);
+          { Only a successful reply was inference: a worker's error (its
+            backend down, say) must not count as tokens or cost. Usage the
+            worker did report is kept either way. }
+          if Result.StatusCode = 200 then
+            EstimateMissingUsage(Result, Messages, Tools, Options);
         end
         else
         begin
