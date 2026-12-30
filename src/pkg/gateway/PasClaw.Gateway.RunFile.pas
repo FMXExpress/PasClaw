@@ -83,6 +83,30 @@ function ProcessAlive(Pid: Integer): Boolean;
 procedure InstallStopSignalHandler;
 function  StopRequested: Boolean;
 
+(* SIGTERM and SIGHUP are the same stop as SIGINT: the first one starts a
+   clean shutdown (run file removed, agent processes stopped, sessions
+   saved), a second one kills. SIGHUP only when the gateway was not
+   started with it ignored (`nohup`), which keeps nohup meaning what it
+   says. The three are unblocked too: a process started from one that
+   had them blocked inherits that mask across exec, and a blocked SIGTERM
+   never reaches any handler -- one way a gateway "ignores" it. *)
+
+(* A clean stop that cannot finish -- a turn still waiting on its model,
+   a tool still running -- held the gateway up for as long as that took,
+   so one SIGTERM or Ctrl-C seemed to do nothing and a second (which
+   kills, with no cleanup) was needed. Called as the stop begins: if the
+   process is still here TimeoutMs later, it says so on stderr and exits
+   with code 0, the run file already gone. DisarmStopWatchdog when the
+   stop finished in time. Once per process; a second call is ignored. *)
+const
+  { How long a signalled stop may take: StopGraceMs, or
+    PASCLAW_STOP_GRACE_SEC when set (a test's shorter wait). }
+  DefaultStopGraceMs = 10000;
+
+function StopGraceMs: Integer;
+procedure ArmStopWatchdog(TimeoutMs: Integer);
+procedure DisarmStopWatchdog;
+
 implementation
 
 uses
@@ -93,6 +117,7 @@ uses
   {$ELSE}
     {$IFDEF MSWINDOWS}Winapi.Windows,{$ELSE}Posix.Signal, Posix.Unistd, Posix.Errno,{$ENDIF}
   {$ENDIF}
+  SyncObjs,        { TEvent -- the stop watchdog }
   PasClaw.Utils,   { NowIsoUtc, ReadFileText, WriteFileText }
   PasClaw.JSON,
   PasClaw.Crypto.HMAC;
@@ -300,9 +325,26 @@ begin
 end;
 
 procedure InstallStopSignalHandler;
+var
+  Mask: TSigSet;
+  Act: SigActionRec;
+  Was: Pointer;
 begin
   fpSignal(SIGINT,  signalhandler(@OnStopSignal));
   fpSignal(SIGTERM, signalhandler(@OnStopSignal));
+  { nohup's SIG_IGN stays: only a hang-up nobody asked to ignore stops us.
+    Asked with sigaction: fpSignal's return value does not report it. }
+  FillChar(Act, SizeOf(Act), 0);
+  Was := nil;
+  if fpSigAction(SIGHUP, nil, @Act) = 0 then
+    Move(Act.sa_handler, Was, SizeOf(Was));
+  if PtrUInt(Was) <> PtrUInt(SIG_IGN) then
+    fpSignal(SIGHUP, signalhandler(@OnStopSignal));
+  fpSigEmptySet(Mask);
+  fpSigAddSet(Mask, SIGINT);
+  fpSigAddSet(Mask, SIGTERM);
+  fpSigAddSet(Mask, SIGHUP);
+  fpSigProcMask(SIG_UNBLOCK, @Mask, nil);
 end;
   {$ELSE}
 procedure OnStopSignal(Sig: Integer); cdecl;
@@ -318,6 +360,69 @@ begin
 end;
   {$ENDIF}
 {$ENDIF}{$ENDIF}
+
+{ ---- stop watchdog ---- }
+
+type
+  TStopWatchdog = class(TThread)
+  private
+    FTimeoutMs: Integer;
+    FDone: TEvent;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(TimeoutMs: Integer);
+  end;
+
+var
+  GStopWatchdog: TStopWatchdog = nil;
+
+constructor TStopWatchdog.Create(TimeoutMs: Integer);
+begin
+  FTimeoutMs := TimeoutMs;
+  FDone := TEvent.Create(nil, True, False, '');
+  { never freed: the process ends with it, or it waits disarmed }
+  inherited Create(False);
+end;
+
+procedure TStopWatchdog.Execute;
+begin
+  if FDone.WaitFor(LongWord(FTimeoutMs)) = wrSignaled then Exit;
+  try
+    WriteLn(ErrOutput, Format('gateway: still stopping after %d s (a turn or tool is ' +
+      'still running) -- exiting now', [FTimeoutMs div 1000]));
+    Flush(ErrOutput);
+  except
+  end;
+  { Immediately, from this thread: the main thread is the one stuck. No
+    unit finalization, which would free what the stuck turn still uses. }
+  {$IFDEF MSWINDOWS}
+  TerminateProcess(GetCurrentProcess, 0);
+  {$ELSE}{$IFDEF FPC}{$IFDEF UNIX}
+  fpExit(0);
+  {$ELSE}
+  Halt(0);
+  {$ENDIF}{$ELSE}
+  _exit(0);
+  {$ENDIF}{$ENDIF}
+end;
+
+function StopGraceMs: Integer;
+begin
+  Result := StrToIntDef(GetEnvironmentVariable('PASCLAW_STOP_GRACE_SEC'), 0) * 1000;
+  if Result <= 0 then Result := DefaultStopGraceMs;
+end;
+
+procedure ArmStopWatchdog(TimeoutMs: Integer);
+begin
+  if (GStopWatchdog <> nil) or (TimeoutMs <= 0) then Exit;
+  GStopWatchdog := TStopWatchdog.Create(TimeoutMs);
+end;
+
+procedure DisarmStopWatchdog;
+begin
+  if GStopWatchdog <> nil then GStopWatchdog.FDone.SetEvent;
+end;
 
 function GatewayBaseURL(const Info: TGatewayRunInfo): string;
 var

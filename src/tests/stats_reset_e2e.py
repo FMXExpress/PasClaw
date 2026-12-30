@@ -9,14 +9,14 @@ stay wrong for good without it.
 Against the real binary, with a fake OpenAI-compatible provider this
 script runs (11 input and 7 output tokens a reply). Seeded: turns through
 /v1/chat/completions (the gateway's stats bucket), a conversation the
-gateway saved (web1: a transcript, no counters) and two the CLI saved
+gateway saved (web1: a transcript and its turn's counters -- a turn on a
+named session is counted there, not in a bucket) and two the CLI saved
 (cli1, cli2: transcripts with counters). Checked:
 
   - a GET, and a POST from another site's page, reset nothing;
   - the reset empties every counter, /v1/stats says so at once (its
     five-second cache is dropped) and the bucket files are gone;
-  - cli1 keeps its transcript, title and dates, and web1, which had
-    nothing to clear, is not rewritten at all;
+  - cli1 and web1 keep their transcripts, titles and dates;
   - cli2 has a turn running on the gateway during the first reset: it is
     skipped and reported, its counters untouched, and the reset does not
     wait for it; once the turn is done a second reset clears it, and its
@@ -223,9 +223,7 @@ def main():
         for sid in ("web1", "cli1", "cli2"):
             if not os.path.exists(gw.path(sid)):
                 fail("seeding: the session %s was not saved" % sid)
-        if gw.counters("web1") != (0, 0, 0):
-            fail("seeding: web1 was expected to carry no counters: %s" % (gw.counters("web1"),))
-        for sid in ("cli1", "cli2"):
+        for sid in ("web1", "cli1", "cli2"):
             if gw.counters(sid) != (IN, OUT, 1):
                 fail("seeding: %s counters are %s, want %s" % (sid, gw.counters(sid), (IN, OUT, 1)))
         if len(gw.buckets()) != 1:
@@ -234,7 +232,6 @@ def main():
         if gw.stats() != seeded:
             fail("seeding: /v1/stats shows %s, want %s" % (gw.stats(), seeded))
         before = {sid: gw.doc(sid) for sid in ("web1", "cli1", "cli2")}
-        web1_bytes = gw.raw("web1")
         print("  ok: seeded -- one bucket, a gateway conversation, two CLI conversations: %d tokens in"
               % seeded["input_tokens"])
 
@@ -264,7 +261,7 @@ def main():
             fail("the reset waited for the running turn instead of skipping it (%s)" % out)
         if status != 200 or not isinstance(out, dict) or not out.get("ok"):
             fail("POST /v1/stats/reset answered %d %s" % (status, out))
-        want = {"ok": True, "sessions_reset": 1, "buckets_removed": 1, "sessions_skipped": 1}
+        want = {"ok": True, "sessions_reset": 2, "buckets_removed": 1, "sessions_skipped": 1}
         if out != want:
             fail("the reset reported %s, want %s" % (out, want))
         after = gw.stats()                 # inside the five seconds: the cache must be gone
@@ -273,40 +270,42 @@ def main():
                  % (after, totals(IN, OUT, 1, 3)))
         if gw.buckets():
             fail("the stats buckets were not removed: %s" % gw.buckets())
-        if gw.counters("cli1") != (0, 0, 0):
-            fail("cli1 still has counters: %s" % (gw.counters("cli1"),))
+        for sid in ("cli1", "web1"):
+            if gw.counters(sid) != (0, 0, 0):
+                fail("%s still has counters: %s" % (sid, gw.counters(sid)))
         if gw.counters("cli2") != (IN, OUT, 1):
             fail("cli2 has a turn running and was touched anyway: %s" % (gw.counters("cli2"),))
         print("  ok: reset -- totals gone at once, bucket removed, the session in use skipped and reported")
 
         # ---- the conversations are as they were ----
-        now = gw.doc("cli1")
-        if now.get("messages") != before["cli1"].get("messages") or not now.get("messages"):
-            fail("cli1's transcript changed:\n  %s\n  %s" % (now.get("messages"), before["cli1"].get("messages")))
-        for key in ("id", "title", "updated_at", "created_at", "model", "provider", "location"):
-            if now["meta"].get(key) != before["cli1"]["meta"].get(key):
-                fail("cli1's %s changed: %r -> %r" % (key, before["cli1"]["meta"].get(key), now["meta"].get(key)))
-        if "stats" in now["meta"]:
-            fail("cli1 still has a stats block: %s" % now["meta"]["stats"])
-        if gw.raw("web1") != web1_bytes:
-            fail("web1 had nothing to clear and was rewritten anyway")
+        for sid in ("cli1", "web1"):
+            now = gw.doc(sid)
+            if now.get("messages") != before[sid].get("messages") or not now.get("messages"):
+                fail("%s's transcript changed:\n  %s\n  %s" % (sid, now.get("messages"), before[sid].get("messages")))
+            for key in ("id", "title", "updated_at", "created_at", "model", "provider", "location"):
+                if now["meta"].get(key) != before[sid]["meta"].get(key):
+                    fail("%s's %s changed: %r -> %r" % (sid, key, before[sid]["meta"].get(key), now["meta"].get(key)))
+            if "stats" in now["meta"]:
+                fail("%s still has a stats block: %s" % (sid, now["meta"]["stats"]))
         status, got = gw.call("GET", "/v1/sessions/cli1")
         if status != 200 or len(got.get("messages", [])) != len(before["cli1"]["messages"]):
             fail("/v1/sessions/cli1 no longer returns the transcript: %d %s" % (status, str(got)[:200]))
         leftovers = [n for n in os.listdir(gw.sessions) if n.endswith(".tmp")]
         if leftovers:
             fail("temporary files left behind: %s" % leftovers)
-        print("  ok: cli1 keeps its transcript, title and dates; web1 was not rewritten")
+        print("  ok: cli1 and web1 keep their transcripts, titles and dates")
 
         # ---- the held turn finishes; a second reset clears what was skipped ----
         os.remove(Provider.hold_file)
         held.join(60)
         if held.is_alive():
             fail("the held turn never finished")
-        for _ in range(100):               # its bucket is written after the reply is sent
-            if gw.buckets():
+        for _ in range(100):               # its session is written after the reply is sent
+            if gw.counters("cli2") == (2 * IN, 2 * OUT, 2):
                 break
             time.sleep(0.05)
+        if gw.buckets():
+            fail("a turn on the named session cli2 made a stats bucket: %s" % gw.buckets())
         msgs = gw.doc("cli2").get("messages", [])
         if not any("while the reset happens" in str(m.get("content")) for m in msgs) or \
                 not any(m.get("role") == "assistant" and REPLY in str(m.get("content")) for m in msgs[-1:]):
@@ -314,10 +313,11 @@ def main():
         if not os.path.exists(gw.path("cli2", ".log.jsonl")):
             fail("premise: the gateway turn on cli2 wrote no transcript log")
         cli2_log, cli2_meta = gw.raw("cli2", ".log.jsonl"), gw.doc("cli2")["meta"]
-        if gw.counters("cli2") != (IN, OUT, 1):
-            fail("premise: cli2's own counters after its gateway turn are %s" % (gw.counters("cli2"),))
+        if gw.counters("cli2") != (2 * IN, 2 * OUT, 2):
+            fail("cli2's counters after its gateway turn are %s, want its CLI turn plus the "
+                 "gateway turn %s" % (gw.counters("cli2"), (2 * IN, 2 * OUT, 2)))
         status, out = gw.call("POST", "/v1/stats/reset")
-        want = {"ok": True, "sessions_reset": 1, "buckets_removed": 1, "sessions_skipped": 0}
+        want = {"ok": True, "sessions_reset": 1, "buckets_removed": 0, "sessions_skipped": 0}
         if status != 200 or out != want:
             fail("the second reset reported %d %s, want %s" % (status, out, want))
         if gw.stats() != totals(0, 0, 0, 3):

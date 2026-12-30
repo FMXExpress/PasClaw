@@ -304,6 +304,7 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Tools.CodeLang,  { execute_code.default_lang and what runs here }
   PasClaw.Tools.RPC,
+  PasClaw.Shell.Procs,     { WithAgentProcEnv -- the agent's processes, tagged }
   PasClaw.Shell.Backend;   { route the spawn through the active
                              shell backend so docker sessions
                              execute the script inside the
@@ -2449,6 +2450,8 @@ begin
       end;
     end;
 
+  { Tagged as the agent's, and what it starts with it (PasClaw.Shell.Procs). }
+  ExtraEnv := WithAgentProcEnv(ExtraEnv);
   { From here the run owns the server, the env and the script file. }
   Run := TExecuteCodeRun.Create;
   Run.FServer := Server;

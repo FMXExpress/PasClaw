@@ -12,6 +12,7 @@ PasClaw exposes a fixed set of tools to the model on every turn (plus MCP-bridge
 | `fs_grep` | Recursive substring search. Returns hashline-formatted matches. |
 | `fs_edit_hashline` | Apply a hashline patch (line-anchor + file-hash header). Race-safe: stale patches abort without writing. |
 | `shell_exec` | Run a shell command. Output capped at 1 MiB (the command runs on; the rest is dropped and the result says so); stdin is empty; denylist-gated. |
+| `shell_processes` | List or stop the processes the agent started (`shell_exec`, `shell_background`, `execute_code`, and what they launched: a `php -S` left running with `&`). `{"action":"list"}`, `{"action":"stop","pid":N}`, `{"action":"stop","match":"php -S"}`. They outlive the turn and are stopped when the gateway stops. See [Security](./security.md#the-agents-processes-shell_processes). |
 | `execute_code` | Run a multi-line script: bash, PowerShell, Python or JavaScript (node); the default comes from `execute_code.default_lang`. Same sandbox as `shell_exec`. |
 | `web_search` | DuckDuckGo / Brave / Tavily / SearXNG / Perplexity / Gemini-grounding (6 providers). |
 | `web_fetch` | HTTP GET → readable plain text. SSRF-guarded. Off by default. |

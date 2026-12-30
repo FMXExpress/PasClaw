@@ -87,6 +87,7 @@ uses
                                    model can recall it via
                                    tool_output_get. Same retrieval
                                    substrate the byte-cap path uses. }
+  PasClaw.Shell.Procs,           { the agent's processes: shell_processes }
   PasClaw.Shell.Backend;         { dispatch through the active
                                    IShellBackend instead of going
                                    straight to RunOneShot -- the
@@ -236,6 +237,7 @@ var
   Out_, RawOut: string;
   ExplicitCwd: Boolean;
   EffDir, Tail: string;
+  AgentEnv: TStringList;
   {$IFDEF MSWINDOWS}Line: string;{$ENDIF}
 begin
   ErrMsg := '';
@@ -244,10 +246,17 @@ begin
     ErrMsg := 'missing required argument: command';
     Exit('');
   end;
-  if not ShellAllowed(Cmd, Reason) then
-  begin
-    ErrMsg := Reason;
-    Exit('');
+  { a chmod's relative paths are read against the cwd it will run in }
+  if ParseStringArg(ArgsJSON, 'cwd', ReqDir) and (Trim(ReqDir) <> '') then
+    SetShellCheckDir(ResolveWorkspacePath(Trim(ReqDir)));
+  try
+    if not ShellAllowed(Cmd, Reason) then
+    begin
+      ErrMsg := Reason;
+      Exit('');
+    end;
+  finally
+    SetShellCheckDir('');
   end;
   {$IFDEF MSWINDOWS}
   { cmd.exe runs one line: see WindowsShellCommand }
@@ -322,7 +331,16 @@ begin
     Hook := GShellRunHook;
     if Assigned(Hook) then Outcome := Hook(Cmd, WorkDir, ExitCode, Out_);
     if Outcome = sroDeclined then
-      ExitCode := RunOneShotViaBackend(GetCurrentSessionId, Cmd, WorkDir, Out_);
+    begin
+      { tagged as the agent's: see PasClaw.Shell.Procs }
+      AgentEnv := WithAgentProcEnv(nil);
+      try
+        ExitCode := RunOneShotWithEnvViaBackend(GetCurrentSessionId, Cmd, WorkDir,
+                                                AgentEnv, Out_);
+      finally
+        AgentEnv.Free;
+      end;
+    end;
   finally
     if TimeoutSec > 0 then SetShellTimeoutOverrideMs(-1);
   end;
@@ -401,6 +419,90 @@ begin
   Result := Format('exit=%d'#10'cwd=%s'#10'%s%s', [ExitCode, EffDir, Out_, Tail]);
 end;
 
+function Tool_ShellProcesses(const ArgsJSON: string; out ErrMsg: string): string;
+var
+  Obj: TJsonObject;
+  Action, Match: string;
+  Pid, i, Stopped: Integer;
+  L: TAgentProcessArray;
+begin
+  ErrMsg := '';
+  Result := '';
+  Action := 'list';
+  Match := '';
+  Pid := 0;
+  if Trim(ArgsJSON) <> '' then
+  try
+    Obj := TJsonObject.Parse(ArgsJSON);
+    if Obj <> nil then
+    try
+      Action := LowerCase(Trim(Obj.GetStr('action', 'list')));
+      Match := Obj.GetStr('match', '');
+      Pid := Obj.GetInt('pid', 0);
+    finally
+      Obj.Free;
+    end;
+  except
+    ErrMsg := 'shell_processes: arguments are not a JSON object';
+    Exit;
+  end;
+  if Action = '' then Action := 'list';
+  if not ShellBackendIsLocal then
+  begin
+    Result := 'Commands run in the ' + GetActiveShellBackend.Name + ' shell backend, ' +
+              'where this cannot see or stop them; spawn_cancel stops a shell_background job.';
+    Exit;
+  end;
+  if Action = 'list' then
+  begin
+    L := ListAgentProcesses;
+    if Length(L) = 0 then
+      Result := 'No process this agent started is running.'
+    else
+      Result := Format('%d process(es) this agent started are running:', [Length(L)]) +
+                sLineBreak + FormatAgentProcesses(L);
+    Exit;
+  end;
+  if Action <> 'stop' then
+  begin
+    ErrMsg := 'shell_processes: action is "list" or "stop"';
+    Exit;
+  end;
+  if Pid > 0 then
+  begin
+    if not StopAgentProcess(Pid) then
+    begin
+      ErrMsg := Format('shell_processes: process %d was not started by this agent''s ' +
+                       'shell (shell_exec / shell_background) or is no longer running -- ' +
+                       'not stopped. {"action":"list"} shows the ones that can be.', [Pid]);
+      Exit;
+    end;
+    Result := Format('Stopped process %d.', [Pid]);
+    Exit;
+  end;
+  if Match = '' then
+  begin
+    ErrMsg := 'shell_processes: stop needs "pid" or "match" (text in the command line)';
+    Exit;
+  end;
+  L := ListAgentProcesses;
+  Stopped := 0;
+  Result := '';
+  for i := 0 to High(L) do
+    if Pos(Match, L[i].Command) > 0 then
+      if StopAgentProcess(L[i].Pid) then
+      begin
+        Inc(Stopped);
+        Result := Result + Format('stopped pid=%d %s', [L[i].Pid, Copy(L[i].Command, 1, 200)]) +
+                  sLineBreak;
+      end;
+  if Stopped = 0 then
+    Result := 'No process this agent started has "' + Match + '" in its command line; ' +
+              'nothing stopped.'
+  else
+    Result := Format('Stopped %d process(es):', [Stopped]) + sLineBreak + Result;
+end;
+
 procedure RegisterShellTool(R: TToolRegistry);
 var
   T: TTool;
@@ -440,6 +542,22 @@ begin
   T.Handler     := Tool_Shell;
   T.IsCore      := True;
   T.Category    := tcMutating;  { spawns subprocesses; default-mutating is correct }
+  R.Register(T);
+
+  T.Name        := 'shell_processes';
+  T.Description := 'List or stop the processes this agent started: shell_exec and ' +
+                   'shell_background commands and everything they launched, servers ' +
+                   'run with & included. The shell refuses pkill / killall, and kill ' +
+                   'of anything else; this is the way to stop a server you started. Processes outlive ' +
+                   'the turn (a server can be tested again next turn) and are all ' +
+                   'stopped when the gateway stops.';
+  T.Schema      := '{"type":"object","properties":' +
+                   '{"action":{"type":"string","enum":["list","stop"],"description":"list (default) or stop."},' +
+                   '"pid":{"type":"integer","description":"stop: the process id, from list."},' +
+                   '"match":{"type":"string","description":"stop: every one of them whose command line contains this text, like pkill -f."}}}';
+  T.Handler     := Tool_ShellProcesses;
+  T.IsCore      := True;
+  T.Category    := tcMutating;
   R.Register(T);
 end;
 

@@ -270,6 +270,8 @@ type
                           const AAuthType, AAuthData: string;
                           var VUsername, VPassword: string;
                           var VHandled: Boolean);
+    { A client's socket, kept out of the programs a turn starts. }
+    procedure OnClientConnect(AContext: TIdContext);
     procedure HandleHealth(AResp: TIdHTTPResponseInfo);
     procedure HandleVersion(AResp: TIdHTTPResponseInfo);
     { GET/POST /v1/update, POST /v1/update/restart: the web UI's update. }
@@ -899,6 +901,18 @@ procedure AccumulateGatewayStatsRaw(const Cfg: TConfig;
                                     ToolCallsDispatched: Int64;
                                     TruncatedBytesSaved: Int64);
 
+(* One finished gateway turn on the books. A turn on a named session
+   (SessionId: X-PasClaw-Session, or the request's own session) is saved
+   there, transcript and counters both; a turn on none is counted in the
+   endpoint's stats bucket BucketId. Never both, so /v1/stats -- which
+   adds up every session file -- counts it once. Exposed for the
+   regression test. *)
+procedure RecordGatewayTurn(const Cfg: TConfig;
+                            const SessionId, SessionTitle: string;
+                            const BucketId, BucketTitle: string;
+                            const ProviderName, Model: string;
+                            const Loop: TToolLoopResult);
+
 (* The cached /v1/stats answer, kept for a few seconds so the Stats tab's
    polling does not walk the sessions directory every time.
 
@@ -1036,6 +1050,7 @@ implementation
 
 uses
   PasClaw.Workspaces,
+  PasClaw.Platform,                { SetHandleNoInherit -- sockets kept out of children }
   PasClaw.Gateway.ImageInput,      { image parts on the OpenAI routes }
   PasClaw.Providers.MessageImage,  { the caps, MessagesHaveImages }
   PasClaw.Gateway.ConfigApply,   { what a PUT /v1/config applied now, what waits }
@@ -1424,10 +1439,10 @@ begin
   end;
 end;
 
-procedure PersistGatewaySession(const Cfg: TConfig;
-                                const SessionId, Title: string;
-                                const ProviderName, Model: string;
-                                const Loop: TToolLoopResult);
+function PersistGatewaySession(const Cfg: TConfig;
+                               const SessionId, Title: string;
+                               const ProviderName, Model: string;
+                               const Loop: TToolLoopResult): Boolean;
 (* Persist a gateway turn as a REAL session when the request named one.
 
    The stats buckets (_gateway_v1_chat and friends) deliberately keep
@@ -1445,13 +1460,23 @@ procedure PersistGatewaySession(const Cfg: TConfig;
    the agent kept relearning mistakes it had already made there.
 
    Opt-in by construction -- no session id, no transcript, so stateless API
-   traffic is unchanged. Stats still go to the bucket either way; this is
-   additive. *)
+   traffic is unchanged.
+
+   The turn's counters go into the same session (meta.stats), and True
+   says so: the caller then leaves the endpoint's stats bucket alone. They
+   used to go to the bucket either way, so a conversation driven through
+   the gateway (`pasclaw agent --attach --session X`, the web UI) kept its
+   transcript in X and its tokens in a separate
+   _gateway_v1_chat_completions_<model> file, and X's own totals stopped
+   at its last local turn. False -- no session named, or it could not be
+   saved -- and the caller counts the turn in the bucket as before, so a
+   turn is counted exactly once either way. *)
 var
   S: TSession;
   i: Integer;
   Refusal: string;
 begin
+  Result := False;
   if Trim(SessionId) = '' then Exit;
   if not IsSafeSessionId(SessionId) then Exit;
   try
@@ -1519,9 +1544,18 @@ begin
          carries what it edited, ran and broke from its very first turn,
          and a `pasclaw resume` of the same session finds it too. *)
       UpdateWorkingStateAfterTurn(S.Meta, S.Messages);
+      if Cfg.StatsCollectionEnabled then
+        AccumulateTurnStats(S.Meta,
+                            Loop.TotalUsage.InputTokens,
+                            Loop.TotalUsage.OutputTokens,
+                            Loop.TotalUsage.CacheReadTokens,
+                            Loop.TotalUsage.CacheCreatedTokens,
+                            Loop.ToolCallsDispatched,
+                            Loop.TruncatedBytesSaved);
       S.AutoTitle;
       S.Touch;
       S.Save;
+      Result := True;
     finally
       S.Free;
     end;
@@ -1572,6 +1606,16 @@ begin
                             Loop.TotalUsage,
                             Loop.ToolCallsDispatched,
                             Loop.TruncatedBytesSaved);
+end;
+
+procedure RecordGatewayTurn(const Cfg: TConfig;
+                            const SessionId, SessionTitle: string;
+                            const BucketId, BucketTitle: string;
+                            const ProviderName, Model: string;
+                            const Loop: TToolLoopResult);
+begin
+  if not PersistGatewaySession(Cfg, SessionId, SessionTitle, ProviderName, Model, Loop) then
+    AccumulateGatewayStats(Cfg, BucketId, BucketTitle, ProviderName, Model, Loop);
 end;
 
 function GenerateRelayWorkerToken: string;
@@ -1819,6 +1863,7 @@ begin
   FHTTP.OnCommandGet := OnCommandGet;
   FHTTP.OnCommandOther := OnCommandOther;
   FHTTP.OnParseAuthentication := OnParseAuth;
+  FHTTP.OnConnect := OnClientConnect;
   FHTTP.KeepAlive    := True;
   FHTTP.ServerSoftware := 'PasClaw/' + FormatVersion;
   FMCPInbound       := nil;
@@ -2194,6 +2239,7 @@ procedure InstallDesktopCallbacks(AGateway: TGatewayServer); forward;
 procedure TGatewayServer.Start(const BindAddr: string; Port: Integer);
 var
   Binding: TIdSocketHandle;
+  i: Integer;
 begin
   if FStarted then Exit;
   FHTTP.Bindings.Clear;
@@ -2201,6 +2247,12 @@ begin
   Binding.IP   := BindAddr;
   Binding.Port := Port;
   FHTTP.Active := True;
+  (* The listening socket stays ours. A program a turn started (a php -S,
+     a dev server) inherited it and held the port after the gateway
+     exited, so the next gateway could not listen there. Accepted
+     connections get the same in OnClientConnect. *)
+  for i := 0 to FHTTP.Bindings.Count - 1 do
+    SetHandleNoInherit(NativeUInt(FHTTP.Bindings[i].Handle));
   FStarted := True;
   { Give the desktop surface an agent: without this, /v1/pages and
     .../tasks/<t>/run answer 503 by design. }
@@ -2415,6 +2467,12 @@ end;
 
 { TGatewayServer.WriteSSE removed -- dead method, see class
   declaration. dcc64 H2219 cleanup. }
+
+procedure TGatewayServer.OnClientConnect(AContext: TIdContext);
+begin
+  if (AContext <> nil) and (AContext.Binding <> nil) then
+    SetHandleNoInherit(NativeUInt(AContext.Binding.Handle));
+end;
 
 procedure TGatewayServer.OnParseAuth(AContext: TIdContext;
                                      const AAuthType, AAuthData: string;
@@ -10689,12 +10747,10 @@ begin
     WriteJSON(AResp, 502, '{"error":"loop failed"}');
     Exit;
   end;
-  PersistGatewaySession(FCfg, ReqSessionId(ARequest), '(gateway: /v1/chat)',
-                        LoopCfg.Provider.GetName, LoopCfg.Model, Loop);
-  AccumulateGatewayStats(FCfg,
-                         GatewayBucketId(GW_BUCKET_V1_CHAT, LoopCfg.Provider.GetName, LoopCfg.Model),
-                         '(gateway: /v1/chat ' + LoopCfg.Model + ')',
-                         LoopCfg.Provider.GetName, LoopCfg.Model, Loop);
+  RecordGatewayTurn(FCfg, ReqSessionId(ARequest), '(gateway: /v1/chat)',
+                    GatewayBucketId(GW_BUCKET_V1_CHAT, LoopCfg.Provider.GetName, LoopCfg.Model),
+                    '(gateway: /v1/chat ' + LoopCfg.Model + ')',
+                    LoopCfg.Provider.GetName, LoopCfg.Model, Loop);
 
   RespJ := TJsonObject.Create;
   try
@@ -11036,7 +11092,7 @@ begin
     Reply := Loop.Content;
     PersistGatewaySession(FCfg, Sid,
                           'Agent: ' + Info.Title,
-                          LoopCfg.Provider.GetName, LoopCfg.Model, Loop);
+                          LoopCfg.Provider.GetName, LoopCfg.Model, Loop);   { counters too }
     Result := True;
   finally
     TurnLock.Leave;
@@ -12240,12 +12296,10 @@ begin
     end;
 
     Title := 'ask_agent: ' + Copy(Question, 1, 60);
-    PersistGatewaySession(FCfg, SessionId, Title, LoopCfg.Provider.GetName,
-                          Model, Loop);
-    AccumulateGatewayStats(FCfg,
-                           GatewayBucketId(GW_BUCKET_MCP_ASK_AGENT, LoopCfg.Provider.GetName, Model),
-                           '(gateway: /mcp ask_agent ' + Model + ')',
-                           LoopCfg.Provider.GetName, Model, Loop);
+    RecordGatewayTurn(FCfg, SessionId, Title,
+                      GatewayBucketId(GW_BUCKET_MCP_ASK_AGENT, LoopCfg.Provider.GetName, Model),
+                      '(gateway: /mcp ask_agent ' + Model + ')',
+                      LoopCfg.Provider.GetName, Model, Loop);
 
     if ProviderRefused(Loop, Refusal) then
     begin
@@ -13506,12 +13560,10 @@ begin
         StreamClosed := Streamer.Closed;
         Exit;
       end;
-      PersistGatewaySession(FCfg, ReqSession, SessionTitle,
-                            LoopCfg.Provider.GetName, ReqModel, Loop);
-      AccumulateGatewayStats(FCfg,
-                             GatewayBucketId(GW_BUCKET_V1_CHAT_COMPLETIONS, LoopCfg.Provider.GetName, ReqModel),
-                             '(gateway: /v1/chat/completions ' + ReqModel + ')',
-                             LoopCfg.Provider.GetName, ReqModel, Loop);
+      RecordGatewayTurn(FCfg, ReqSession, SessionTitle,
+                        GatewayBucketId(GW_BUCKET_V1_CHAT_COMPLETIONS, LoopCfg.Provider.GetName, ReqModel),
+                        '(gateway: /v1/chat/completions ' + ReqModel + ')',
+                        LoopCfg.Provider.GetName, ReqModel, Loop);
       (* The provider refused: an error, not an answer. Streamed as the
          reply's content it was indistinguishable from one -- finish_reason
          "stop", the error text as the assistant's words -- so a client
@@ -13620,12 +13672,10 @@ begin
       WantsStream arm, so `stream:false` -- the main OpenAI-compatible flow
       -- updated the bucket and never wrote its named session. (Codex P1
       on #556.) }
-    PersistGatewaySession(FCfg, ReqSession, SessionTitle,
-                          LoopCfg.Provider.GetName, ReqModel, Loop);
-    AccumulateGatewayStats(FCfg,
-                           GatewayBucketId(GW_BUCKET_V1_CHAT_COMPLETIONS, LoopCfg.Provider.GetName, ReqModel),
-                           '(gateway: /v1/chat/completions ' + ReqModel + ')',
-                           LoopCfg.Provider.GetName, ReqModel, Loop);
+    RecordGatewayTurn(FCfg, ReqSession, SessionTitle,
+                      GatewayBucketId(GW_BUCKET_V1_CHAT_COMPLETIONS, LoopCfg.Provider.GetName, ReqModel),
+                      '(gateway: /v1/chat/completions ' + ReqModel + ')',
+                      LoopCfg.Provider.GetName, ReqModel, Loop);
 
     { The provider refused: 502 with the provider's message, as the
       streaming branch sends an error frame, rather than a 200 whose

@@ -61,6 +61,7 @@ uses
   PasClaw.Config, PasClaw.CliUI, PasClaw.Logger,
   PasClaw.MCP.Disclosure,   { RegisterBuiltinDisclosureTools on the --no-mcp path }
   PasClaw.Gateway.RunFile,  { run/gateway.json -- how --attach finds us }
+  PasClaw.Shell.Procs,      { StopAllAgentProcesses on the way out }
   PasClaw.Providers.Intf,
   PasClaw.Providers.Factory,
   PasClaw.Tools.Registry,
@@ -500,6 +501,13 @@ begin
       Server.WaitForStop;
     finally
       RemoveGatewayRunFile(GetHome);
+      (* A stop that cannot finish (a turn still waiting on its model) is
+         cut short: one signal is enough. See ArmStopWatchdog. *)
+      if StopRequested then ArmStopWatchdog(StopGraceMs);
+      (* What the agent's shells started -- a dev server left running with
+         & or shell_background -- does not outlive the gateway. A command
+         still running in a turn ends with it, so that turn can finish. *)
+      StopAllAgentProcesses;
       Server.Stop;
       if MCPServer <> nil then MCPServer.Stop;
       Server.Free;

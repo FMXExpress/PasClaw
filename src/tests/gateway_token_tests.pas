@@ -498,6 +498,12 @@ begin
     AssertTrue(Pos('this machine', DescribeGatewayAuthState(Cfg, '127.0.0.1')) > 0,
                'it says this machine');
     AssertTrue(Pos('ANY client', DescribeGatewayAuthState(Cfg, 'localhost')) = 0, 'nor localhost');
+    { and says how to set one, on loopback too (it used to stop at what is
+      exposed) }
+    AssertTrue(Pos('"token"', DescribeGatewayAuthState(Cfg, '127.0.0.1')) > 0,
+               'the no-token warning names the gateway.token setting');
+    AssertTrue(Pos('PASCLAW_GATEWAY_TOKEN', DescribeGatewayAuthState(Cfg, '127.0.0.1')) > 0,
+               'and the environment variable');
     Cfg.Gateway.Token := '${PASCLAW_GATEWAY_TOKEN}';
     AssertTrue(Pos('ANY client', DescribeGatewayAuthState(Cfg, '0.0.0.0')) > 0,
                'an unset marker on 0.0.0.0 says it too');
