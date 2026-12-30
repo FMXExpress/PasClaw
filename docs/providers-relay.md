@@ -290,8 +290,13 @@ ignore it.
 }
 ```
 
-Workers without a token counter can omit `usage`; PasClaw estimates via
-its tokenizer if needed. Workers without tool-calling support omit
+Workers without a token counter can omit `usage`; PasClaw then estimates
+whichever side is missing (chars/4, as the Context panel does): the input
+as the compaction trigger measures the call -- the system prompt, the
+messages and the tool definitions -- and the output from the reply's text,
+thinking and tool calls. A side the worker sends is kept as sent. So a
+relay session's stats, running totals and the web UI's usage show tokens
+rather than 0. Workers without tool-calling support omit
 `tool_calls` entirely and the agent gets text-only chat through the
 relay.
 

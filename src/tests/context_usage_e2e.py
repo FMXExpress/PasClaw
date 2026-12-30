@@ -251,11 +251,17 @@ def compaction_measure(env):
     """NeedsCompact's sum for the request the model got: the system prompt,
     each message (its text + 4, and each tool call's name and arguments
     + 4), and each tool definition sent. The loop measures its history
-    before it stamps the turn clock on the last user message (the stamp is
-    never stored), so the stamp comes off first."""
+    before it stamps this turn's clock on the last user message, so that
+    stamp comes off first. An earlier user message keeps the clock it was
+    sent with (TMessage.Clock) and sends it again, so its stamp counts."""
     total = est(sent_system(env))
-    for m in env["messages"]:
-        total += est(CLOCK.sub("", m.get("content") or "")) + 4
+    last_user = max([i for i, m in enumerate(env["messages"]) if m.get("role") == "user"],
+                    default=-1)
+    for i, m in enumerate(env["messages"]):
+        text = m.get("content") or ""
+        if i == last_user:
+            text = CLOCK.sub("", text)
+        total += est(text) + 4
         for tc in m.get("tool_calls") or []:
             f = tc.get("function") or {}
             total += est(f.get("name") or "") + est(f.get("arguments") or "") + 4
@@ -279,8 +285,8 @@ def check_common(name, rep, env):
     if rep["compaction"]["counted_tokens"] != want:
         fail("%s: compaction counted %d, the request the model got measures %d"
              % (name, rep["compaction"]["counted_tokens"], want))
-    # The panel's total is what the trigger counts, but for the turn clock
-    # on the last user message (sent, never stored) and the rounding of
+    # The panel's total is what the trigger counts, but for this turn's
+    # clock on the last user message (not recorded yet) and the rounding of
     # each prompt section: the two cannot drift apart again.
     gap = rep["total_tokens"] - rep["compaction"]["counted_tokens"]
     if not 0 <= gap <= 40:
