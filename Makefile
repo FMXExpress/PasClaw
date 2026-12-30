@@ -1202,6 +1202,14 @@ test-utf8-slice: | $(BUILDDIR)
 test-running-stats-e2e: $(BIN)
 	@python3 -I src/tests/running_stats_e2e.py $(BIN)
 
+# A relay worker that sends no usage still leaves estimated tokens in the
+# session, and a second turn sends message 0 (with its turn clock) byte for
+# byte as the first did: the history is append-only across turns.
+
+.PHONY: test-relay-usage-history-e2e
+test-relay-usage-history-e2e: $(BIN)
+	@python3 -I src/tests/relay_usage_history_e2e.py $(BIN)
+
 # A mid-task reply that only announces its next step ("Now the phase-1
 # HTTP test.") and calls no tool gets one nudge instead of ending the turn.
 .PHONY: test-announced-step
@@ -3461,6 +3469,7 @@ TEST_TARGETS += test-utf8-slice
 TEST_TARGETS += test-running-stats
 TEST_TARGETS += test-announced-step
 TEST_TARGETS += test-running-stats-e2e
+TEST_TARGETS += test-relay-usage-history-e2e
 TEST_TARGETS += test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
 
 test-all: $(TEST_TARGETS)

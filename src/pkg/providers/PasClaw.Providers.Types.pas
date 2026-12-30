@@ -73,6 +73,15 @@ type
     (* Pictures attached to a user message, oldest first; empty for every
        other message and in every session written before they existed. *)
     Images:     TMessageImageArray;
+    (* The turn clock this user message went out with, without the
+       "[current date/time: ...]" wrapper; '' for every other message and
+       in every session written before it existed. Recorded once, the
+       first time the message is sent (StampTurnClock), and sent with it
+       on every later request, so a message that has been sent never
+       changes: the request history is append-only across turns and a
+       provider's prefix cache keeps matching. Not part of Content, so
+       the transcript a person reads shows no stamp. *)
+    Clock:      string;
   end;
 
   { A tool exposed to the model (OpenAI-compatible function shape; Anthropic

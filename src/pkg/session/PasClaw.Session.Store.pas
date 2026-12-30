@@ -1038,6 +1038,10 @@ begin
   { What the model thought in this round, for a reader of the transcript.
     Never sent to a model. Omitted when empty, as in every older file. }
   if M.Thinking <> '' then Result.PutStr('thinking', M.Thinking);
+  { The turn clock the message was sent with (TMessage.Clock), so the
+    next turn sends it unchanged. Omitted when empty, as in every older
+    file. }
+  if M.Clock <> '' then Result.PutStr('clock', M.Clock);
   if WithCarry and (M.ReasoningCarry <> '') then
     Result.PutStr('reasoning_carry', M.ReasoningCarry);
   if Length(M.ToolCalls) > 0 then
@@ -1079,6 +1083,7 @@ begin
   M.ToolCallId := Obj.GetStr('tool_call_id', '');
   M.Thinking   := Obj.GetStr('thinking',     '');
   M.ReasoningCarry := Obj.GetStr('reasoning_carry', '');
+  M.Clock      := Obj.GetStr('clock',        '');
   SetLength(M.ToolCalls, 0);
   Arr := Obj.ChildArray('tool_calls');
   if Arr <> nil then

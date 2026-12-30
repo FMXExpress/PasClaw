@@ -25,8 +25,11 @@ program turn_clock_tests;
       and a fresh mrUser message appended after tool results would sit
       between a tool_use and its tool_result.
 
-    - The caller's history is never mutated, or every persisted transcript
-      would accumulate a stamp per turn.
+    - The caller's history text is never mutated, or every persisted
+      transcript would show a stamp per turn. The clock a user message was
+      first sent with is kept beside its text (TMessage.Clock), and that
+      message goes out with it on every later request: the history a
+      provider sees is append-only across turns.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -153,8 +156,9 @@ begin
     Pos('[current date/time:', Hist[0].Content) = 0);
 end;
 
-{ Only the LATEST user message carries it -- an older one would date the
-  wrong turn, and two stamps in one request is just noise. }
+{ Only the LATEST user message is given the current clock -- an older one
+  would date the wrong turn. An older message that recorded its own clock
+  when it was sent keeps that one (TestAppendOnlyAcrossTurns). }
 procedure TestOnlyTheLatestUserTurn;
 var
   Hist, Out_: TMessageArray;
@@ -189,6 +193,48 @@ begin
     Pos('[current date/time:', Out_[0].Content) = 0);
 end;
 
+{ Append-only across turns. The stamp used to live only on the outbound
+  copy of the LATEST user message, so on the next turn it moved to the new
+  message and message 0 went out without it: every request differed from
+  the one before at its first message, and no provider's prefix cache
+  matched across turns. Now each user message records the clock it was
+  first sent with (TMessage.Clock) and goes out with that one every time. }
+procedure TestAppendOnlyAcrossTurns;
+const
+  STAMP2 = 'Sat 2026-08-15 09:00:00 UTC+00:00 (2026-08-15T09:00:00Z)';
+var
+  Hist, Out1, Out2: TMessageArray;
+  First: string;
+begin
+  WriteLn('a sent message never changes');
+  SetLength(Hist, 1);
+  Hist[0].Role := mrUser; Hist[0].Content := 'first question';
+  StampTurnClock(Hist, STAMP);
+  Check('the latest user message records the turn clock', Hist[0].Clock = STAMP);
+  Check('its text is untouched', Hist[0].Content = 'first question');
+  Out1 := HistWithTurnClock(Hist, STAMP);
+  First := Out1[0].Content;
+
+  { the same turn's next iteration: nothing moves }
+  StampTurnClock(Hist, STAMP2);
+  Check('a recorded clock is never replaced', Hist[0].Clock = STAMP);
+
+  { the next turn }
+  SetLength(Hist, 3);
+  Hist[1].Role := mrAssistant; Hist[1].Content := 'first answer';
+  Hist[2].Role := mrUser;      Hist[2].Content := 'second question';
+  StampTurnClock(Hist, STAMP2);
+  Out2 := HistWithTurnClock(Hist, STAMP2);
+  Check('turn 2 sends message 0 byte for byte as turn 1 did',
+    Out2[0].Content = First);
+  Check('the new message carries the new clock',
+    Pos(STAMP2, Out2[2].Content) > 0);
+  Check('the old message keeps its own clock, not the new one',
+    (Pos(STAMP, Out2[0].Content) > 0) and (Pos(STAMP2, Out2[0].Content) = 0));
+  Check('StripTurnClock still recovers the text',
+    StripTurnClock(Out2[0].Content) = 'first question');
+end;
+
 begin
   WriteLn('per-turn clock');
   TestStampShape;
@@ -197,6 +243,7 @@ begin
   TestSurvivesToolIterations;
   TestOnlyTheLatestUserTurn;
   TestDegenerateInputs;
+  TestAppendOnlyAcrossTurns;
   WriteLn;
   if Failures = 0 then
     WriteLn('all turn clock tests passed')

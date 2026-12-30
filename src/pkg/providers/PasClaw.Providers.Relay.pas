@@ -136,6 +136,8 @@ uses
   PasClaw.Utils,                 { Utf8Scrub -- the request body is valid UTF-8 }
   PasClaw.JSON,
   PasClaw.Providers.MessageImage,   { MessagesHaveImages -- refused, not dropped }
+  PasClaw.Tokenizer,             { EstimateTokens -- usage a worker didn't send }
+  PasClaw.Agent.Compact,         { CompactMeasure -- the same input estimate as the trigger }
   PasClaw.Logger;
 
 function BuildRelayRequestBody(const Messages: array of TMessage;
@@ -366,6 +368,33 @@ begin
     Result.StatusCode := 200;
 end;
 
+(* A worker without a token counter may leave `usage` out
+   (docs/providers-relay.md). Without numbers the session's stats, the
+   running totals and the web UI's usage stay at 0 for a whole relay
+   session. Estimate what the worker didn't send: the input the way the
+   compaction trigger measures a call (system prompt, messages, tool
+   definitions), the output from the reply text and its tool calls.
+   A side the worker did report is kept as it is. *)
+procedure EstimateMissingUsage(var R: TLLMResponse;
+                               const Messages: array of TMessage;
+                               const Tools: array of TToolDefinition;
+                               const Options: TChatOptions);
+var
+  i, OutTok: Integer;
+begin
+  if R.Usage.InputTokens <= 0 then
+    R.Usage.InputTokens := CompactMeasure(Messages, Options.SystemPrompt, Tools);
+  if R.Usage.OutputTokens <= 0 then
+  begin
+    OutTok := EstimateTokens(R.Content) + EstimateTokens(R.Thinking);
+    for i := 0 to High(R.ToolCalls) do
+      OutTok := OutTok + EstimateTokens(R.ToolCalls[i].Func.Name) +
+                EstimateTokens(R.ToolCalls[i].Func.Arguments) + 4;
+    if OutTok <= 0 then OutTok := 1;
+    R.Usage.OutputTokens := OutTok;
+  end;
+end;
+
 function TRelayProvider.Chat(const Messages: array of TMessage;
                               const Tools:    array of TToolDefinition;
                               const Model:    string;
@@ -423,7 +452,14 @@ begin
     case Sig of
       wrSignaled:
         if Req.ResponseValid then
-          Result := DecodeResponse(Req.Response, EffMod)
+        begin
+          Result := DecodeResponse(Req.Response, EffMod);
+          { Only a successful reply was inference: a worker's error (its
+            backend down, say) must not count as tokens or cost. Usage the
+            worker did report is kept either way. }
+          if Result.StatusCode = 200 then
+            EstimateMissingUsage(Result, Messages, Tools, Options);
+        end
         else
         begin
           Result.StatusCode := -1;

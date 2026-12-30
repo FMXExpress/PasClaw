@@ -766,6 +766,12 @@ function PartitionToolBatches(const Calls: array of TToolCall;
 function HistWithTurnClock(const Hist: TMessageArray;
                            const Stamp: string): TMessageArray;
 
+(* Record Stamp as the clock of the latest non-empty user message when it
+   has none yet (TMessage.Clock). A message already sent keeps the clock
+   it went out with, so a later turn sends it byte for byte as before.
+   The loop calls this on the history it persists, before each call. *)
+procedure StampTurnClock(var Hist: TMessageArray; const Stamp: string);
+
 (* Did the provider itself refuse, as opposed to the model answering?
 
    StatusCode is the signal rather than sniffing the text: providers set
@@ -1995,13 +2001,44 @@ function HistWithTurnClock(const Hist: TMessageArray;
    carry the SAME reading, so the bytes stay stable across iterations. *)
 var
   i: Integer;
+  Latest: Boolean;
 begin
   Result := Copy(Hist, 0, Length(Hist));   { true copy: element-wise }
-  if Trim(Stamp) = '' then Exit;
+  (* Every user message that went out with a clock goes out with the same
+     one again (TMessage.Clock): an earlier turn's question carries the
+     time it was asked, not today's, and its bytes never change -- before,
+     the stamp moved to each new turn's message, so the next turn rewrote
+     message 0 and every request's prefix differed from the last one's.
+     The latest user message without one (a history the loop did not
+     stamp: a caller's own copy, a session from before the field) gets
+     Stamp, as it always did. *)
+  Latest := True;
   for i := High(Result) downto 0 do
     if (Result[i].Role = mrUser) and (Trim(Result[i].Content) <> '') then
     begin
-      Result[i].Content := Result[i].Content + TurnClockPrefix + Stamp + ']';
+      if Result[i].Clock <> '' then
+      begin
+        Result[i].Content := Result[i].Content + TurnClockPrefix +
+                             Result[i].Clock + ']';
+        { The copy is the wire form: the clock is in its text now, and an
+          estimate of it (MessageTokens) must not count it twice. }
+        Result[i].Clock := '';
+      end
+      else if Latest and (Trim(Stamp) <> '') then
+        Result[i].Content := Result[i].Content + TurnClockPrefix + Stamp + ']';
+      Latest := False;
+    end;
+end;
+
+procedure StampTurnClock(var Hist: TMessageArray; const Stamp: string);
+var
+  i: Integer;
+begin
+  if Trim(Stamp) = '' then Exit;
+  for i := High(Hist) downto 0 do
+    if (Hist[i].Role = mrUser) and (Trim(Hist[i].Content) <> '') then
+    begin
+      if Hist[i].Clock = '' then Hist[i].Clock := Stamp;
       Exit;
     end;
 end;
@@ -3896,6 +3933,13 @@ begin
       call and every fallback below send the same history: a fallback
       answers the turn just as the primary would. Hist itself is untouched,
       so the persisted transcript stays clean. }
+    (* A provider that takes the clock in its call note (after the last
+       cache mark) never sees it in a message, so only the others record
+       it on the message: from then on that message goes out with the same
+       stamp on every request, the history stays append-only across turns
+       and an implicit prefix cache keeps matching. *)
+    if not ProviderTakesCallNote(Cfg.Provider) then
+      StampTurnClock(Hist, TurnClock);
     PlainHist := HistWithTurnClock(Hist, TurnClock);
     PlainOpts := LiveOptions;
     PlainOpts.SystemPrompt := WithLedger(LiveOptions.SystemPrompt, PersistentSP,

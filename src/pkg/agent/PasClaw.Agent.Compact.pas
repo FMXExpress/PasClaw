@@ -464,7 +464,16 @@ function MessageTokens(const M: TMessage): Integer;
 var
   i: Integer;
 begin
-  Result := EstimateTokens(M.Content) + 4;   { envelope }
+  (* A user message that recorded the turn clock it was sent with
+     (TMessage.Clock) goes out with it on every request after that
+     (HistWithTurnClock), so the stamp is part of what the call sends.
+     Spelled as PasClaw.Tools.ToolLoop's TurnClockPrefix writes it; this
+     unit cannot use that one. *)
+  if M.Clock <> '' then
+    Result := EstimateTokens(M.Content + sLineBreak + sLineBreak +
+                             '[current date/time: ' + M.Clock + ']') + 4
+  else
+    Result := EstimateTokens(M.Content) + 4;   { envelope }
   for i := 0 to High(M.ToolCalls) do
     Result := Result + EstimateTokens(M.ToolCalls[i].Func.Name) +
               EstimateTokens(M.ToolCalls[i].Func.Arguments) + 4;
