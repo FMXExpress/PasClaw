@@ -517,6 +517,7 @@ end;
 var
   LastThoughts: string;   { what OnThoughtDelta saw in the last RunOne }
   WantThoughts: Boolean;  { RunOne sets OnThoughtDelta }
+  NoStream: Boolean;      { RunOne sets NoStreamCalls }
 
 procedure RunOne(Streams, WantDeltas: Boolean; const Rounds: array of TRound;
                  out Deltas, Texts: string; out StreamCalls, ChatCalls: Integer);
@@ -552,6 +553,7 @@ begin
     Cfg.OnText := Seen.OnText;
     if WantDeltas then Cfg.OnTextDelta := Seen.OnDelta;
     if WantThoughts then Cfg.OnThoughtDelta := Seen.OnThought;
+    Cfg.NoStreamCalls := NoStream;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'go');
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'the loop runs');
@@ -577,9 +579,16 @@ begin
   AssertTrue((SC = 1) and (CC = 0), 'through ChatStream');
 
   RunOne(True, False, [R1(['Hel', 'lo'], 'Hello')], D, T, SC, CC);
-  AssertEq(D, '', 'no OnTextDelta, nothing streamed');
+  AssertEq(D, '', 'no OnTextDelta, nothing shown as it streams');
   AssertEq(T, 'Hello', 'OnText once per round, as before');
-  AssertTrue((SC = 0) and (CC = 1), 'through Chat');
+  AssertTrue((SC = 1) and (CC = 0),
+    'streamed all the same, so bytes flow while a long answer is written');
+
+  NoStream := True;
+  RunOne(True, False, [R1(['Hel', 'lo'], 'Hello')], D, T, SC, CC);
+  NoStream := False;
+  AssertEq(T, 'Hello', 'NoStreamCalls: OnText once per round');
+  AssertTrue((SC = 0) and (CC = 1), 'NoStreamCalls: through Chat');
 
   RunOne(False, True, [R1(['Hel', 'lo'], 'Hello')], D, T, SC, CC);
   AssertEq(D, '', 'a provider that does not stream is not asked to');

@@ -608,7 +608,7 @@ begin
       empty. Measured on bench/ragbench: that look-around was one of six
       turns. Capped, names only, directories marked -- a hint, not a
       listing tool. }
-    'Top-level entries: ' + Listing + sLineBreak +
+    WorkspaceListingLabel + Listing + sLineBreak +
     '- Memory: ' + JoinPath(Home, ActiveWorkspaceName + '/memory/MEMORY.md') + sLineBreak +
     '- Skills: ' + JoinPath(Home, ActiveWorkspaceName + '/skills') + '/{skill-name}/SKILL.md' + sLineBreak +
     '- Logs:   ' + JoinPath(Home, 'logs');

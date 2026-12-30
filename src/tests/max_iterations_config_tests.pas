@@ -13,7 +13,10 @@ program max_iterations_config_tests;
     - precedence: a command-line flag, then the key, then the surface's
       built-in default (ResolveMaxIterations);
     - a saved change is listed as applied now, not after a restart;
-    - the gateway's hint for raising the limit names things that exist.
+    - the gateway's hint for raising the limit names things that exist;
+    - its neighbour provider_timeout_seconds round-trips too: a value other
+      than the default is written back (so `pasclaw model set` or any other
+      save keeps it), the default is not.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -24,6 +27,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes,
   PasClaw.Config,
+  PasClaw.Providers.Types,
   PasClaw.Gateway.ConfigApply,
   PasClaw.Gateway.Server,
   PasClaw.Tools.ToolLoop;
@@ -88,6 +92,48 @@ begin
     C.Free;
   end;
   WriteLn('  ok: max_iterations reads, writes, round-trips and clamps on load');
+end;
+
+function LoadedTimeout(const JSON: string): Integer;
+var
+  C: TConfig;
+begin
+  C := TConfig.Create;
+  try
+    C.FromJSON(JSON);
+    Result := C.ProviderTimeoutSec;
+  finally
+    C.Free;
+  end;
+end;
+
+procedure TestProviderTimeoutRoundTrip;
+var
+  C: TConfig;
+  J: string;
+begin
+  C := TConfig.Create;
+  try
+    AssertEqI(C.ProviderTimeoutSec, DefaultProviderTimeoutSeconds, 'a fresh config waits the default');
+    AssertTrue(not Has(C.ToJSON, '"provider_timeout_seconds"'), 'the default is not written out');
+    C.FromJSON('{"provider_timeout_seconds": 1800}');
+    AssertEqI(C.ProviderTimeoutSec, 1800, '1800 is read');
+    J := C.ToJSON;
+    AssertTrue(Has(J, '"provider_timeout_seconds"'), 'and written back');
+  finally
+    C.Free;
+  end;
+  AssertEqI(LoadedTimeout(J), 1800, 'and survives load -> save -> load');
+  C := TConfig.Create;
+  try
+    C.FromJSON('{"provider_timeout_seconds": 600}');
+    AssertTrue(not Has(C.ToJSON, '"provider_timeout_seconds"'), 'the default read from a file is not written');
+    C.FromJSON('{"provider_timeout_seconds": 0}');
+    AssertTrue(not Has(C.ToJSON, '"provider_timeout_seconds"'), '0 (the default) is not written');
+  finally
+    C.Free;
+  end;
+  WriteLn('  ok: provider_timeout_seconds round-trips; the default is not written');
 end;
 
 procedure TestValidation;
@@ -186,6 +232,7 @@ end;
 
 begin
   TestRoundTrip;
+  TestProviderTimeoutRoundTrip;
   TestValidation;
   TestPrecedence;
   TestLiveApply;

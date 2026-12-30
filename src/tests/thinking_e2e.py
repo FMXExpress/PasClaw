@@ -10,7 +10,7 @@ write_file, then a round that thinks and answers. Checked:
 
   default (no "thinking" key)
     - the provider's request carries nothing about thinking: no `thinking`,
-      no `output_config`, no anthropic-beta header, not streamed;
+      no `output_config`, no anthropic-beta header (streamed, as every call is);
     - thinking the response still carries is passed on after each round as
       `: pasclaw-thinking` frames, and kept with the session.
   PUT /v1/config thinking=high
@@ -331,16 +331,19 @@ def main():
         else:
             fail("the gateway never answered /v1/health")
 
-        # ---------------- default: nothing new is sent ----------------
+        # ---------------- default: nothing about thinking is sent ----------------
         frames, content, err, reqs = turn("think-default")
         if err or ANSWER not in content:
             fail("the default turn should answer: %r %r" % (err, content[-200:]))
         if len(reqs) != 2:
             fail("the default turn should make two provider requests, made %d" % len(reqs))
         for _, hdrs, body in reqs:
-            for key in ("thinking", "output_config", "stream"):
+            for key in ("thinking", "output_config"):
                 if key in body:
                     fail("with the default level the request must not carry %r: %r" % (key, body.get(key)))
+            if body.get("stream") is not True:
+                fail("every call is streamed, the default level's too, so bytes flow while a long "
+                     "answer is written: %r" % body.get("stream"))
             if "anthropic-beta" in hdrs:
                 fail("with the default level there is no anthropic-beta header: %r" % hdrs["anthropic-beta"])
         tool_round = reqs[1][2]["messages"][-2]
@@ -426,8 +429,8 @@ def main():
         frames, content, err, reqs = turn("think-off", thinking="off")
         if err or (reqs[0][2].get("thinking") or {}).get("type") != "disabled":
             fail("a request's thinking:off wins over the configured level: %r %r" % (err, reqs[0][2].get("thinking")))
-        if "anthropic-beta" in reqs[0][1] or reqs[0][2].get("stream"):
-            fail("thinking off needs no beta header and no streaming")
+        if "anthropic-beta" in reqs[0][1]:
+            fail("thinking off needs no beta header")
         ok('a request\'s own "thinking": "off" turns it off for that turn')
 
         # ---------------- a model that refuses the beta header ----------------
@@ -470,8 +473,8 @@ def main():
         frames, content, err, reqs = turn("think-flaky", model="claude-sonnet-4-5-flaky")
         if err or ANSWER not in content:
             fail("the retry should answer the turn: %r %r" % (err, content[-200:]))
-        if not reqs[0][2].get("stream") or reqs[1][2].get("stream"):
-            fail("premise: a failed stream, then the retry: %r" % [r[2].get("stream") for r in reqs])
+        if not reqs[0][2].get("stream") or not reqs[1][2].get("stream"):
+            fail("premise: a failed stream, then the retry, streamed too: %r" % [r[2].get("stream") for r in reqs])
         if STALE not in joined(frames, 1):
             fail("premise: the failed stream's thinking was shown: %r" % frames)
         r1 = [f for f in frames if f.get("round") == 1]

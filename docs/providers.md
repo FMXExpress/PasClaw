@@ -105,7 +105,9 @@ When the primary returns `429` / `5xx` / network / TLS error, PasClaw walks `fal
 
 ### Retries
 
-Before the fallback walk, a `408` / `429` / `5xx` from the primary is retried on the same provider, up to `provider_retry_attempts` times (default `2`; `0` turns it off). Network and TLS errors are not retried here: a missing gateway or an unresolvable host fails the same way again, and the fallback walk covers "this provider is down".
+Before the fallback walk, a `408` / `429` / `5xx` from the primary is retried on the same provider, up to `provider_retry_attempts` times (default `2`; `0` turns it off). So is a call the transport lost half way: a stall past the wait (`Operation too slow`, a read timeout), a reset or closed connection, or a stream that ended before its last event (Anthropic's `message_stop`, OpenAI's `finish_reason` / `[DONE]`). Other network and TLS errors are not retried here: a missing gateway or an unresolvable host fails the same way again, and the fallback walk covers "this provider is down". A `4xx` other than `408` / `429` is never retried.
+
+Every model call streams when the provider can (Anthropic and the OpenAI-compatible ones), whether or not anything shows the text as it comes — `pasclaw agent`, the gateway, channels and subagents alike — so bytes keep flowing while a long answer is written. A call that is not streamed (Gemini, or a provider without streaming) waits up to `provider_timeout_seconds` (default `600`, at least `30`) for the whole answer; a stream gives up after that long with no bytes at all. Requests go out as HTTP/1.1 on every TLS backend (`api.anthropic.com` answers HTTP/1.0 with `426 Upgrade Required`).
 
 The wait before each try is `provider_retry_backoff_ms` (default `750`, doubling each time), or what the provider asked for when that is longer: Gemini's `RetryInfo.retryDelay` in the error body, or a `Retry-After` / `retry-after-ms` header (OpenAI, Anthropic and compatible servers). A per-minute limit asks for seconds and gets them. A wait longer than `provider_retry_max_wait_ms` (default `60000`) gets no retry at all — a daily quota asks for hours — so the fallback walk, or the error, comes at once. Stop ends a wait in progress.
 
@@ -139,7 +141,7 @@ The OpenAI provider speaks Chat Completions only, not the Responses API, so ther
 
 ## Prompt caching
 
-On by default for Anthropic and OpenAI. The Anthropic request builder emits `cache_control: { type: "ephemeral" }` on the system prompt and the trailing `tools[]` entry (uses 2 of the 4-breakpoint budget). OpenAI gets `prompt_cache_key` anchored to the persistent session id so each conversation routes to its own cache bucket.
+On by default for Anthropic and OpenAI. The Anthropic request builder emits `cache_control: { type: "ephemeral" }` on the system prompt, the trailing `tools[]` entry, the last block of the last message and the last block of the message the previous call marked, so each call reads what the one before it wrote (all 4 breakpoints). What changes from call to call — the turn's clock, the working directory's top-level listing, the working state from prior turns and, from a turn's second round, the progress ledger — goes in one unmarked text block after the last mark (the call note), never into the system prompt or a stored message, so the system prompt, the tools and the history before the last message are byte-identical across a turn's rounds and across turns. Providers other than Anthropic still get them in the system prompt. OpenAI gets `prompt_cache_key` anchored to the persistent session id so each conversation routes to its own cache bucket.
 
 Cache hit / write tokens roll up in `pasclaw status` (`cache: on, N read / M written`) and surface inline in the per-turn `[tokens in=… out=… cache_r=… cache_w=…]` summary.
 

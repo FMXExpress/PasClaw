@@ -31,7 +31,7 @@ type
     WebFetchMaxUses:  Integer;
   end;
 
-  TAnthropicProvider = class(TProviderBase, ILLMProvider)
+  TAnthropicProvider = class(TProviderBase, ILLMProvider, ICallNote)
   private
     FAPIKey:  string;
     FAPIBase: string;
@@ -54,6 +54,8 @@ type
     function SupportsThinking: Boolean;
     function SupportsNativeSearch: Boolean;
     function SupportsStreaming: Boolean;
+    { Yes: TChatOptions.CallNote goes after the last cache breakpoint. }
+    function TakesCallNote: Boolean;
   end;
 
 { Default-initialised TAnthropicServerTools (everything off). Use in
@@ -204,6 +206,11 @@ begin
   Result := True;
 end;
 
+function TAnthropicProvider.TakesCallNote: Boolean;
+begin
+  Result := True;
+end;
+
 function RoleForAnthropic(R: TMsgRole): string;
 begin
   case R of
@@ -224,6 +231,26 @@ begin
   Result := TJsonObject.Create;
   Result.PutStr('type', 'ephemeral');
   if TTL = '1h' then Result.PutStr('ttl', '1h');
+end;
+
+(* A cache breakpoint on the last block of a message's content: the
+   request's prefix up to and including that block is written to (or read
+   from) the cache. Not on an empty text block, which the API refuses to
+   mark. Arr keeps the block; the view taken here is only freed. *)
+procedure MarkLastBlock(Arr: TJsonArray; const TTL: string);
+var
+  B, CC: TJsonObject;
+begin
+  if (Arr = nil) or (Arr.Count = 0) then Exit;
+  B := Arr.ItemObject(Arr.Count - 1);
+  if B = nil then Exit;
+  try
+    if (B.GetStr('type', '') = 'text') and (B.GetStr('text', '') = '') then Exit;
+    CC := MakeCacheControl(TTL);
+    B.PutObject('cache_control', CC);
+  finally
+    B.Free;
+  end;
 end;
 
 function ServerToolCollides(const Name: string;
@@ -396,7 +423,8 @@ var
   Missing: Integer;
   UserText: string;
   Style: TAnthropicThinkStyle;
-  ThinkOn, SendCarry, AnyCarry, ForcedTool: Boolean;
+  ThinkOn, SendCarry, AnyCarry, ForcedTool, NoteHere: Boolean;
+  LastMsg, LastAsst, PrevMark: Integer;
 begin
   Betas := '';
   SentThinking := False;
@@ -474,6 +502,60 @@ begin
     for i := 0 to High(Messages) do
       if (Messages[i].Role = mrSystem) and (Sys = '') then
         Sys := Messages[i].Content;
+
+    (* Where the cache breakpoints of the messages go, and the call note.
+
+       The prefix the API caches is tools, then system, then messages, up
+       to a block marked with cache_control. Tools and system carry a mark
+       each (below); with only those two every call of a turn sent its
+       whole history uncached -- the history is most of a long turn's input.
+       So two more, on the last blocks that stay as they are:
+
+         - the last block of the last message (a tool result, the user's
+           text): this call's whole prefix is written to the cache, and
+         - the last block of the user message before the last assistant
+           turn: the mark the previous call put on ITS last message, so
+           this call reads back what that one wrote however many blocks
+           this round added (the API only looks back about 20 blocks
+           from a mark for an earlier entry).
+
+       That is four, the most the API takes. The call note (the turn's
+       clock, the progress ledger, the working state: what changes from
+       call to call) goes AFTER the last mark, as one more text block of
+       the last user message, so nothing in front of a mark ever changes.
+       A request that does not end with the user's turn (a prefilled
+       assistant) has nowhere after the history for it: it joins the
+       system prompt. *)
+    LastMsg := -1;
+    for i := High(Messages) downto 0 do
+      if Messages[i].Role <> mrSystem then
+      begin
+        LastMsg := i;
+        Break;
+      end;
+    NoteHere := (Options.CallNote <> '') and (LastMsg >= 0) and
+                (Messages[LastMsg].Role in [mrUser, mrTool]);
+    if (Options.CallNote <> '') and not NoteHere then
+    begin
+      if Sys <> '' then Sys := Sys + sLineBreak + sLineBreak;
+      Sys := Sys + Options.CallNote;
+    end;
+    LastAsst := -1;
+    for i := LastMsg - 1 downto 0 do
+      if Messages[i].Role = mrAssistant then
+      begin
+        LastAsst := i;
+        Break;
+      end;
+    PrevMark := -1;
+    for i := LastAsst - 1 downto 0 do
+      if Messages[i].Role in [mrUser, mrTool] then
+      begin
+        PrevMark := i;
+        Break;
+      end;
+    if (LastMsg >= 0) and not (Messages[LastMsg].Role in [mrUser, mrTool]) then
+      LastMsg := -1;   { no mark on an assistant turn }
     if Sys <> '' then
     begin
       if Options.CacheEnabled then
@@ -674,6 +756,15 @@ begin
           Block.PutStr('text', UserText);
           ContentArr.AddObject(Block);
         end;
+      end;
+      if Options.CacheEnabled and ((i = LastMsg) or (i = PrevMark)) then
+        MarkLastBlock(ContentArr, Options.CacheTTL);
+      if NoteHere and (i = LastMsg) then
+      begin
+        Block := TJsonObject.Create;
+        Block.PutStr('type', 'text');
+        Block.PutStr('text', Options.CallNote);
+        ContentArr.AddObject(Block);
       end;
       Msg.PutArray('content', ContentArr);
       MsgArr.AddObject(Msg);
@@ -1118,7 +1209,10 @@ begin
   begin
     LogDebug('anthropic POST %s (model=%s, body=%d bytes, continuation=%d)',
              [URL, UseModel, Length(Body), Continuations]);
-    Resp := PostJSON(URL, Body, Headers, 120);
+    { The longest wait for the reply (provider_timeout_seconds): a request
+      that is not streamed gets no bytes until the whole answer is written,
+      and a big one written by a model thinking hard takes minutes. }
+    Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
     Result.StatusCode := Resp.StatusCode;
 
     (* A 400 that names what the thinking level added -- a model or an
@@ -1233,6 +1327,7 @@ type
     Thought: string;         { thinking across the rounds, as it streamed }
     Round: TLLMResponse;     { this round: model, stop reason, usage, tool calls }
     Failed, FailedType: string;
+    Stopped: Boolean;        { this round's message_stop arrived }
     constructor Create;
     destructor Destroy; override;
     procedure NewRound;
@@ -1263,6 +1358,7 @@ begin
   for i := 0 to FBlocks.Count - 1 do TObject(FBlocks[i]).Free;
   FBlocks.Clear;
   Round := Default(TLLMResponse);
+  Stopped := False;
 end;
 
 function TAnthropicStreamAcc.Block(Index: Integer): TAnthBlock;
@@ -1520,8 +1616,11 @@ begin
       end
       else
         Failed := Data;
-    end;
-    { ping and message_stop carry nothing to keep. }
+    end
+
+    else if Kind = 'message_stop' then
+      Stopped := True;
+    { ping carries nothing to keep. }
   finally
     Root.Free;
   end;
@@ -1700,7 +1799,10 @@ begin
       Acc.NewRound;
       LogDebug('anthropic SSE POST %s (model=%s, body=%d bytes, continuation=%d)',
                [URL, UseModel, Length(Body), Continuations]);
-      PostSSE(URL, Body, Headers, 120, Acc.OnEvent, Status, ErrMsg, Raw, Events);
+      { provider_timeout_seconds bounds each wait for the next bytes; a
+        stream that is being written never waits that long between them. }
+      PostSSE(URL, Body, Headers, ProviderTimeoutSeconds, Acc.OnEvent, Status,
+              ErrMsg, Raw, Events);
       Result.StatusCode := Status;
 
       { As Chat: a 400 that names what the thinking level added is asked
@@ -1738,6 +1840,21 @@ begin
       if Stepped and RememberAll and (Continuations = 0) then
         NoteThinkMode(ModeKey, Mode);
       Stepped := False;
+
+      if (Acc.Failed = '') and (Events > 0) and not Acc.Stopped then
+      begin
+        { The stream ended before its message_stop: the connection broke,
+          or stalled past the wait, in the middle of the answer (a body cut
+          short can end without an error from the transport). What arrived
+          is not the answer. No status -- the loop asks again, as for any
+          transport failure. }
+        if ErrMsg = '' then ErrMsg := 'the connection closed before message_stop';
+        Result.StatusCode := -1;
+        Result.Content := 'anthropic stream broke off: ' + ErrMsg;
+        Result.FinishReason := 'error';
+        SetLength(Result.ToolCalls, 0);
+        Break;
+      end;
 
       if Acc.Failed <> '' then
       begin

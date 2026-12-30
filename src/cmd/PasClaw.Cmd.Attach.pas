@@ -17,7 +17,10 @@
   backend.
 
   v1 shows a turn's text as it streams and the tool calls as one-line
-  traces. Watching a turn another surface started is a later step (an
+  traces; while the model thinks, a dim "thinking" line per round (from
+  the stream's pasclaw-thinking comments), and at the end the same
+  [tokens ... iters=N] line a local turn prints (its pasclaw-usage
+  comment). Watching a turn another surface started is a later step (an
   SSE feed per session); until then the gateway's reply for that turn is
   simply not in this terminal.
 *)
@@ -102,9 +105,32 @@ type
   public
     Quiet: Boolean;
     Printed: Boolean;
+    MidLine: Boolean;        { the last thing printed did not end its line }
+    ThoughtRound: Integer;   { the round a thinking line was shown for }
+    Usage: TChatUsage;
+    HaveUsage: Boolean;
     procedure Chunk(const Chunk: string; var Abort: Boolean);
     procedure ToolTrace(const Kind, Name, Detail: string; IsErr: Boolean);
+    procedure Thinking(const Text: string; First: Boolean; Round: Integer);
+    procedure TurnUsage(const U: TChatUsage);
+    procedure StartTurn;
+    procedure LineStart;
   end;
+
+procedure TPrinter.StartTurn;
+begin
+  Printed := False;
+  MidLine := False;
+  ThoughtRound := 0;
+  HaveUsage := False;
+  Usage := Default(TChatUsage);
+end;
+
+procedure TPrinter.LineStart;
+begin
+  if MidLine then PrintLn('');
+  MidLine := False;
+end;
 
 procedure TPrinter.Chunk(const Chunk: string; var Abort: Boolean);
 begin
@@ -112,6 +138,34 @@ begin
   if Chunk = '' then Exit;
   Print(Chunk);
   Printed := True;
+  MidLine := Chunk[Length(Chunk)] <> #10;
+end;
+
+(* A local turn's terminal shows that the model is at work; an attached one
+   showed nothing until text or a tool call came. One dim line per round,
+   when its thinking starts -- not the thinking itself, which a local turn
+   does not print either. *)
+procedure TPrinter.Thinking(const Text: string; First: Boolean; Round: Integer);
+begin
+  if Quiet or (Text = '') or (Round = ThoughtRound) then Exit;
+  ThoughtRound := Round;
+  LineStart;
+  PrintLn(Ansi.Dim + '  (thinking...)' + Ansi.Reset);
+end;
+
+procedure TPrinter.TurnUsage(const U: TChatUsage);
+begin
+  Usage := U;
+  HaveUsage := True;
+end;
+
+{ The line a local turn ends with (PasClaw.Cmd.Agent's FormatTokenLine). }
+function TokenLine(const U: TChatUsage): string;
+begin
+  Result := Format('  [tokens in=%d out=%d', [U.InputTokens, U.OutputTokens]);
+  if U.CacheReadTokens  > 0 then Result := Result + Format(' cache_r=%d', [U.CacheReadTokens]);
+  if U.CacheWriteTokens > 0 then Result := Result + Format(' cache_w=%d', [U.CacheWriteTokens]);
+  Result := Result + Format(', iters=%d]', [U.Iterations]);
 end;
 
 procedure TPrinter.ToolTrace(const Kind, Name, Detail: string; IsErr: Boolean);
@@ -122,6 +176,7 @@ begin
   D := StringReplace(Trim(Detail), sLineBreak, ' ', [rfReplaceAll]);
   D := StringReplace(D, #10, ' ', [rfReplaceAll]);
   if Length(D) > 110 then D := Copy(D, 1, 107) + '...';
+  LineStart;
   if IsErr then
     PrintLn(Ansi.Red + '  [' + Kind + '] ' + Name + Ansi.Reset + ' ' + Ansi.Dim + D + Ansi.Reset)
   else
@@ -176,7 +231,7 @@ var
       M.PutStr('role', 'user');
       M.PutStr('content', Text);
       Hist.AddObject(M);
-      Printer.Printed := False;
+      Printer.StartTurn;
       if not Quiet then Print(Ansi.BoldBlue + 'pasclaw' + Ansi.Reset + '  > ');
       Reply := Client.Chat(Hist.ToJSON, '', Printer.Chunk, Printer.ToolTrace);
       { Chunks already went to the terminal; a reply that never streamed
@@ -186,6 +241,9 @@ var
       PrintLn('');
       if Client.LastError <> '' then
         PrintLn(Ansi.Red + 'error: ' + Ansi.Reset + Client.LastError);
+      if (not Quiet) and Printer.HaveUsage and
+         (Printer.Usage.InputTokens + Printer.Usage.OutputTokens > 0) then
+        PrintLn(Ansi.Dim + TokenLine(Printer.Usage) + Ansi.Reset);
     finally
       Hist.Free;
     end;
@@ -215,6 +273,8 @@ begin
     Client.SessionContext := True;   { the gateway merges its stored transcript }
     { What the flags asked for, on every turn -- see TChatTurnOptions. }
     Client.TurnOptions := TurnOpts;
+    Client.OnThinking := Printer.Thinking;
+    Client.OnUsage := Printer.TurnUsage;
     if not Client.Ping(Ver) then
     begin
       PrintLn(Ansi.Red + '✗ ' + Ansi.Reset + 'no gateway answering at ' + URL);

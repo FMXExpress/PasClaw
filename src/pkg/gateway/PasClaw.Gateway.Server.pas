@@ -12577,6 +12577,15 @@ type
     procedure NoteToolResult(const Name, ResultText, Err: string);
     { A round of the tool loop begins (its BeforeTurn). }
     procedure NoteRound;
+    (* What the turn cost, before its last frames, as an SSE comment OpenAI
+       clients skip:
+         : pasclaw-usage {"input_tokens":..,"output_tokens":..,
+                          "cache_read_tokens":..,"cache_write_tokens":..,
+                          "iterations":..}
+       summed over every provider call of the turn (TToolLoopResult.
+       TotalUsage). An attached terminal prints it as the local turn's
+       [tokens ...] line. *)
+    procedure NoteUsage(const U: TUsageInfo; Iterations: Integer);
     (* The model's thinking (TToolLoopConfig.OnThoughtDelta), as an SSE
        comment the web UI reads and OpenAI clients skip:
          : pasclaw-thinking {"round":2,"first":true,"text":"..."}
@@ -13001,6 +13010,23 @@ end;
 procedure TSSEStreamer.NoteRound;
 begin
   Inc(FRound);
+end;
+
+procedure TSSEStreamer.NoteUsage(const U: TUsageInfo; Iterations: Integer);
+var
+  O: TJsonObject;
+begin
+  O := TJsonObject.Create;
+  try
+    O.PutInt('input_tokens', U.InputTokens);
+    O.PutInt('output_tokens', U.OutputTokens);
+    O.PutInt('cache_read_tokens', U.CacheReadTokens);
+    O.PutInt('cache_write_tokens', U.CacheCreatedTokens);
+    O.PutInt('iterations', Iterations);
+    WriteComment('pasclaw-usage ' + O.ToJSON);
+  finally
+    O.Free;
+  end;
 end;
 
 procedure TSSEStreamer.NoteThought(const Delta: string; First: Boolean);
@@ -13626,6 +13652,7 @@ begin
                   Loop.LastResp.Usage.OutputTokens, FinishReason, Loop.Content]);
       if FDebugIO then LogDebug('chat/completions -> 200 SSE (final)');
       AppendVerificationNotice(Loop.Content, Loop);   { held-out checks failed: say so in the answer }
+      Streamer.NoteUsage(Loop.TotalUsage, Loop.Iterations);
       Streamer.Finalize(Loop.Content, FinishReason);
       StreamClosed := Streamer.Closed;
       except
