@@ -2596,6 +2596,11 @@ begin
     { max_iterations: 0 is "each surface's default" and is left out. }
     if MaxIterations > 0 then
       Root.PutInt('max_iterations', MaxIterations);
+    { provider_timeout_seconds: the default (or 0, which means it) is left
+      out; any other value is written as read, so a save keeps it. }
+    if (ProviderTimeoutSec > 0) and
+       (ProviderTimeoutSec <> DefaultProviderTimeoutSeconds) then
+      Root.PutInt('provider_timeout_seconds', ProviderTimeoutSec);
     { hashline_enabled: default True. Emit only the explicit OFF so
       small-model operators who answer N to PromptHashline (or who
       set the field via config edit) see their choice round-trip;

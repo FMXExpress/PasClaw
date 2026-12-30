@@ -2100,8 +2100,8 @@ test-limit-wrapup: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/limit_wrapup_tests.pas -o$(BUILDDIR)/limit_wrapup_tests
 	@$(BUILDDIR)/limit_wrapup_tests
 
-# max_iterations: the config key round-trips and clamps, a save validates
-# it, precedence is flag > key > default, and a change is applied now.
+# max_iterations (and provider_timeout_seconds): the config key round-trips
+# and clamps, a save validates it, precedence is flag > key > default, and a change is applied now.
 test-max-iterations-config: | $(BUILDDIR)
 	@mkdir -p $(BUILDDIR)/lib
 	$(TEST_FPC) src/tests/max_iterations_config_tests.pas -o$(BUILDDIR)/max_iterations_config_tests
