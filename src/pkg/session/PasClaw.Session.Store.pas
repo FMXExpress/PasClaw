@@ -506,9 +506,12 @@ function ResetSessionStats(const Id: string;
    A session with no file yet gets one: its meta, these stats and no
    messages, which the turn's own save replaces. A file that is there but
    does not parse is left alone. False then, for an unsafe id, or when
-   the save failed; it never raises. Callers in one process serialise on
-   the session themselves (the gateway's stats lock). *)
-function AddSessionFileStats(const Id: string; const Delta: TSessionStats): Boolean;
+   the save failed; it never raises. Model and Provider, when given, fill
+   a meta that has none. Callers in one process serialise on the session
+   themselves (the gateway's stats lock). *)
+function AddSessionFileStats(const Id: string; const Delta: TSessionStats;
+                             const Model: string = '';
+                             const Provider: string = ''): Boolean;
 (* Delta added to S, field by field. *)
 procedure AddSessionStats(var S: TSessionStats; const Delta: TSessionStats);
 
@@ -2639,7 +2642,9 @@ begin
   Inc(S.TruncationBytesSaved, Delta.TruncationBytesSaved);
 end;
 
-function AddSessionFileStats(const Id: string; const Delta: TSessionStats): Boolean;
+function AddSessionFileStats(const Id: string; const Delta: TSessionStats;
+                             const Model: string = '';
+                             const Provider: string = ''): Boolean;
 var
   Path: string;
   S: TSession;
@@ -2659,6 +2664,14 @@ begin
         S.Meta.CreatedAt := NowUnix;
         S.Meta.UpdatedAt := S.Meta.CreatedAt;
       end;
+      (* Which model and provider ran these tokens. /v1/stats leaves a
+         session with no model out of its by-model and by-provider
+         breakdowns, so a first turn still running -- or one whose process
+         died before its end-of-turn save -- would count in the totals and
+         nowhere else. Filled only when the file has none: the end-of-turn
+         save sets the current ones. *)
+      if (S.Meta.Model = '') and (Model <> '') then S.Meta.Model := Model;
+      if (S.Meta.Provider = '') and (Provider <> '') then S.Meta.Provider := Provider;
       AddSessionStats(S.Meta.Stats, Delta);
       S.Save;
       Result := True;

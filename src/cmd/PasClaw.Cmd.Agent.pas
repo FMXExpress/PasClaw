@@ -345,7 +345,7 @@ begin
   { The meta in memory is what the end-of-turn save writes, so it holds
     the counters whatever happens to the file write below. }
   AddSessionStats(MetaRef^.Stats, D);
-  AddSessionFileStats(MetaRef^.Id, D);
+  AddSessionFileStats(MetaRef^.Id, D, MetaRef^.Model, MetaRef^.Provider);
   Result := True;
 end;
 

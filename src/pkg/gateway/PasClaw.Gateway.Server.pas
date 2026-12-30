@@ -1293,17 +1293,25 @@ type
      load-update-save with every other writer of a session's stats. *)
   TStatsFlush = class
   private
-    FSessionId: string;
+    FSessionId, FModel, FProvider: string;
   public
-    constructor Create(const ASessionId: string);
+    constructor Create(const ASessionId, AModel, AProvider: string);
     function OnRunningStats(const Usage: TUsageInfo;
                             ToolCalls, TruncatedBytes: Int64): Boolean;
   end;
 
-constructor TStatsFlush.Create(const ASessionId: string);
+{ The provider's name for a loop config, '' when it has none. }
+function LoopProviderName(const C: TToolLoopConfig): string;
+begin
+  if C.Provider <> nil then Result := C.Provider.GetName else Result := '';
+end;
+
+constructor TStatsFlush.Create(const ASessionId, AModel, AProvider: string);
 begin
   inherited Create;
   FSessionId := ASessionId;
+  FModel     := AModel;
+  FProvider  := AProvider;
 end;
 
 function TStatsFlush.OnRunningStats(const Usage: TUsageInfo;
@@ -1322,7 +1330,7 @@ begin
   D.TruncationBytesSaved := TruncatedBytes;
   GGatewayStatsLock.Enter;
   try
-    Result := AddSessionFileStats(FSessionId, D);
+    Result := AddSessionFileStats(FSessionId, D, FModel, FProvider);
   finally
     GGatewayStatsLock.Leave;
   end;
@@ -1532,6 +1540,14 @@ begin
   Result := False;
   if Trim(SessionId) = '' then Exit;
   if not IsSafeSessionId(SessionId) then Exit;
+  (* Under the stats lock, load to save. TStatsFlush adds a running turn's
+     counters to this same file under that lock; without it here, this
+     load could read the file, a concurrent turn on the same session could
+     flush into it (and count that usage as persisted), and this save
+     would then write the older copy back -- losing those tokens for good,
+     since the other turn's end-of-turn add leaves them out. *)
+  GGatewayStatsLock.Enter;
+  try
   try
     S := TSession.Create(SessionId);
     try
@@ -1621,6 +1637,9 @@ begin
       caller actually asked for. }
     on E: Exception do
       LogWarn('gateway: could not persist session %s: %s', [SessionId, E.Message]);
+  end;
+  finally
+    GGatewayStatsLock.Leave;
   end;
 end;
 
@@ -9820,7 +9839,8 @@ begin
   StatsFlush := nil;
   if RunningStats and FCfg.StatsCollectionEnabled and IsSafeSessionId(ReqSession) then
   begin
-    StatsFlush := TStatsFlush.Create(ReqSession);
+    StatsFlush := TStatsFlush.Create(ReqSession, LocalCfg.Model,
+                                     LoopProviderName(LocalCfg));
     LocalCfg.OnRunningStats := StatsFlush.OnRunningStats;
   end;
   { The keep-alive copies this turn's provider / model / system block /
@@ -11123,7 +11143,8 @@ begin
   StatsFlush := nil;
   if FCfg.StatsCollectionEnabled then
   begin
-    StatsFlush := TStatsFlush.Create(Sid);
+    StatsFlush := TStatsFlush.Create(Sid, LoopCfg.Model,
+                                     LoopProviderName(LoopCfg));
     LoopCfg.OnRunningStats := StatsFlush.OnRunningStats;
   end;
 

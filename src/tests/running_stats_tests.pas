@@ -62,6 +62,11 @@ begin
   Check(Got = Want, Format('%s (got %d, want %d)', [Msg, Got, Want]));
 end;
 
+procedure CheckEqStr(const Got, Want, Msg: string);
+begin
+  Check(Got = Want, Format('%s (got "%s", want "%s")', [Msg, Got, Want]));
+end;
+
 type
   (* Calls a tool on its first ToolRounds calls, then answers. Records the
      stats on disk for WatchId at each call, so the test can see them grow
@@ -356,6 +361,31 @@ begin
     Check(S.MetaExists, 'new: the session now exists');
     CheckEq(S.Meta.Stats.InputTokens, 10, 'new: with the stats');
     Check(S.Meta.CreatedAt > 0, 'new: with a creation time');
+    { no model given: none written }
+    CheckEqStr(S.Meta.Model, '', 'new: no model when none given');
+  finally
+    S.Free;
+  end;
+
+  (* Model and provider: a new file gets them, so /v1/stats can put a
+     first turn's running tokens in its by-model and by-provider
+     breakdowns (it skips a session with no model). A file that names
+     them already keeps its own; the end-of-turn save sets the current. *)
+  Id := 'running-stats-model-' + IntToStr(Random(MaxInt));
+  Check(AddSessionFileStats(Id, D, 'model-a', 'prov-a'), 'model: added');
+  S := TSession.Create(Id);
+  try
+    CheckEqStr(S.Meta.Model, 'model-a', 'model: a new file names the model');
+    CheckEqStr(S.Meta.Provider, 'prov-a', 'model: and the provider');
+  finally
+    S.Free;
+  end;
+  Check(AddSessionFileStats(Id, D, 'model-b', 'prov-b'), 'model: added again');
+  S := TSession.Create(Id);
+  try
+    CheckEqStr(S.Meta.Model, 'model-a', 'model: an existing model is kept');
+    CheckEqStr(S.Meta.Provider, 'prov-a', 'model: an existing provider is kept');
+    CheckEq(S.Meta.Stats.InputTokens, 20, 'model: both adds counted');
   finally
     S.Free;
   end;
