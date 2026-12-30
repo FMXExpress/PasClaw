@@ -143,6 +143,11 @@ begin
   Chk(not Parse('@@@call fs_read'#10'@@@argj n'#10'not json'#10, False, Body, Err),
       'bad argj refused');
   Chk((Pos('line 2', Err) > 0) and (Pos('@@@arg', Err) > 0), 'bad argj: ' + Err);
+  (* Trailing members or values after the argument are refused, not cut off. *)
+  Chk(not Parse('@@@call fs_read'#10'@@@argj o'#10'{"path":"a"},"extra":0'#10, False, Body, Err),
+      'argj with a trailing member refused');
+  Chk(not Parse('@@@call fs_read'#10'@@@argj o'#10'{"path":"a"},1'#10, False, Body, Err),
+      'argj with a trailing value refused');
   Chk(not Parse('@@@call fs_read'#10'@@@arg p'#10'a'#10'@@@arg p'#10'b'#10, False, Body, Err),
       'duplicate arg refused');
   Chk(not Parse('@@@calls fs_read'#10, False, Body, Err), 'unknown marker refused');
@@ -170,6 +175,11 @@ begin
   Chk((Id = 'c9') and (Name = 'fs_read') and (ArgStr(Args, 'path') = 'x'),
       'openai shape call: ' + Id + ' ' + Name + ' ' + Args);
   Chk(JsonReadStr(Body, 'finish_reason') = 'tool_calls', 'json finish_reason tool_calls');
+
+  { A string arguments value with trailing members is refused. }
+  Chk(not Parse('{"tool_calls":[{"name":"fs_read","arguments":' +
+                '"{\"path\":\"a\"},\"extra\":0"}]}', True, Body, Err),
+      'json arguments string with a trailing member refused');
 
   { Short shape, arguments as an object, no id. }
   Chk(Parse('{"tool_calls":[{"name":"shell_exec","arguments":{"command":"ls"}}]}',

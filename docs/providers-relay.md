@@ -582,7 +582,7 @@ lines after a marker, up to the next marker, are its value:
 | `@@@content` | reply text |
 | `@@@call <tool>` | a tool call (the tool must be one the request offers) |
 | `@@@arg <name>` | a string argument of the current call, verbatim |
-| `@@@argj <name>` | a JSON argument: a number, `true`/`false`, `null`, a `"string"`, an `[array]` or an `{object}` |
+| `@@@argj <name>` | a JSON argument: a number, `true`/`false`, `null`, a `"string"`, an `[array]` or an `{object}` — exactly one value; anything after it (`{"path":"a"},"x":0`) is refused |
 | `@@@end` | ends the current call (text after it is reply text again) |
 
 A file with no markers at all is the reply text. A value does not include

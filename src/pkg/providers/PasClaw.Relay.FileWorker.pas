@@ -104,20 +104,27 @@ begin
   Result := (Raw <> '') and (Raw[1] = '"');
 end;
 
-(* The JSON text of a value, or '' when it is not valid JSON. Wrapped in an
-   object so a bare number, string or array parses too. *)
+(* The JSON text of a value, or '' when it is not exactly one valid JSON
+   value. Wrapped in an array so a bare number, string or object parses too,
+   and the array must hold exactly one item: trailing text such as
+   `{"path":"a"},"extra":0` or `{"path":"a"},1` is refused, never cut down
+   to its first value. *)
 function NormalizeJsonValue(const Raw: string): string;
 var
-  O: TJsonObject;
+  A: TJsonArray;
 begin
   Result := '';
   if Trim(Raw) = '' then Exit;
-  O := JsonTryParse('{"v":' + Raw + LF + '}');
-  if O = nil then Exit;
   try
-    Result := O.GetRaw('v', '');
+    A := TJsonArray.Parse('[' + Raw + LF + ']');
+  except
+    Exit;
+  end;
+  if A = nil then Exit;
+  try
+    if A.Count = 1 then Result := A.ItemRaw(0, '');
   finally
-    O.Free;
+    A.Free;
   end;
 end;
 
