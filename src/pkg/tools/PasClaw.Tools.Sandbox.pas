@@ -188,6 +188,29 @@ function RestrictionActive: Boolean;
   this before each request and inside its redirect handler. }
 function NetworkBlockingActive: Boolean;
 
+type
+  (* Whether a pid is a process the agent's own shells started
+     (PasClaw.Shell.Procs installs it). `kill <pid>` is let through the
+     denylist when this says yes for every pid; nil means none is. *)
+  TShellOwnedPidFn = function(Pid: Integer): Boolean;
+
+procedure SetShellOwnedPidCheck(Fn: TShellOwnedPidFn);
+
+(* The directory this thread's next ShellAllowed command will run in, for
+   the paths of a chmod in it (relative ones resolve here). '' (the
+   default): the workspace. Tool_Shell and shell_background set it around
+   the check from their cwd argument. *)
+procedure SetShellCheckDir(const Dir: string);
+
+(* `$'...'` (ANSI-C quoting) in a POSIX command, decoded: Decoded is Cmd
+   with each one that the shell reads as ANSI-C (outside quotes, not
+   escaped) replaced by its value, single-quoted -- the text the shell
+   runs. False when the command cannot be read that way: a `$'` left
+   open, or one inside quotes or after a backslash whose text has an
+   escape in it (a shell the string is handed to would decode it, and
+   its value is not known here). Exposed for tests. Pure. *)
+function DecodeAnsiCQuoting(const Cmd: string; out Decoded: string): Boolean;
+
 implementation
 
 uses
@@ -675,7 +698,10 @@ const
        the safe closure. Plain `$VAR` (e.g. `echo $HOME`) is intentionally NOT
        banned -- only the whitespace/decoder sigils. *)
     '$ifs',           { IFS field-splitting smuggle }
-    '$''',            { ANSI-C quoting ($'...') -- hex/octal token decode }
+    '$''',            { ANSI-C quoting ($'...') -- hex/octal token decode.
+                        POSIX commands: decoded and the result checked
+                        instead (DecodeAnsiCQuoting); the blunt rule stays
+                        for PowerShell and when a command cannot be decoded. }
     (* GuardFall "Class E" -- rm-equivalent flags on long-tail utilities. The
        leading space on ' -delete' keeps `git branch --delete` (a benign
        double-dash flag) out of the match; find's real flag is space-preceded
@@ -1536,7 +1562,8 @@ end;
 function MatchesAnySubstring(const Cmd, BacktickInput: string; out Hit: string;
                              out HitPos: Integer;
                              PowerShell: Boolean = False;
-                             SkipTextRules: Boolean = False): Boolean;
+                             SkipTextRules: Boolean = False;
+                             AnsiCDecoded: Boolean = False): Boolean;
 var
   Lower: string;
   i: Integer;
@@ -1545,6 +1572,8 @@ begin
   Lower := LowerCase(Cmd);
   for i := 0 to High(ForbiddenSubstrings) do
   begin
+    { $'...' read and checked as what it decodes to (CheckShellText) }
+    if AnsiCDecoded and (ForbiddenSubstrings[i] = '$''') then Continue;
     if PowerShell and IsPowerShellTextRule(ForbiddenSubstrings[i]) then
     begin
       if (not SkipTextRules) and PowerShellTextHolds(Cmd, ForbiddenSubstrings[i]) then
@@ -1859,6 +1888,767 @@ begin
               ' $name or $env:NAME needs no braces.'
   else
     Result := '';
+end;
+
+{ -------- ANSI-C quoting, chmod and kill -------- }
+
+var
+  GShellOwnedPid: TShellOwnedPidFn = nil;
+
+threadvar
+  GShellCheckDir: string;
+
+procedure SetShellOwnedPidCheck(Fn: TShellOwnedPidFn);
+begin
+  GShellOwnedPid := Fn;
+end;
+
+procedure SetShellCheckDir(const Dir: string);
+begin
+  GShellCheckDir := Dir;
+end;
+
+function HexVal(C: Char): Integer;
+begin
+  if CharInSet(C, ['0'..'9']) then Result := Ord(C) - Ord('0')
+  else if CharInSet(C, ['a'..'f']) then Result := Ord(C) - Ord('a') + 10
+  else if CharInSet(C, ['A'..'F']) then Result := Ord(C) - Ord('A') + 10
+  else Result := -1;
+end;
+
+{ A code point onto S: UTF-8 bytes on FPC (strings here are UTF-8), UTF-16
+  on Delphi. }
+procedure AppendCodePoint(var S: string; CP: Cardinal);
+begin
+  {$IFDEF FPC}
+  if CP < $80 then S := S + Chr(CP)
+  else if CP < $800 then
+    S := S + Chr($C0 or (CP shr 6)) + Chr($80 or (CP and $3F))
+  else if CP < $10000 then
+    S := S + Chr($E0 or (CP shr 12)) + Chr($80 or ((CP shr 6) and $3F)) +
+         Chr($80 or (CP and $3F))
+  else
+    S := S + Chr($F0 or ((CP shr 18) and $07)) + Chr($80 or ((CP shr 12) and $3F)) +
+         Chr($80 or ((CP shr 6) and $3F)) + Chr($80 or (CP and $3F));
+  {$ELSE}
+  if CP < $10000 then S := S + Char(CP)
+  else
+  begin
+    Dec(CP, $10000);
+    S := S + Char($D800 + (CP shr 10)) + Char($DC00 + (CP and $3FF));
+  end;
+  {$ENDIF}
+end;
+
+(* The value of the $'...' whose text starts at P (just past the opening
+   quote), as bash decodes it: \a \b \e \E \f \n \r \t \v \\ \' \" \?,
+   \nnn octal, \xHH, \uHHHH, \UHHHHHHHH, \cX. A NUL ends the value, as in
+   bash. P is left just past the closing quote; False when there is none. *)
+function DecodeAnsiCBody(const S: string; var P: Integer; out Value: string): Boolean;
+var
+  N, Digits, MaxD, V: Integer;
+  CP: Cardinal;
+  C: Char;
+  Stopped: Boolean;
+begin
+  Result := False;
+  Value := '';
+  Stopped := False;
+  N := Length(S);
+  while P <= N do
+  begin
+    C := S[P];
+    if C = '''' then
+    begin
+      Inc(P);
+      Exit(True);
+    end;
+    if (C <> '\') or (P = N) then
+    begin
+      if not Stopped then Value := Value + C;
+      Inc(P);
+      Continue;
+    end;
+    Inc(P);
+    C := S[P];
+    Inc(P);
+    CP := Ord(C);
+    case C of
+      'a': CP := 7;
+      'b': CP := 8;
+      'e', 'E': CP := 27;
+      'f': CP := 12;
+      'n': CP := 10;
+      'r': CP := 13;
+      't': CP := 9;
+      'v': CP := 11;
+      '\', '''', '"', '?': ;
+      '0'..'7':
+        begin
+          CP := Ord(C) - Ord('0');
+          Digits := 1;
+          while (Digits < 3) and (P <= N) and CharInSet(S[P], ['0'..'7']) do
+          begin
+            CP := CP * 8 + Cardinal(Ord(S[P]) - Ord('0'));
+            Inc(P);
+            Inc(Digits);
+          end;
+          CP := CP and $FF;
+        end;
+      'x', 'u', 'U':
+        begin
+          if C = 'x' then MaxD := 2 else if C = 'u' then MaxD := 4 else MaxD := 8;
+          CP := 0;
+          Digits := 0;
+          while (Digits < MaxD) and (P <= N) and (HexVal(S[P]) >= 0) do
+          begin
+            CP := CP * 16 + Cardinal(HexVal(S[P]));
+            Inc(P);
+            Inc(Digits);
+          end;
+          if Digits = 0 then
+          begin
+            { no digits: bash keeps the text as written }
+            if not Stopped then Value := Value + '\' + C;
+            Continue;
+          end;
+        end;
+      'c':
+        begin
+          if P > N then Exit;
+          V := Ord(UpCase(S[P]));
+          Inc(P);
+          if V = Ord('?') then CP := 127 else CP := Cardinal(V and $1F);
+        end;
+    else
+      { an escape bash does not know stays as written }
+      if not Stopped then Value := Value + '\' + C;
+      Continue;
+    end;
+    if CP = 0 then Stopped := True;
+    if not Stopped then AppendCodePoint(Value, CP);
+  end;
+end;
+
+{ Whether the text from P up to the next single quote (or the end) holds
+  a backslash: what a $' that is not ANSI-C here would decode, were the
+  string handed to another shell. }
+function EscapeBeforeNextQuote(const S: string; P: Integer): Boolean;
+begin
+  Result := False;
+  while (P <= Length(S)) and (S[P] <> '''') do
+  begin
+    if S[P] = '\' then Exit(True);
+    Inc(P);
+  end;
+end;
+
+function DecodeAnsiCQuoting(const Cmd: string; out Decoded: string): Boolean;
+var
+  P, N: Integer;
+  Q: Char;      { #0, '''' or '"' }
+  Value: string;
+begin
+  Result := False;
+  Decoded := '';
+  N := Length(Cmd);
+  P := 1;
+  Q := #0;
+  while P <= N do
+  begin
+    { \$'...': a $ and a quote here, ANSI-C to a shell it is handed to }
+    if (Cmd[P] = '\') and (P + 2 <= N) and (Cmd[P + 1] = '$') and (Cmd[P + 2] = '''') and
+       EscapeBeforeNextQuote(Cmd, P + 3) then Exit;
+    if (Cmd[P] = '$') and (P < N) and (Cmd[P + 1] = '''') then
+    begin
+      if (Q = #0) and not ((P > 1) and (Cmd[P - 1] = '\')) then
+      begin
+        Inc(P, 2);
+        if not DecodeAnsiCBody(Cmd, P, Value) then Exit;
+        Decoded := Decoded + '''' +
+                   StringReplace(Value, '''', '''\''''', [rfReplaceAll]) + '''';
+        Continue;
+      end;
+      { literal here; another shell would decode it }
+      if EscapeBeforeNextQuote(Cmd, P + 2) then Exit;
+    end;
+    case Q of
+      #0:
+        if Cmd[P] = '\' then
+        begin
+          Decoded := Decoded + Copy(Cmd, P, 2);
+          Inc(P, 2);
+          Continue;
+        end
+        else if (Cmd[P] = '''') or (Cmd[P] = '"') then Q := Cmd[P];
+      '''':
+        if Cmd[P] = '''' then Q := #0;
+      '"':
+        if Cmd[P] = '\' then
+        begin
+          Decoded := Decoded + Copy(Cmd, P, 2);
+          Inc(P, 2);
+          Continue;
+        end
+        else if Cmd[P] = '"' then Q := #0;
+    end;
+    Decoded := Decoded + Cmd[P];
+    Inc(P);
+  end;
+  Result := True;
+end;
+
+type
+  TSegRange = record
+    Start, Len: Integer;
+  end;
+  TSegRanges = array of TSegRange;
+
+(* The simple commands of Cmd, split where the shell splits them: ; & |
+   && || a newline ( and ), outside quotes; not the & of 2>&1, >& or &>.
+   False when the quoting does not close (nothing is allowed then). *)
+function ShellCommandSegments(const Cmd: string; out Segs: TSegRanges): Boolean;
+var
+  P, N, From: Integer;
+  Q: Char;
+  C: Char;
+
+  procedure Cut(UpTo: Integer);
+  begin
+    SetLength(Segs, Length(Segs) + 1);
+    Segs[High(Segs)].Start := From;
+    Segs[High(Segs)].Len := UpTo - From;
+  end;
+
+begin
+  SetLength(Segs, 0);
+  N := Length(Cmd);
+  P := 1;
+  From := 1;
+  Q := #0;
+  while P <= N do
+  begin
+    C := Cmd[P];
+    if Q = '''' then
+    begin
+      if C = '''' then Q := #0;
+    end
+    else if Q = '"' then
+    begin
+      if C = '\' then Inc(P)
+      else if C = '"' then Q := #0;
+    end
+    else if C = '\' then Inc(P)
+    else if (C = '''') or (C = '"') then Q := C
+    else if CharInSet(C, [';', '|', '(', ')', #10, #13]) or
+            ((C = '&') and not (((P > 1) and CharInSet(Cmd[P - 1], ['>', '<'])) or
+                                ((P < N) and (Cmd[P + 1] = '>')))) then
+    begin
+      Cut(P);
+      From := P + 1;
+    end;
+    Inc(P);
+  end;
+  Result := Q = #0;
+  if Result then Cut(N + 1);
+end;
+
+(* A simple command's words as the shell will see them, quotes removed,
+   when nothing in it is computed: no $, no backtick, no brace or bracket
+   pattern, no leading ~ (their value is not known here). Globs records,
+   per word, whether an unquoted * or ? is in it. A redirection is
+   dropped when it goes to /dev/null or to another of the command's own
+   outputs (2>&1); any other is refused. False with Why. *)
+function SimpleCommandWords(const Seg: string; Words: TStringList; out Globs: TBits;
+                            out Why: string): Boolean;
+var
+  P, N: Integer;
+  Cur: string;
+  InWord, HasGlob, RedirPending, RedirDup: Boolean;
+  Q: Char;
+  C: Char;
+
+  function FlushWord: Boolean;
+  begin
+    Result := True;
+    if not InWord then Exit;
+    if RedirPending then
+    begin
+      RedirPending := False;
+      if not ((Cur = '/dev/null') or (RedirDup and ((Cur = '1') or (Cur = '2')))) then
+      begin
+        Why := 'it redirects to "' + Cur + '"';
+        Result := False;
+      end;
+    end
+    else
+    begin
+      Words.Add(Cur);
+      Globs.Size := Words.Count;
+      Globs[Words.Count - 1] := HasGlob;
+    end;
+    Cur := '';
+    InWord := False;
+    HasGlob := False;
+  end;
+
+begin
+  Result := False;
+  Why := '';
+  Globs := TBits.Create;
+  N := Length(Seg);
+  P := 1;
+  Cur := '';
+  InWord := False;
+  HasGlob := False;
+  RedirPending := False;
+  RedirDup := False;
+  Q := #0;
+  while P <= N do
+  begin
+    C := Seg[P];
+    if Q = '''' then
+    begin
+      if C = '''' then Q := #0 else Cur := Cur + C;
+    end
+    else if Q = '"' then
+    begin
+      if C = '"' then Q := #0
+      else if (C = '$') or (C = #96) then begin Why := 'a value is computed in it'; Exit; end
+      else if (C = '\') and (P < N) and CharInSet(Seg[P + 1], ['"', '\', '$', #96]) then
+      begin
+        Inc(P);
+        Cur := Cur + Seg[P];
+      end
+      else Cur := Cur + C;
+    end
+    else if (C = ' ') or (C = #9) then
+    begin
+      if not FlushWord then Exit;
+    end
+    else if (C = '>') or (C = '<') then
+    begin
+      { a fd number written against it (2>) is part of the operator }
+      if InWord and (Cur <> '') and (Trim(Cur) <> '') and
+         (StrToIntDef(Cur, -1) >= 0) then
+      begin
+        Cur := '';
+        InWord := False;
+      end;
+      if not FlushWord then Exit;
+      if RedirPending then begin Why := 'it has a redirection it cannot read'; Exit; end;
+      RedirPending := True;
+      RedirDup := False;
+      while (P < N) and CharInSet(Seg[P + 1], ['>', '<', '&']) do
+      begin
+        Inc(P);
+        if Seg[P] = '&' then RedirDup := True;
+      end;
+    end
+    else if C = '&' then
+    begin
+      { &> -- both outputs }
+      if not FlushWord then Exit;
+      if RedirPending then begin Why := 'it has a redirection it cannot read'; Exit; end;
+    end
+    else
+    begin
+      if (C = '$') or (C = #96) or (C = '{') or (C = '[') or
+         ((C = '~') and not InWord) then
+      begin
+        Why := 'a value is computed in it';
+        Exit;
+      end;
+      InWord := True;
+      if (C = '''') or (C = '"') then Q := C
+      else if C = '\' then
+      begin
+        if P < N then
+        begin
+          Inc(P);
+          Cur := Cur + Seg[P];
+        end;
+      end
+      else
+      begin
+        if (C = '*') or (C = '?') then HasGlob := True;
+        Cur := Cur + C;
+      end;
+    end;
+    Inc(P);
+  end;
+  if Q <> #0 then begin Why := 'its quotes do not close'; Exit; end;
+  if not FlushWord then Exit;
+  if RedirPending then begin Why := 'a redirection has no target'; Exit; end;
+  Result := True;
+end;
+
+{$IFDEF FPC}{$IFDEF UNIX}
+function SandboxRealPath(path: PAnsiChar; resolved_path: PAnsiChar): PAnsiChar; cdecl;
+  external 'c' name 'realpath';
+{$ENDIF}{$ENDIF}
+
+{ Path with every symlink resolved, '' when it does not exist. Lexical
+  where realpath(3) is not to hand (Windows, Delphi). }
+function ResolvedPath(const Path: string): string;
+{$IFDEF FPC}{$IFDEF UNIX}
+var
+  Buf: array[0..4095] of AnsiChar;
+{$ENDIF}{$ENDIF}
+begin
+  {$IFDEF FPC}{$IFDEF UNIX}
+  if SandboxRealPath(PAnsiChar(AnsiString(Path)), @Buf[0]) <> nil then
+    Result := ExcludeTrailingPathDelimiter(string(PAnsiChar(@Buf[0])))
+  else
+    Result := '';
+  {$ELSE}
+  if FileExists(Path) or DirectoryExists(Path) then Result := Canonicalize(Path)
+  else Result := '';
+  {$ENDIF}{$ELSE}
+  if FileExists(Path) or DirectoryExists(Path) then Result := Canonicalize(Path)
+  else Result := '';
+  {$ENDIF}
+end;
+
+{ One file a chmod names: inside the workspace, what it really is
+  included -- a symlink in the workspace pointing outside is outside. }
+function ChmodTargetInside(const Path, Dir, Root: string; out Why: string): Boolean;
+var
+  Abs, Real, RealRoot: string;
+begin
+  Result := False;
+  if IsAbsolutePath(Path) then Abs := ExpandFileName(Path)
+  else Abs := ExpandFileName(IncludeTrailingPathDelimiter(Dir) + Path);
+  if not PathInsideDirectory(Abs, Root) then
+  begin
+    Why := '"' + Path + '" is outside the workspace "' + Root + '"';
+    Exit;
+  end;
+  RealRoot := ResolvedPath(Root);
+  if RealRoot = '' then RealRoot := Canonicalize(Root);
+  Real := ResolvedPath(Abs);
+  if Real = '' then
+  begin
+    { not there (chmod will say so); its directory must be inside }
+    Real := ResolvedPath(ExtractFileDir(Abs));
+    if Real = '' then Exit(True);
+  end;
+  if not PathInsideDirectory(Real, RealRoot) then
+  begin
+    Why := '"' + Path + '" resolves to "' + Real + '", outside the workspace';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function ChmodModeAllowed(const Mode: string; out Why: string): Boolean;
+var
+  i: Integer;
+  AllOctal, SawOp: Boolean;
+  C: Char;
+begin
+  Result := False;
+  Why := '';
+  if Mode = '' then begin Why := 'it has no mode'; Exit; end;
+  AllOctal := True;
+  for i := 1 to Length(Mode) do
+    if not CharInSet(Mode[i], ['0'..'7']) then AllOctal := False;
+  if AllOctal then
+  begin
+    if Length(Mode) > 4 then begin Why := 'mode "' + Mode + '" is not one chmod reads'; Exit; end;
+    if (Length(Mode) = 4) and CharInSet(Mode[1], ['2', '3', '4', '5', '6', '7']) then
+    begin
+      Why := 'mode "' + Mode + '" sets the setuid or setgid bit';
+      Exit;
+    end;
+    Exit(True);
+  end;
+  { symbolic: [ugoa]*[-+=][rwxXtugo]* , comma-separated }
+  i := 1;
+  while i <= Length(Mode) do
+  begin
+    while (i <= Length(Mode)) and CharInSet(Mode[i], ['u', 'g', 'o', 'a']) do Inc(i);
+    SawOp := False;
+    while (i <= Length(Mode)) and CharInSet(Mode[i], ['+', '-', '=']) do
+    begin
+      SawOp := True;
+      Inc(i);
+      while (i <= Length(Mode)) and not CharInSet(Mode[i], ['+', '-', '=', ',']) do
+      begin
+        C := Mode[i];
+        if C = 's' then
+        begin
+          Why := 'mode "' + Mode + '" sets the setuid or setgid bit';
+          Exit;
+        end;
+        if not CharInSet(C, ['r', 'w', 'x', 'X', 't', 'u', 'g', 'o']) then
+        begin
+          Why := 'mode "' + Mode + '" is not one chmod reads';
+          Exit;
+        end;
+        Inc(i);
+      end;
+    end;
+    if not SawOp then begin Why := 'mode "' + Mode + '" is not one chmod reads'; Exit; end;
+    if (i <= Length(Mode)) and (Mode[i] = ',') then Inc(i);
+  end;
+  Result := True;
+end;
+
+{ What a chmod word means when it starts with -: an option, or a mode such
+  as -x. }
+function IsModeWord(const W: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := Length(W) >= 2;
+  for i := 2 to Length(W) do
+    if not CharInSet(W[i], ['r', 'w', 'x', 'X', 't', 's', 'u', 'g', 'o', 'a', '+', '-', '=', ',']) then
+      Exit(False);
+end;
+
+function ChmodAllowed(Words: TStringList; Globs: TBits; out Why: string): Boolean;
+var
+  i, j, Files: Integer;
+  W, Mode, Dir, Root, Pat, PatDir: string;
+  EndOpts: Boolean;
+  SR: TSearchRec;
+begin
+  Result := False;
+  Why := '';
+  Root := CurrentWorkspace;
+  if Root = '' then begin Why := 'there is no workspace'; Exit; end;
+  Dir := GShellCheckDir;
+  if Dir = '' then Dir := Root;
+  Mode := '';
+  Files := 0;
+  EndOpts := False;
+  for i := 1 to Words.Count - 1 do
+  begin
+    W := Words[i];
+    if (not EndOpts) and (W = '--') then begin EndOpts := True; Continue; end;
+    (* An option is read wherever it stands until `--`: GNU chmod takes
+       `chmod 755 --reference=ref f` and `chmod 755 f -L` too. Only a
+       mode-looking word in the mode's place (`-x`) is the mode. *)
+    if (not EndOpts) and (Copy(W, 1, 1) = '-') and
+       not ((Mode = '') and IsModeWord(W)) then
+    begin
+      if (W = '--recursive') or (W = '--verbose') or (W = '--changes') or
+         (W = '--silent') or (W = '--quiet') then Continue;
+      for j := 2 to Length(W) do
+        if not CharInSet(W[j], ['R', 'v', 'c', 'f']) then
+        begin
+          Why := 'option "' + W + '" is not one of -R -v -c -f';
+          Exit;
+        end;
+      Continue;
+    end;
+    if Mode = '' then
+    begin
+      if Globs[i] then begin Why := 'its mode is a pattern'; Exit; end;
+      Mode := W;
+      if not ChmodModeAllowed(Mode, Why) then Exit;
+      Continue;
+    end;
+    Inc(Files);
+    if Globs[i] then
+    begin
+      { a pattern in the last part only; each file it matches is checked }
+      Pat := W;
+      PatDir := ExtractFilePath(Pat);
+      if (Pos('*', PatDir) > 0) or (Pos('?', PatDir) > 0) then
+      begin
+        Why := '"' + W + '" has a pattern in a directory name';
+        Exit;
+      end;
+      if not ChmodTargetInside(PatDir + '.', Dir, Root, Why) then Exit;
+      if not IsAbsolutePath(Pat) then Pat := IncludeTrailingPathDelimiter(Dir) + Pat;
+      if FindFirst(Pat, faAnyFile, SR) = 0 then
+      try
+        repeat
+          if (SR.Name = '.') or (SR.Name = '..') then Continue;
+          if not ChmodTargetInside(ExtractFilePath(Pat) + SR.Name, Dir, Root, Why) then Exit;
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+      Continue;
+    end;
+    if not ChmodTargetInside(W, Dir, Root, Why) then Exit;
+  end;
+  if Mode = '' then begin Why := 'it has no mode'; Exit; end;
+  if Files = 0 then begin Why := 'it names no file'; Exit; end;
+  Result := True;
+end;
+
+function KillAllowed(Words: TStringList; Globs: TBits; out Why: string): Boolean;
+(* kill [-SIG | -s SIG | -n NUM] [--] PID...: the signal only in the first
+   place, then operands. Every operand is a literal pid above 1 that the
+   agent started: no process group (-12345, which sh reads as one after
+   the signal), no 0 or -1, no %job, no name. *)
+var
+  i, Pid, Pids: Integer;
+  W: string;
+begin
+  Result := False;
+  Why := '';
+  Pids := 0;
+  for i := 1 to Words.Count - 1 do
+    if Globs[i] then begin Why := '"' + Words[i] + '" is a pattern'; Exit; end;
+  i := 1;
+  if i < Words.Count then
+  begin
+    W := Words[i];
+    if (W = '-l') or (W = '-L') then Exit(True);   { lists signal names }
+    if (W = '-s') or (W = '-n') then
+    begin
+      if i + 1 >= Words.Count then begin Why := 'a signal option has no signal'; Exit; end;
+      Inc(i, 2);
+    end
+    else if (W <> '--') and (Length(W) >= 2) and (W[1] = '-') then
+      Inc(i);   { -9, -TERM, -SIGKILL }
+  end;
+  if (i < Words.Count) and (Words[i] = '--') then Inc(i);
+  while i < Words.Count do
+  begin
+    W := Words[i];
+    Pid := StrToIntDef(W, -1);
+    if (Pid <= 1) or (W[1] = '-') or (W[1] = '+') then
+    begin
+      Why := '"' + W + '" is not a process id (a process group, %job or name is not taken)';
+      Exit;
+    end;
+    if (not Assigned(GShellOwnedPid)) or not GShellOwnedPid(Pid) then
+    begin
+      Why := 'process ' + W + ' was not started by this agent''s shell';
+      Exit;
+    end;
+    Inc(Pids);
+    Inc(i);
+  end;
+  if Pids = 0 then begin Why := 'it names no process id'; Exit; end;
+  Result := True;
+end;
+
+(* Whether Cmd can run a command somewhere else than where it starts: a
+   cd, pushd, popd or chdir anywhere in it (a later loop pass, a subshell
+   or a function runs after it too), or a script sourced into the shell,
+   which may cd. A chmod in such a command is not allowed: its relative
+   paths were checked against the start directory. *)
+function CommandMayChangeDir(const Cmd: string; const Segs: TSegRanges): Boolean;
+const
+  WordChars = ['a'..'z', 'A'..'Z', '0'..'9', '_', '-'];
+var
+  i, St: Integer;
+  T, Seg: string;
+begin
+  Result := True;
+  i := 1;
+  while i <= Length(Cmd) do
+  begin
+    if CharInSet(Cmd[i], WordChars) then
+    begin
+      St := i;
+      while (i <= Length(Cmd)) and CharInSet(Cmd[i], WordChars) do Inc(i);
+      T := LowerCase(Copy(Cmd, St, i - St));
+      if (T = 'cd') or (T = 'pushd') or (T = 'popd') or (T = 'chdir') or
+         (T = 'source') then Exit;
+    end
+    else
+      Inc(i);
+  end;
+  for i := 0 to High(Segs) do
+  begin
+    Seg := TrimLeft(Copy(Cmd, Segs[i].Start, Segs[i].Len));
+    if (Seg = '.') or (Copy(Seg, 1, 2) = '. ') or (Copy(Seg, 1, 2) = '.'#9) then Exit;
+  end;
+  Result := False;
+end;
+
+(* Cmd with each simple command that is an allowed chmod or kill blanked
+   out, for the forbidden-token check; the rest of the rules still read
+   all of Cmd. Why: why the last chmod or kill in it was not allowed ('' if
+   none was refused). *)
+function BlankAllowedCommands(const Cmd: string; out Why, Which: string): string;
+var
+  Segs: TSegRanges;
+  i, j: Integer;
+  Seg, W0, W: string;
+  Words: TStringList;
+  Globs: TBits;
+  Ok: Boolean;
+begin
+  Result := Cmd;
+  Why := '';
+  Which := '';
+  if (Pos('chmod', Cmd) = 0) and (Pos('kill', Cmd) = 0) then Exit;
+  if not ShellCommandSegments(Cmd, Segs) then Exit;
+  for i := 0 to High(Segs) do
+  begin
+    Seg := Copy(Cmd, Segs[i].Start, Segs[i].Len);
+    Words := TStringList.Create;
+    Globs := nil;
+    try
+      if not SimpleCommandWords(Seg, Words, Globs, W) then
+      begin
+        if (Pos('chmod', Seg) > 0) or (Pos('kill', Seg) > 0) then
+        begin
+          Why := W;
+          if Pos('chmod', Seg) > 0 then Which := 'chmod' else Which := 'kill';
+        end;
+        Continue;
+      end;
+      if Words.Count = 0 then Continue;
+      W0 := Words[0];
+      if (W0 = 'chmod') and CommandMayChangeDir(Cmd, Segs) then
+      begin
+        Ok := False;
+        W := 'the command changes directory (cd, pushd, popd, source) as well, so ' +
+             'its paths cannot be checked: run chmod in a command of its own, with ' +
+             'the cwd argument for the directory';
+      end
+      else if W0 = 'chmod' then Ok := ChmodAllowed(Words, Globs, W)
+      else if W0 = 'kill' then Ok := KillAllowed(Words, Globs, W)
+      else Continue;
+      if Ok then
+      begin
+        for j := Segs[i].Start to Segs[i].Start + Segs[i].Len - 1 do
+          Result[j] := ' ';
+      end
+      else
+      begin
+        Why := W;
+        Which := W0;
+      end;
+    finally
+      Globs.Free;
+      Words.Free;
+    end;
+  end;
+end;
+
+(* The refusal of a chmod or kill-family word, saying what IS allowed. *)
+function ProcessOrModeRefusal(const Hit, Why, Which: string): string;
+var
+  Detail: string;
+begin
+  Detail := '';
+  if (Why <> '') and (Which = Hit) then Detail := ' (here: ' + Why + ')';
+  if Hit = 'chmod' then
+    Result := 'refused: command contains forbidden token "chmod" (built-in shell ' +
+      'denylist). chmod is allowed as a command of its own (not after sudo, xargs, ' +
+      'find -exec, env ...) on files inside the workspace "' + CurrentWorkspace +
+      '", with a mode that sets no setuid/setgid bit: e.g. `chmod +x run.sh` or ' +
+      '`chmod -R u+w build`' + Detail + '.'
+  else
+    Result := 'refused: command contains forbidden token "' + Hit + '" (built-in ' +
+      'shell denylist). Only processes this agent started can be stopped: call ' +
+      'shell_processes {"action":"list"} to see them (shell_exec and shell_background ' +
+      'commands and everything they launched, servers run with & included), then ' +
+      'shell_processes {"action":"stop","pid":N} or {"action":"stop","match":"php -S"} ' +
+      '(the pkill -f of it); spawn_cancel stops a shell_background job by its handle. ' +
+      '`kill <pid>` with a literal pid of one of them also works as a command of its ' +
+      'own' + Detail + '.';
 end;
 
 { The workspace restriction's checks on a command: the cd family, absolute
@@ -2867,10 +3657,12 @@ begin
 end;
 
 function CheckShellText(const Cmd, BacktickInput: string; out Reason: string;
-                        PowerShell, SkipTextRules: Boolean): Boolean;
+                        PowerShell, SkipTextRules: Boolean;
+                        AnsiCDone: Boolean = False): Boolean;
 var
-  Hit, Path: string;
+  Hit, Path, Decoded, Why, Which: string;
   HitPos: Integer;
+  AnsiC: Boolean;
 begin
   Reason := '';
   if Trim(Cmd) = '' then
@@ -2881,8 +3673,30 @@ begin
 
   if GPolicy.ShellDenyEnabled then
   begin
-    if MatchesAnyTokenForbid(Cmd, Hit) then
+    (* $'...' is read as what it decodes to: `$'a\nb'` is an argument with a
+       newline in it, `$'\x72\x6d' -rf x` is rm. The command as decoded goes
+       through every rule here, and the command as written through every
+       rule but the blunt $' one. One that cannot be decoded is refused by
+       that rule as before. PowerShell keeps the blunt rule. *)
+    AnsiC := AnsiCDone;
+    if (not PowerShell) and (not AnsiCDone) and (Pos('$''', Cmd) > 0) and
+       DecodeAnsiCQuoting(Cmd, Decoded) then
     begin
+      AnsiC := True;
+      if (Decoded <> Cmd) and
+         not CheckShellText(Decoded, Decoded, Reason, False, SkipTextRules, True) then
+      begin
+        Reason := Reason + ' (read with its $''...'' quoting decoded)';
+        Exit(False);
+      end;
+    end;
+    if MatchesAnyTokenForbid(BlankAllowedCommands(Cmd, Why, Which), Hit) then
+    begin
+      if (Hit = 'chmod') or (Hit = 'kill') or (Hit = 'pkill') or (Hit = 'killall') then
+      begin
+        Reason := ProcessOrModeRefusal(Hit, Why, Which);
+        Exit(False);
+      end;
       Reason := 'refused: command contains forbidden token "' + Hit +
                 '" (built-in shell denylist; toggle off via sandbox.shell_deny_enabled=false ' +
                 'in config.json -- strongly discouraged). Rewrite without "' + Hit + '". ' +
@@ -2895,7 +3709,8 @@ begin
                 'write_file / append_file / edit_file / find_files / grep_files.';
       Exit(False);
     end;
-    if MatchesAnySubstring(Cmd, BacktickInput, Hit, HitPos, PowerShell, SkipTextRules) then
+    if MatchesAnySubstring(Cmd, BacktickInput, Hit, HitPos, PowerShell, SkipTextRules,
+                           AnsiC) then
     begin
       (* Wording only: bash arithmetic $((...)) is refused by the "$(" rule
          and was called command substitution, which it is not. *)

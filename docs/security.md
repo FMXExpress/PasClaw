@@ -108,6 +108,20 @@ On unless `shell_deny_enabled: false`. It reads shell commands and shell scripts
 
 `sudo`, `su`, `rm`, `chmod`, `chown`, `pkill`, `killall`, `kill`, `shutdown`, `reboot`, `poweroff`, `halt`, `eval`, `mkfs`, `diskpart`.
 
+Three of them have narrow exceptions, for the development work a model is asked to do (`src/tests/shell_process_rules_tests.pas` holds every allowed and refused case):
+
+- **`chmod`** on files inside the workspace: `chmod +x run.sh`, `chmod -R u+w build`, `chmod 755 *.sh`. Only as a command of its own (not after `sudo`, `xargs`, `find -exec`, `env`, or inside `sh -c "..."`), with literal file names (no `$VAR`, `~` or substitution; a `*` / `?` pattern is expanded and every match checked), a mode that sets no setuid or setgid bit (`u+s`, `g+s`, `4755`, `2755` are refused; the sticky bit is fine), the options `-R` `-v` `-c` `-f` only (wherever they stand before a `--`: `chmod 755 f --reference=x` is refused), not in a command that changes directory anywhere (`cd`, `pushd`, `popd`, `chdir`, `source` or `.`: `cd /tmp && chmod 777 x` would run where the check did not look), and every path resolved through symlinks first: a link in the workspace that leads out is outside. A relative path is read against the command's `cwd`. Output redirected only to `/dev/null` or the other stream. Anything else is refused as before, and the refusal says what would pass.
+- **`kill`** of a process the agent started: `kill 4242`, `kill -TERM 4242`, `kill -0 4242`, with literal pids only: the signal (`-SIG`, `-s SIG`, `-n N`) only in the first place, then an optional `--`, then pids above 1, so `kill -TERM -12345 4242` (a process group) is refused. A process counts as the agent's when it was started by this PasClaw process through `shell_exec`, `shell_background` or `execute_code` (they carry `PASCLAW_AGENT_PROC=<id>` in their environment, which is how one that left the shell's tree with `(cmd &)` or `setsid` is still found; `shell_background` jobs are also noted by pid, for systems without `/proc`). `kill -1`, `kill -- -<pgid>`, `kill %1`, `kill $PID`, `kill $(pgrep ...)` and `xargs kill` stay refused. **`pkill` and `killall` stay refused**: they match by name, and the name is everyone's. The refusal points to `shell_processes`.
+- **`$'...'`** (ANSI-C quoting) is decoded the way bash decodes it, and the decoded command is what is checked: `curl --data-urlencode $'a=Red\nBlue'` runs, `$'\x72\x6d' -rf x` is refused as `rm`, and a decoded backtick, `$(`, `| sh` or `sudo` is refused like the plain one. `$'` inside other quotes with no backslash before the next quote is text (`grep -v '^$'`); one with a backslash after it, or a `$'` left open, cannot be decoded safely and is refused as before.
+
+### The agent's processes: `shell_processes`
+
+`shell_processes` lists the processes the agent started (`{"action":"list"}`: pid, parent, command line) and stops one or all of them (`{"action":"stop","pid":4242}`, `{"action":"stop","match":"php -S"}` for every one whose command line has that text): the process and every descendant are taken first, then each gets SIGTERM, children first, and whatever is left after up to 2 s gets SIGKILL (so `sh -c 'sleep 60 & wait'` does not leave its sleep behind when the `sh` dies first). It can stop nothing else: a pid that is not one of the agent's is refused. What the agent starts in the background -- a `shell_background` job, or a dev server left running with `&` -- **is kept across turns and sessions** (a server started in one turn is used by the next), and **is stopped when the gateway (or `pasclaw serve`) stops**, however it was started. A `shell_background` job is still bounded by its own timeout. With the Docker backend the processes are in the container, and these tools do not reach them.
+
+### Descriptors a command inherits
+
+A command the agent runs inherits stdin, stdout and stderr and nothing else. Before PasClaw starts a program it closes every other descriptor in the child (Linux `close_range`, else each up to the descriptor limit), and the gateway's listening and client sockets are marked close-on-exec (POSIX) or not inheritable (Windows). Before, a `php -S` started by `shell_exec` held the gateway's listening socket, so a restarted gateway could not listen on its own port while the server ran.
+
 ### Windows tokens
 
 `del`, `erase`, `rd`, `rmdir`, `format`, `attrib`, `takeown`, `icacls`, `runas`.
@@ -118,7 +132,7 @@ On unless `shell_deny_enabled: false`. It reads shell commands and shell scripts
 
 ### Substrings
 
-`dd if=`, `:(){:|`, `<<EOF`, `$( )`, `${ }`, backticks, `| sh`, `| bash`, `apt install/remove/purge`, `yum install/remove`, `dnf install/remove`, `npm install -g`, `pip install --user`, `docker run/exec`, `git push`, `git force`, `format c:`.
+`dd if=`, `:(){:|`, `<<EOF`, `$( )`, `${ }`, `$'` (when it cannot be decoded: see above), backticks, `| sh`, `| bash`, `apt install/remove/purge`, `yum install/remove`, `dnf install/remove`, `npm install -g`, `pip install --user`, `docker run/exec`, `git push`, `git force`, `format c:`.
 
 A pipe into `sh` / `bash` (also `/bin/sh`, `/bin/bash`, `.exe`) is matched as a whole word, so `a|shuf` or the `|shoot` of a regex alternation is not one; `dd if=`, `sed -i`, `truncate -s`, `apt …`, `git push/force`, `del /f|/q|/s`, `rd /s` and `format c:` are matched from the start of a word (`add if=`, `used -i` pass; `gdd`, `gsed`, `$1dd` do not). Quoted text is always read. Details in [tools.md](tools.md#shell_exec).
 

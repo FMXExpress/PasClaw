@@ -374,7 +374,7 @@ begin
   else if (N = 'grep_files') or (N = 'find_files') or (N = 'tool_search') or
           (Pos('_search', N) > 0) or (N = 'code_catalog') then
     Result := 'search'
-  else if (N = 'shell_exec') or (N = 'shell_background') or
+  else if (N = 'shell_exec') or (N = 'shell_background') or (N = 'shell_processes') or
           (N = 'execute_code') or (N = 'delphi_build') or (N = 'db_execute') or
           (N = 'db_query') or (Pos('worktree_', N) = 1) then
     Result := 'execute'

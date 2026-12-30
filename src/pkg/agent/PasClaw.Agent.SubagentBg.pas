@@ -718,6 +718,7 @@ uses
   PasClaw.Logger,
   PasClaw.Platform,            { TStdioProcess, the output cap, the shell timeout }
   PasClaw.Tools.Sandbox,       { ShellAllowed + cwd rules for shell jobs }
+  PasClaw.Shell.Procs,         { the agent's processes: tagged, remembered }
   PasClaw.Shell.Backend,       { non-local backends run shell jobs through Exec }
   PasClaw.Desktop.Events,      { PublishRaw: background_done for the web UI }
   PasClaw.Tools.Worktree,      { EnsureWorktree -- spawn_background(worktree:"<branch>") }
@@ -1361,6 +1362,7 @@ var
   Bytes: TBytes;
   SpawnCmd: string;
   SpawnEnv: TStrings;
+  AgentEnv: TStringList;
   ExecRun: TExecuteCodeRun;
 
   procedure KillTree;
@@ -1430,13 +1432,23 @@ begin
           points its `tool` calls at the run's RPC server }
         if FSpawnCmd <> '' then SpawnCmd := FSpawnCmd else SpawnCmd := FCommand;
         if FExecRun <> nil then SpawnEnv := FExecRun.Env else SpawnEnv := nil;
-        {$IFDEF MSWINDOWS}
-        Args.Add('/C'); Args.Add(SpawnCmd);
-        Spawned := P.Spawn('cmd.exe', Args, {MergeStderr=}True, FWorkDir, SpawnEnv);
-        {$ELSE}
-        Args.Add('-c'); Args.Add(SpawnCmd);
-        Spawned := P.Spawn('/bin/sh', Args, {MergeStderr=}True, FWorkDir, SpawnEnv);
-        {$ENDIF}
+        { tagged as the agent's, and everything it starts with it
+          (PasClaw.Shell.Procs: shell_processes, gateway shutdown) }
+        AgentEnv := TStringList.Create;
+        try
+          if SpawnEnv <> nil then AgentEnv.AddStrings(SpawnEnv);
+          WithAgentProcEnv(AgentEnv);
+          {$IFDEF MSWINDOWS}
+          Args.Add('/C'); Args.Add(SpawnCmd);
+          Spawned := P.Spawn('cmd.exe', Args, {MergeStderr=}True, FWorkDir, AgentEnv);
+          {$ELSE}
+          Args.Add('-c'); Args.Add(SpawnCmd);
+          Spawned := P.Spawn('/bin/sh', Args, {MergeStderr=}True, FWorkDir, AgentEnv);
+          {$ENDIF}
+        finally
+          AgentEnv.Free;
+        end;
+        if Spawned then NoteAgentProcess(P.ProcessId);
       end;
       if Cancelled then
         Out_ := 'cancelled before the command started'
@@ -3156,7 +3168,14 @@ begin
   ErrMsg := '';
   Cmd := ParseArgStr(ArgsJSON, 'command');
   if Cmd = '' then begin ErrMsg := 'shell_background: command required'; Exit; end;
-  if not ShellAllowed(Cmd, Reason) then begin ErrMsg := Reason; Exit; end;
+  { a chmod's relative paths are read against the cwd it will run in }
+  ReqDir := Trim(ParseArgStr(ArgsJSON, 'cwd'));
+  if ReqDir <> '' then SetShellCheckDir(ResolveWorkspacePath(ReqDir));
+  try
+    if not ShellAllowed(Cmd, Reason) then begin ErrMsg := Reason; Exit; end;
+  finally
+    SetShellCheckDir('');
+  end;
 
   { Same cwd rules as shell_exec: the workspace by default; an explicit cwd
     must exist and, under restriction, sit inside the workspace. }

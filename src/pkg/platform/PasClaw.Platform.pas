@@ -266,6 +266,46 @@ function  EffectiveShellTimeoutMs: Integer;
    pipe closes and the caller is never left hanging. *)
 procedure TerminateProcessTree(Pid: Integer);
 
+(* Keep a long-lived handle -- a listening or accepted socket, a log
+   file, a database -- out of every program PasClaw starts.
+
+   A child inherits every descriptor that is not close-on-exec, and keeps
+   it as long as it runs. A `php -S` the agent started through shell_exec
+   held the gateway's listening socket (fd 3) after the gateway had
+   exited, so the next `pasclaw gateway` on that port failed with
+   "already serving". POSIX: FD_CLOEXEC. Windows: the handle is made
+   non-inheritable (SetHandleInformation), since sockets are inheritable
+   there by default. Best effort: an invalid handle is ignored. A no-op
+   on Delphi POSIX and FreePascalOS.
+
+   On FPC POSIX every child PasClaw spawns (shell_exec, shell_background,
+   MCP servers, execute_code ...) also closes every descriptor above 2
+   between fork and exec, so a descriptor nobody marked -- one Indy or
+   SQLite opened, a sibling child's pipe -- does not get through either. *)
+procedure SetHandleNoInherit(Handle: NativeUInt);
+
+(* The processes whose environment holds the line NameEqValue
+   ('NAME=value'), from /proc: what PasClaw.Shell.Procs uses to find
+   every process an agent's shell started, those that left the shell's
+   tree (`cmd &` in a subshell) included. False when there is no /proc
+   to read (macOS, the BSDs, Windows); Pids is then left as it was. *)
+function ProcessesWithEnvLine(const NameEqValue: string; Pids: TList): Boolean;
+
+{ A process's command line, its arguments joined with spaces, from /proc;
+  '' when it cannot be read (gone, another user's, no /proc). }
+function ProcessCommandLine(Pid: Integer): string;
+
+{ A process's parent pid from /proc (0 when unknown), and whether it is a
+  zombie -- exited and not yet reaped, so nothing to stop. }
+function ProcessParentPidOf(Pid: Integer): Integer;
+function ProcessIsZombie(Pid: Integer): Boolean;
+
+(* Pid and its descendants as they are now (/proc, else ps), parents
+   before children; on Windows and FreePascalOS Pid alone. Taken before a
+   stop signals anything, so a child its parent's death hands to init is
+   still known. *)
+procedure ProcessTreeOf(Pid: Integer; Tree: TList);
+
 { The procfs mount TerminateProcessTree reads the process table from.
   '/proc' in production; a test points it at a path that does not exist
   to exercise the `ps` fallback -- the path macOS and the BSDs take --
@@ -320,7 +360,8 @@ uses
   {$IFDEF FPC}
     Process
     {$IFDEF MSWINDOWS}, Windows {$ELSE}
-    {$IFDEF FREEPASCALOS}, PasClaw.Platform.FreePascalOS {$ELSE}, BaseUnix {$ENDIF}
+    {$IFDEF FREEPASCALOS}, PasClaw.Platform.FreePascalOS {$ELSE}, BaseUnix
+      {$IFDEF LINUX}, Syscall {$ENDIF} {$ENDIF}
     {$ENDIF}
                                            { Windows: GetOEMCP +
                                              MultiByteToWideChar for the
@@ -587,6 +628,63 @@ begin
   {$ENDIF}
 end;
 
+function ProcessesWithEnvLine(const NameEqValue: string; Pids: TList): Boolean;
+var
+  SR: TSearchRec;
+  Pid, Self_: Integer;
+  Env, Want: string;
+begin
+  Result := False;
+  if NameEqValue = '' then Exit;
+  if ReadProcFile(GProcFSRoot + '/self/stat') = '' then Exit;
+  Result := True;
+  Self_ := CurrentPid;
+  Want := #0 + NameEqValue + #0;
+  if FindFirst(GProcFSRoot + '/*', faDirectory, SR) <> 0 then Exit;
+  try
+    repeat
+      Pid := StrToIntDef(SR.Name, 0);
+      if (Pid <= 1) or (Pid = Self_) then Continue;
+      Env := ReadProcFile(GProcFSRoot + '/' + SR.Name + '/environ');
+      if Env = '' then Continue;
+      if Pos(Want, #0 + Env + #0) > 0 then
+        Pids.Add(Pointer(NativeInt(Pid)));
+    until FindNext(SR) <> 0;
+  finally
+    SysUtils.FindClose(SR);
+  end;
+end;
+
+function ProcessCommandLine(Pid: Integer): string;
+var
+  i: Integer;
+begin
+  Result := ReadProcFile(GProcFSRoot + '/' + IntToStr(Pid) + '/cmdline');
+  for i := 1 to Length(Result) do
+    if Result[i] = #0 then Result[i] := ' ';
+  Result := Trim(Result);
+end;
+
+function ProcessParentPidOf(Pid: Integer): Integer;
+begin
+  if not ProcParentPid(Pid, Result) then Result := 0;
+end;
+
+function ProcessIsZombie(Pid: Integer): Boolean;
+var
+  S: string;
+  i: Integer;
+begin
+  Result := False;
+  S := ReadProcFile(GProcFSRoot + '/' + IntToStr(Pid) + '/stat');
+  for i := Length(S) downto 1 do
+    if S[i] = ')' then
+    begin
+      Result := Copy(S, i + 2, 1) = 'Z';
+      Exit;
+    end;
+end;
+
 (* (pid, ppid) for every process this user can see, from whichever
    source the system has.
 
@@ -740,7 +838,78 @@ begin
     Pids.Free;
   end;
 end;
+{$ELSE}
+{ No /proc here: nothing to find by environment, no command line to read. }
+function ProcessesWithEnvLine(const NameEqValue: string; Pids: TList): Boolean;
+begin
+  Result := False;
+end;
+
+function ProcessCommandLine(Pid: Integer): string;
+begin
+  Result := '';
+end;
+
+function ProcessParentPidOf(Pid: Integer): Integer;
+begin
+  Result := 0;
+end;
+
+function ProcessIsZombie(Pid: Integer): Boolean;
+begin
+  Result := False;
+end;
+{$ENDIF}{$ELSE}
+function ProcessesWithEnvLine(const NameEqValue: string; Pids: TList): Boolean;
+begin
+  Result := False;
+end;
+
+function ProcessCommandLine(Pid: Integer): string;
+begin
+  Result := '';
+end;
+
+function ProcessParentPidOf(Pid: Integer): Integer;
+begin
+  Result := 0;
+end;
+
+function ProcessIsZombie(Pid: Integer): Boolean;
+begin
+  Result := False;
+end;
+{$ENDIF}
+
+procedure ProcessTreeOf(Pid: Integer; Tree: TList);
+begin
+  {$IFNDEF MSWINDOWS}{$IFNDEF FREEPASCALOS}
+  CollectTree(Pid, Tree);
+  {$ELSE}
+  Tree.Add(Pointer(NativeInt(Pid)));
+  {$ENDIF}{$ELSE}
+  Tree.Add(Pointer(NativeInt(Pid)));
+  {$ENDIF}
+end;
+
+procedure SetHandleNoInherit(Handle: NativeUInt);
+{$IFDEF FPC}{$IFDEF UNIX}
+const
+  FD_CLOEXEC_ = 1;   { the same value on Linux, macOS and the BSDs }
+var
+  Flags: cint;
 {$ENDIF}{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  if (Handle = 0) or (Handle = NativeUInt(not NativeUInt(0))) then Exit;
+  SetHandleInformation(THandle(Handle), HANDLE_FLAG_INHERIT, 0);
+  {$ELSE}{$IFDEF FPC}{$IFDEF UNIX}
+  if Handle > NativeUInt(High(cint)) then Exit;
+  Flags := fpFcntl(cint(Handle), F_GETFD);
+  if Flags < 0 then Exit;
+  fpFcntl(cint(Handle), F_SETFD, Flags or FD_CLOEXEC_);
+  {$ENDIF}{$ENDIF}{$ENDIF}
+end;
 
 procedure TerminateProcessTree(Pid: Integer);
 {$IFNDEF MSWINDOWS}{$IFNDEF FREEPASCALOS}
@@ -900,6 +1069,50 @@ end;
 type
   TInternalProcess = Process.TProcess;
 
+{$IFDEF UNIX}{$IFNDEF FREEPASCALOS}
+type
+  (* Runs in the child between fork and exec (TProcess.OnForkEvent, after
+     its pipes are on 0, 1 and 2): closes every other descriptor, so the
+     program gets nothing of PasClaw's but its stdio -- not the gateway's
+     listening socket, a client connection, a log file, a database, or a
+     pipe of another child started at the same moment. See
+     SetHandleNoInherit. Only close(2) and close_range(2) here: the child
+     of a multi-threaded process may call nothing that takes a lock. *)
+  TChildFdCloser = class
+    procedure CloseInherited(Sender: TObject);
+  end;
+
+procedure TChildFdCloser.CloseInherited(Sender: TObject);
+const
+  CloseRangeNr = 436;   { close_range(2), Linux 5.9+, one number on every arch }
+var
+  Fd, Top: cint;
+  Lim: TRLimit;
+begin
+  {$IFDEF LINUX}
+  if Do_SysCall(CloseRangeNr, 3, TSysParam(High(LongWord)), 0) = 0 then Exit;
+  {$ENDIF}
+  Top := 4096;
+  if fpGetRLimit(RLIMIT_NOFILE, @Lim) = 0 then
+    if (Lim.rlim_cur > 0) and (Lim.rlim_cur < 65536) then Top := cint(Lim.rlim_cur)
+    else if Lim.rlim_cur >= 65536 then Top := 65536;
+  for Fd := 3 to Top - 1 do fpClose(Fd);
+end;
+
+var
+  GChildFdCloser: TChildFdCloser = nil;
+{$ENDIF}{$ENDIF}
+
+{ Every TProcess this unit starts, made here so none is missed. }
+function NewInternalProcess: TInternalProcess;
+begin
+  Result := TInternalProcess.Create(nil);
+  {$IFDEF UNIX}{$IFNDEF FREEPASCALOS}
+  if GChildFdCloser = nil then GChildFdCloser := TChildFdCloser.Create;
+  Result.OnForkEvent := GChildFdCloser.CloseInherited;
+  {$ENDIF}{$ENDIF}
+end;
+
 constructor TStdioProcess.Create;
 begin
   inherited Create;
@@ -923,7 +1136,7 @@ var
   Nm: string;
 begin
   if FStarted then Exit(False);
-  P := TInternalProcess.Create(nil);
+  P := NewInternalProcess;
   (* A cmd.exe /C command keeps its quotes as written; see
      CmdExeCommandLine and the same workaround in RunOneShotWithEnv. *)
   {$IFDEF MSWINDOWS}
@@ -1070,7 +1283,7 @@ var
 begin
   Result := -1;
   Output := '';
-  P := TInternalProcess.Create(nil);
+  P := NewInternalProcess;
   M := TMemoryStream.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1200,7 +1413,7 @@ var
 begin
   Result := -1;
   Output := '';
-  P := TInternalProcess.Create(nil);
+  P := NewInternalProcess;
   M := TMemoryStream.Create;
   EnvList := TStringList.Create;
   try

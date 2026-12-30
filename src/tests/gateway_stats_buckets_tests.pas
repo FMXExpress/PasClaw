@@ -37,6 +37,7 @@ uses
   PasClaw.Config,
   PasClaw.Providers.Types,
   PasClaw.Session.Store,
+  PasClaw.Tools.ToolLoop,
   PasClaw.Gateway.Server;
 
 procedure Fail_(const Msg: string);
@@ -297,6 +298,99 @@ begin
              'raw user string never appears in the session id');
 end;
 
+procedure TestNamedSessionTurnCountsInItsSession;
+(* A turn on a named session (X-PasClaw-Session: an attached `pasclaw
+   agent --attach --session X`, the web UI) is counted in X, and no stats
+   bucket appears. Seen in a real run: the transcript went into X and the
+   tokens into a separate, empty _gateway_v1_chat_completions_<model>-<hash>
+   file, X's own totals stuck at its last local turn. A turn on no
+   session still goes to the bucket, and each is counted once. *)
+const
+  Sid = 'stats-follow-session';
+var
+  Cfg: TConfig;
+  Loop: TToolLoopResult;
+  S: TSession;
+  Bucket: string;
+begin
+  Bucket := '_gateway_v1_chat_completions_anthropic-m-1-test';
+  if FileExists(SessionPath(Sid)) then DeleteFile(SessionPath(Sid));
+  if FileExists(SessionPath(Bucket)) then DeleteFile(SessionPath(Bucket));
+
+  Cfg := TConfig.Create;
+  try
+    Cfg.StatsCollectionEnabled := True;
+    SetLength(Cfg.Providers, 0);
+    SetLength(Cfg.Fallbacks, 0);
+
+    { the session already has a local turn on its books }
+    S := TSession.Create(Sid);
+    try
+      AccumulateTurnStats(S.Meta, 10, 5, 0, 0, 0, 0);
+      S.Save;
+    finally
+      S.Free;
+    end;
+
+    Loop := Default(TToolLoopResult);
+    Loop.Content := 'done';
+    Loop.TotalUsage.InputTokens := 1000;
+    Loop.TotalUsage.OutputTokens := 200;
+    Loop.TotalUsage.CacheReadTokens := 300;
+    Loop.TotalUsage.CacheCreatedTokens := 40;
+    Loop.ToolCallsDispatched := 7;
+    RecordGatewayTurn(Cfg, Sid, '(gateway: /v1/chat/completions)', Bucket,
+                      '(gateway: /v1/chat/completions m-1)', 'anthropic', 'm-1', Loop);
+
+    AssertFalse(FileExists(SessionPath(Bucket)),
+                'a turn on a named session leaves no stats bucket behind');
+    S := TSession.Create(Sid);
+    try
+      AssertEqInt(S.Meta.Stats.InputTokens, 1010, 'input tokens land in the named session');
+      AssertEqInt(S.Meta.Stats.OutputTokens, 205, 'output tokens land in the named session');
+      AssertEqInt(S.Meta.Stats.CacheReadTokens, 300, 'cache reads land in the named session');
+      AssertEqInt(S.Meta.Stats.CacheCreatedTokens, 40, 'cache writes land in the named session');
+      AssertEqInt(S.Meta.Stats.Turns, 2, 'the gateway turn adds to the local one');
+      AssertEqInt(S.Meta.Stats.ToolCalls, 7, 'tool calls land in the named session');
+      AssertEqStr(S.Meta.Model, 'm-1', 'the session names the model the turn ran on');
+    finally
+      S.Free;
+    end;
+
+    { no session: the bucket, as before, and the session is untouched }
+    RecordGatewayTurn(Cfg, '', '(gateway: /v1/chat/completions)', Bucket,
+                      '(gateway: /v1/chat/completions m-1)', 'anthropic', 'm-1', Loop);
+    AssertTrue(FileExists(SessionPath(Bucket)), 'a turn on no session is counted in the bucket');
+    S := TSession.Create(Bucket);
+    try
+      AssertEqInt(S.Meta.Stats.InputTokens, 1000, 'bucket: one turn''s input tokens');
+      AssertEqInt(S.Meta.Stats.Turns, 1, 'bucket: one turn');
+      AssertEqInt(Length(S.Messages), 0, 'bucket: counters, no transcript');
+    finally
+      S.Free;
+    end;
+    S := TSession.Create(Sid);
+    try
+      AssertEqInt(S.Meta.Stats.Turns, 2, 'a stateless turn does not touch the named session');
+    finally
+      S.Free;
+    end;
+
+    { an unsafe id is no session: the bucket gets it, no file is minted }
+    RecordGatewayTurn(Cfg, '../evil', 't', Bucket, 'b', 'anthropic', 'm-1', Loop);
+    S := TSession.Create(Bucket);
+    try
+      AssertEqInt(S.Meta.Stats.Turns, 2, 'an unsafe session id falls back to the bucket');
+    finally
+      S.Free;
+    end;
+  finally
+    Cfg.Free;
+    if FileExists(SessionPath(Sid)) then DeleteFile(SessionPath(Sid));
+    if FileExists(SessionPath(Bucket)) then DeleteFile(SessionPath(Bucket));
+  end;
+end;
+
 procedure TestStaleStatsAnswerIsNotCached;
 var
   Body: string;
@@ -338,5 +432,6 @@ begin
   TestRawHelperAccumulatesPassthroughTraffic;
   TestRawHelperRespectsStatsFlag;
   TestSessionFromUserField;
+  TestNamedSessionTurnCountsInItsSession;
   WriteLn('gateway_stats_buckets_tests: OK');
 end.

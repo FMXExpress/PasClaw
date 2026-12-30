@@ -715,7 +715,7 @@ Returns a 5-second-cached aggregate of per-session counters when `stats_collecti
 
 `sessions` counts the saved conversations and endpoint buckets read; a `by_provider` / `by_model` row's `tokens` is input plus output.
 
-Gateway-side stateless API calls (`/v1/chat`, `/v1/chat/completions`, `/v1/responses`) accumulate into per-endpoint synthetic session files (`_gateway_v1_chat.json`, `_gateway_v1_chat_completions.json`, `_gateway_v1_responses.json`) so calls driven through the web UI chat or any other OpenAI/Anthropic-compatible client also show up. Each endpoint gets one bucket regardless of model — `Meta.Model` tracks the most recent request's model. Concurrent gateway requests serialise the bucket update through a single critical section.
+Gateway-side stateless API calls (`/v1/chat`, `/v1/chat/completions`, `/v1/responses`) accumulate into per-endpoint synthetic session files (`_gateway_v1_chat.json`, `_gateway_v1_chat_completions.json`, `_gateway_v1_responses.json`) so calls driven through the web UI chat or any other OpenAI/Anthropic-compatible client also show up. Each endpoint gets one bucket regardless of model — `Meta.Model` tracks the most recent request's model. Concurrent gateway requests serialise the bucket update through a single critical section. A request that names a session (`X-PasClaw-Session`, a `session_id` field, or `agent --attach`) is not stateless: its tokens, turns and tool calls are counted in that session's own file, beside its transcript, and no bucket is created for it. (Before, such a turn's transcript went to the session and its counters to a stray `_gateway_v1_chat_completions_<model>-<hash>.json` bucket, so the session's Stats showed nothing.)
 
 ### `POST /v1/stats/reset`
 
@@ -864,7 +864,7 @@ When OpenTelemetry is enabled (`diagnostics.otel.enabled` or `OTEL_EXPORTER_OTLP
 curl http://127.0.0.1:8088/v1/health         # 200 OK + JSON
 ```
 
-Press Ctrl-C (or send SIGTERM) to stop. The server tears down all active SSE streams cleanly, removes its run file and stops its channels before exiting. With `--telegram` the stop takes effect once the bot's current long-poll returns (up to about 25 s); a second Ctrl-C kills the process at once, on Windows as on Unix.
+Press Ctrl-C, or send SIGTERM or SIGHUP, to stop: one signal is enough. The server tears down all active SSE streams cleanly, removes its run file, stops the processes the agent started (servers left running by `shell_exec` or `shell_background`; see [Security § The agent's processes](./security.md#the-agents-processes-shell_processes)) and stops its channels before exiting, with exit code 0. A stop that cannot finish -- a turn still waiting on its model -- is cut short after 10 s (`PASCLAW_STOP_GRACE_SEC` changes it) with `gateway: still stopping after N s ... exiting now`, so the port is free for the next start. SIGHUP is left alone when the gateway was started with it ignored (`nohup`). A SIGINT / SIGTERM / SIGHUP blocked by the parent that started the gateway is unblocked at start (before, a gateway started from such a parent ignored SIGTERM). With `--telegram` the stop takes effect once the bot's current long-poll returns (up to about 25 s); a second Ctrl-C kills the process at once, on Windows as on Unix.
 
 ## Run file and attached terminals
 

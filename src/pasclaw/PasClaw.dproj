@@ -248,6 +248,7 @@
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.SendMessage.pas"/>
         <DCCReference Include="..\pkg\shell\PasClaw.Shell.Backend.pas"/>
         <DCCReference Include="..\pkg\shell\PasClaw.Shell.Backend.Local.pas"/>
+        <DCCReference Include="..\pkg\shell\PasClaw.Shell.Procs.pas"/>
         <DCCReference Include="..\pkg\shell\PasClaw.Shell.Backend.Docker.pas"/>
         <DCCReference Include="..\pkg\shell\PasClaw.Shell.Backend.Factory.pas"/>
         <DCCReference Include="..\pkg\tools\PasClaw.Tools.WebSearch.pas"/>

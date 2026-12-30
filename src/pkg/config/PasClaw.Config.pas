@@ -4312,8 +4312,14 @@ begin
        MCP companion listener at --mcp-port, plus the /v1/mcp/rpc
        in-main-port path) so operators understand the full exposure.
        Codex P2 on PR #255. *)
+    (* Loopback without a token is the intended default (docs/security.md,
+       Gateway bearer token), so this stays a warning and nothing changes;
+       it only says where a token goes, since the line used to stop at what
+       is exposed and leave the operator to find the setting. *)
     Result := 'gateway: bearer-token auth DISABLED -- no token ' +
-              'configured; ' + NoTokenExposure(BindAddr);
+              'configured; ' + NoTokenExposure(BindAddr) + '. To require one, ' +
+              'set "gateway": {"token": "<secret>"} in config.json or ' +
+              'PASCLAW_GATEWAY_TOKEN=<secret> in the environment';
     Exit;
   end;
 
