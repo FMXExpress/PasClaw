@@ -259,6 +259,14 @@ type
     AllowReadPaths:            array of string;
     AllowWritePaths:           array of string;
     CustomShellDeny:           array of string;
+    (* "protected_paths": globs of files the model's file tools may not
+       change -- write_file, append_file, edit_file, apply_patch (delete and
+       move included) and every other writer that goes through
+       CanWritePath. A pattern with a / matches the path relative to the
+       workspace (or the absolute path, when it starts with /); one without
+       matches the file name anywhere. * stays inside one folder, ** crosses
+       folders, ? is one character. Shell commands are not checked. *)
+    ProtectedPaths:            array of string;
     ShellDenyEnabled:          Boolean;
     BlockPrivateNetworks:      Boolean;
   end;
@@ -1064,6 +1072,19 @@ type
        config.json: max_iterations_wrapup. Applied process-wide through
        SetLimitWrapUpEnabled, like condense_reversible. *)
     MaxIterationsWrapUp: Boolean;
+    (* ON by default: a read_file of lines the turn already showed the model
+       (an earlier read, its own write_file, an edit_file's "now reads"
+       snippet) of a file whose bytes have not changed since gets a short
+       note pointing at that result instead of the text again
+       (PasClaw.Tools.ReadTrack). config.json: repeat_read_skip. Applied
+       process-wide through SetRepeatReadSkipEnabled. *)
+    RepeatReadSkip: Boolean;
+    (* After this many read-only calls in a row in a turn that can write,
+       one note on the tool result, once per turn, asks the model to start
+       writing if it knows enough. Default 10; 0 is off. config.json:
+       read_streak_nudge. Applied process-wide through
+       SetReadStreakNudgeDefault. *)
+    ReadStreakNudge: Integer;
     (* The step limit of one turn: how many model calls it may make.
        0 (the default) keeps each surface's own number -- the gateway 25,
        `pasclaw agent` 8, `pasclaw acp` 50, the TUI 6. 1..MaxIterationsCeiling
@@ -1548,6 +1569,14 @@ function  LoadEffectiveConfig: TConfig;
 procedure SetLimitWrapUpEnabled(AEnabled: Boolean);
 function  LimitWrapUpEnabled: Boolean;
 
+{ The process-wide mirrors of repeat_read_skip and read_streak_nudge, for
+  a tool loop run without an in-memory config. True and 10 until a loaded
+  config says otherwise. }
+procedure SetRepeatReadSkipEnabled(AEnabled: Boolean);
+function  RepeatReadSkipEnabled: Boolean;
+procedure SetReadStreakNudgeDefault(N: Integer);
+function  ReadStreakNudgeDefault: Integer;
+
 const
   { The most max_iterations may ask for. }
   MaxIterationsCeiling = 1000;
@@ -1897,6 +1926,8 @@ begin
   ProviderTimeoutSec := DefaultProviderTimeoutSeconds;
   Thinking             := '';    { "default": the provider decides, as before the key }
   MaxIterationsWrapUp    := True;  { one closing summary call at the step limit }
+  RepeatReadSkip         := True;  { a repeat read of unchanged lines gets a note }
+  ReadStreakNudge        := 10;    { read-only calls in a row before the note }
   MaxIterations          := 0;     { each surface's own default }
   WebFetchEnabled      := True;  { on by default: the tool clearly documents that it returns readable plain text (HTML tags stripped, entities decoded) capped at max_chars (default 50000, save_to bypasses), so the model knows what it gets -- and a "read this URL" task shouldn't have to fall back to hand-rolled shell curl + HTML scraping. Also enables memory_fetch (RegisterMemoryFetchTool is gated on EnableWebFetch in NewBuiltinRegistry). Onboarding asks; operators wanting no outbound HTTP from the agent set web_fetch_enabled: false. }
   FastModel            := '';    { empty = resolve one; see TConfig.FastModel }
@@ -2275,6 +2306,12 @@ begin
       for i := 0 to High(Sandbox.CustomShellDeny) do Arr.AddStr(Sandbox.CustomShellDeny[i]);
       Tmp.PutArray('custom_shell_deny', Arr);
     end;
+    if Length(Sandbox.ProtectedPaths) > 0 then
+    begin
+      Arr := TJsonArray.Create;
+      for i := 0 to High(Sandbox.ProtectedPaths) do Arr.AddStr(Sandbox.ProtectedPaths[i]);
+      Tmp.PutArray('protected_paths', Arr);
+    end;
     if JsonHasKeys(Tmp) then Root.PutObject('sandbox', Tmp) else FreeAndNil(Tmp);
 
     if (WebSearch.Provider <> '') or (WebSearch.APIKey <> '')
@@ -2593,6 +2630,11 @@ begin
     { max_iterations_wrapup: on by default, so only the opt-out is written. }
     if not MaxIterationsWrapUp then
       Root.PutBool('max_iterations_wrapup', False);
+    { repeat_read_skip and read_streak_nudge: only when not the default. }
+    if not RepeatReadSkip then
+      Root.PutBool('repeat_read_skip', False);
+    if ReadStreakNudge <> 10 then
+      Root.PutInt('read_streak_nudge', ReadStreakNudge);
     { max_iterations: 0 is "each surface's default" and is left out. }
     if MaxIterations > 0 then
       Root.PutInt('max_iterations', MaxIterations);
@@ -3222,6 +3264,14 @@ begin
       finally
         Arr.Free;
       end;
+      Arr := Obj.ChildArray('protected_paths');
+      if Arr <> nil then
+      try
+        SetLength(Sandbox.ProtectedPaths, Arr.Count);
+        for i := 0 to Arr.Count - 1 do Sandbox.ProtectedPaths[i] := Arr.ItemStr(i, '');
+      finally
+        Arr.Free;
+      end;
     finally
       Obj.Free;
     end;
@@ -3342,6 +3392,9 @@ begin
     ProviderRetryMaxWaitMs := Integer(Root.GetInt('provider_retry_max_wait_ms', ProviderRetryMaxWaitMs));
     ProviderTimeoutSec := Integer(Root.GetInt('provider_timeout_seconds', ProviderTimeoutSec));
     MaxIterationsWrapUp    := Root.GetBool('max_iterations_wrapup', MaxIterationsWrapUp);
+    RepeatReadSkip         := Root.GetBool('repeat_read_skip', RepeatReadSkip);
+    ReadStreakNudge        := Root.GetInt('read_streak_nudge', ReadStreakNudge);
+    if ReadStreakNudge < 0 then ReadStreakNudge := 0;
     MaxIterations          := Integer(Root.GetInt('max_iterations', MaxIterations));
     if MaxIterations < 0 then MaxIterations := 0;
     if MaxIterations > MaxIterationsCeiling then MaxIterations := MaxIterationsCeiling;
@@ -4114,6 +4167,8 @@ begin
     holds the same process-global mirror. }
   SetCondenseReversible(C.CondenseReversible);
   SetLimitWrapUpEnabled(C.MaxIterationsWrapUp);
+  SetRepeatReadSkipEnabled(C.RepeatReadSkip);
+  SetReadStreakNudgeDefault(C.ReadStreakNudge);
   (* The TOOL shells' wall-clock bound: shell_exec, execute_code and
      shell skills. Stored here, applied by the *ViaBackend wrappers in
      PasClaw.Shell.Backend that those three run through -- deliberately
@@ -4186,6 +4241,31 @@ end;
 function LimitWrapUpEnabled: Boolean;
 begin
   Result := GLimitWrapUp;
+end;
+
+var
+  GRepeatReadSkip: Boolean = True;
+  GReadStreakNudge: Integer = 10;
+
+procedure SetRepeatReadSkipEnabled(AEnabled: Boolean);
+begin
+  GRepeatReadSkip := AEnabled;
+end;
+
+function RepeatReadSkipEnabled: Boolean;
+begin
+  Result := GRepeatReadSkip;
+end;
+
+procedure SetReadStreakNudgeDefault(N: Integer);
+begin
+  if N < 0 then N := 0;
+  GReadStreakNudge := N;
+end;
+
+function ReadStreakNudgeDefault: Integer;
+begin
+  Result := GReadStreakNudge;
 end;
 
 function ResolveMaxIterations(FlagSet: Boolean; FlagValue, ConfigValue,
