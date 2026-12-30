@@ -160,6 +160,7 @@ procedure ResetGeminiGroundingMemory;
 implementation
 
 uses
+  PasClaw.Utils,                 { Utf8Scrub -- the request body is valid UTF-8 }
   SyncObjs,
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
@@ -1034,7 +1035,10 @@ begin
       Root.PutObject('generationConfig', GenCfg);
     end;
 
-    Result := Root.ToJSON;
+    (* Utf8Scrub: a tool result cut through a character (or a file read
+       that was never UTF-8) must not make the whole request invalid JSON
+       -- the provider answers 400 and the turn stops. *)
+    Result := Utf8Scrub(Root.ToJSON);
   finally
     Root.Free;
     ToolIds.Free;

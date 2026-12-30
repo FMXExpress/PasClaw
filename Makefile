@@ -1170,6 +1170,41 @@ test-output-cache: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/output_cache_tests.pas -o$(BUILDDIR)/output_cache_tests
 	@$(BUILDDIR)/output_cache_tests
 
+# Half a character never reaches a model: tool_output_get slices and the
+# truncation notice cut on character boundaries, and every provider's
+# request body replaces ill-formed UTF-8 with U+FFFD (one cut `≤` once
+# made Anthropic answer 400 and the turn stop).
+.PHONY: test-utf8-slice
+test-utf8-slice: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/utf8_slice_tests.pas -o$(BUILDDIR)/utf8_slice_tests
+	@$(BUILDDIR)/utf8_slice_tests
+
+# $(BIN) because it runs the real `pasclaw agent --session` and gateway
+# against a fake provider: meta.stats shows a turn's tokens while the turn
+# is still running, and the end of the turn counts every token once.
+.PHONY: test-running-stats-e2e
+test-running-stats-e2e: $(BIN)
+	@python3 -I src/tests/running_stats_e2e.py $(BIN)
+
+# A mid-task reply that only announces its next step ("Now the phase-1
+# HTTP test.") and calls no tool gets one nudge instead of ending the turn.
+.PHONY: test-announced-step
+test-announced-step: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/announced_step_tests.pas -o$(BUILDDIR)/announced_step_tests
+	@$(BUILDDIR)/announced_step_tests
+
+# Session stats while a turn runs: the tool loop hands its counters on
+# after every model call, they land in meta.stats on disk, and the end of
+# the turn adds only the rest -- every token counted once.
+.PHONY: test-running-stats
+test-running-stats: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/running_stats_tests.pas -o$(BUILDDIR)/running_stats_tests
+	@rm -rf $(BUILDDIR)/running-stats-test-home
+	@PASCLAW_HOME=$(BUILDDIR)/running-stats-test-home $(BUILDDIR)/running_stats_tests
+
 # PasClaw.Session.Store — working-state extraction + format + round-trip.
 test-agents: | $(BUILDDIR)
 	@mkdir -p $(BUILDDIR)/lib
@@ -3392,6 +3427,10 @@ TEST_TARGETS += test-client-desk test-stop-before-ask-e2e
 TEST_TARGETS += test-studio-inline
 TEST_TARGETS += test-studio-chat-files
 TEST_TARGETS += test-client-voice-live
+TEST_TARGETS += test-utf8-slice
+TEST_TARGETS += test-running-stats
+TEST_TARGETS += test-announced-step
+TEST_TARGETS += test-running-stats-e2e
 TEST_TARGETS += test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
 
 test-all: $(TEST_TARGETS)

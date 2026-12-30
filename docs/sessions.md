@@ -88,7 +88,7 @@ pasclaw agent --session daily-2026-06-01 -m "and what did I say about the releas
 }
 ```
 
-`meta.stats` is populated only when `stats_collection_enabled: true`.
+`meta.stats` is populated only when `stats_collection_enabled: true`. It is written after every model call of a turn, not only when the turn ends. A turn that runs for half an hour shows its tokens, and so its cost, in the file (and `/v1/stats`, the web UI's and Studio's Stats) while it runs. This covers `pasclaw agent` with a session (one-shot, interactive and `pasclaw acp`), gateway turns on a named session (`X-PasClaw-Session`, `agent --attach`, the web UI) and team agent turns. Each running update reads the file as it is on disk, adds what the turn has spent since the last update, and saves it the usual atomic way. The end of the turn adds only the rest and counts the turn in `turns`, so every token is counted once. A session with no file yet gets one holding only its meta and stats, which the turn's own save replaces. A file that does not parse is never overwritten. The endpoint stats buckets (`_gateway_v1_*`, stateless requests) and the TUI are still written when the turn ends.
 
 `meta.location` is the directory the session worked in: the sandbox workspace at its first save (a project checkout, a git worktree). `session list` shows it after the title, `session show` prints it, and `pasclaw resume` makes it the workspace again when it still exists, so a session resumed from another directory keeps editing the tree it started in.
 

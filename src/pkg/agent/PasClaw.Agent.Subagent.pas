@@ -326,6 +326,7 @@ implementation
 uses
   PasClaw.JSON,
   PasClaw.Logger,
+  PasClaw.Utils,            { Utf8SafeTruncate }
   PasClaw.MCP.Disclosure,   { TMCPDisclosure / per-registry tool_search for subagents }
   PasClaw.Tools.ExecuteCode,{ RegisterExecuteCodeTool -- rebind per child registry }
   PasClaw.Tools.Worktree,   { EnsureWorktree -- spawn(worktree:"<branch>") }
@@ -863,7 +864,7 @@ begin
     the turns the history no longer holds. At most a third of the room. }
   Summary := CompactionSummaryBlock(SystemPrompt);
   if Length(Summary) > MaxChars div 3 then
-    Summary := Copy(Summary, 1, MaxChars div 3) + sLineBreak + '[... summary cut ...]';
+    Summary := Utf8SafeTruncate(Summary, MaxChars div 3) + sLineBreak + '[... summary cut ...]';
   if (N = 0) and (Summary = '') then Exit;
 
   Body := '';

@@ -1591,7 +1591,7 @@ end;
 function Clip(const S: string; Max: Integer): string;
 begin
   Result := StringReplace(StringReplace(S, #13, '', [rfReplaceAll]), #10, '\n', [rfReplaceAll]);
-  if Length(Result) > Max then Result := Copy(Result, 1, Max) + '...';
+  if Length(Result) > Max then Result := Utf8SafeTruncate(Result, Max) + '...';
 end;
 
 function Tool_Read(const ArgsJSON: string; out ErrMsg: string): string;

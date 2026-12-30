@@ -1268,7 +1268,7 @@ var
   A, Line: string;
 begin
   A := StringReplace(StringReplace(ArgsJSON, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
-  if Length(A) > BgToolCallArgsChars then A := Copy(A, 1, BgToolCallArgsChars - 3) + '...';
+  if Length(A) > BgToolCallArgsChars then A := Utf8SafeTruncate(A, BgToolCallArgsChars - 3) + '...';
   Line := '{"at":' + JsonStr(FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss', Now)) +
           ',"name":' + JsonStr(Name) + ',"args":' + JsonStr(A) +
           ',"outcome":' + JsonStr(Outcome) + '}';
@@ -2939,7 +2939,7 @@ var
 begin
   C := Trim(Code);
   if Length(C) > ExecuteCodeLabelChars then
-    C := Copy(C, 1, ExecuteCodeLabelChars) + '...';
+    C := Utf8SafeTruncate(C, ExecuteCodeLabelChars) + '...';
   Result := 'execute_code (' + Lang + '): ' + C;
 end;
 
@@ -2980,7 +2980,7 @@ begin
   if Length(B) = 0 then Exit('');
   Result := DecodeShellOutputBytes(B, Length(B));
   if Length(Result) > MaxChars then
-    Result := '...' + Copy(Result, Length(Result) - MaxChars + 1, MaxChars);
+    Result := '...' + Utf8SafeTail(Result, MaxChars);
 end;
 
 function TBackgroundSpawnCoordinator.RunCommandForeground(const Cmd, WorkDir: string;

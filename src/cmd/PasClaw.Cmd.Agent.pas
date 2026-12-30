@@ -253,6 +253,11 @@ type
       one line -- y/once, s/session, anything else denies. }
     function AskPermission(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
     procedure OnBeforePrune(const Messages: array of TMessage);
+    { The turn's counters as it runs, into the session's meta.stats: the
+      meta the turn will save, and the file on disk now, so a long turn's
+      tokens (and cost) can be watched while it runs. }
+    function OnRunningStats(const Usage: TUsageInfo;
+                            ToolCalls, TruncatedBytes: Int64): Boolean;
   end;
 
 const
@@ -321,6 +326,27 @@ begin
   if MetaRef = nil then Exit;          { one-shot run: no session file }
   if ArchiveSessionOnce(MetaRef^.Id) then
     LogInfo('session: archived %s before its first prune', [MetaRef^.Id]);
+end;
+
+function TLoopHandlers.OnRunningStats(const Usage: TUsageInfo;
+                                      ToolCalls, TruncatedBytes: Int64): Boolean;
+var
+  D: TSessionStats;
+begin
+  Result := False;
+  if MetaRef = nil then Exit;          { one-shot run: no session file }
+  D := Default(TSessionStats);
+  D.InputTokens          := Usage.InputTokens;
+  D.OutputTokens         := Usage.OutputTokens;
+  D.CacheReadTokens      := Usage.CacheReadTokens;
+  D.CacheCreatedTokens   := Usage.CacheCreatedTokens;
+  D.ToolCalls            := ToolCalls;
+  D.TruncationBytesSaved := TruncatedBytes;
+  { The meta in memory is what the end-of-turn save writes, so it holds
+    the counters whatever happens to the file write below. }
+  AddSessionStats(MetaRef^.Stats, D);
+  AddSessionFileStats(MetaRef^.Id, D, MetaRef^.Model, MetaRef^.Provider);
+  Result := True;
 end;
 
 function TLoopHandlers.AskPermission(const ToolName, ArgsJSON, Resource, Reason: string): TAskAnswer;
@@ -908,6 +934,8 @@ function RunSingleTurn(const Cfg: TConfig; const A: TAgentArgs;
    which silently masked provider-config errors in machine-readable
    pipelines. *)
 var
+  RestUsage: TUsageInfo;                   { the turn counters not yet in meta.stats }
+  RestToolCalls, RestTruncated: Int64;
   Provider: ILLMProvider;
   Err: string;
   Msgs: array of TMessage;
@@ -1051,6 +1079,9 @@ begin
     Msgs[High(Msgs)] := MakeMessage(mrUser, Prompt);
 
     LoopCfg := BuildLoopConfig(Cfg, Provider, Reg, Model, A, Handlers, Prompt);
+    { meta.stats after every model call, not only when the turn ends; the
+      end adds the rest (UnpersistedTurnStats). Nothing without a session. }
+    if Cfg.StatsCollectionEnabled then LoopCfg.OnRunningStats := Handlers.OnRunningStats;
     if PersistedSession <> nil then
     begin
       { As RunInteractive: the session's own prompt, pointed at this run's
@@ -1161,13 +1192,17 @@ begin
       if Provider <> nil then
         PersistedSession.Meta.Provider := Provider.GetName;
       if Cfg.StatsCollectionEnabled then
+      begin
+        { what OnRunningStats has not put in the meta already }
+        UnpersistedTurnStats(Loop, RestUsage, RestToolCalls, RestTruncated);
         AccumulateTurnStats(PersistedSession.Meta,
-                            Loop.TotalUsage.InputTokens,
-                            Loop.TotalUsage.OutputTokens,
-                            Loop.TotalUsage.CacheReadTokens,
-                            Loop.TotalUsage.CacheCreatedTokens,
-                            Loop.ToolCallsDispatched,
-                            Loop.TruncatedBytesSaved);
+                            RestUsage.InputTokens,
+                            RestUsage.OutputTokens,
+                            RestUsage.CacheReadTokens,
+                            RestUsage.CacheCreatedTokens,
+                            RestToolCalls,
+                            RestTruncated);
+      end;
       PersistedSession.AutoTitle;
       PersistedSession.Touch;
       RecordAndSave(PersistedSession);
@@ -1545,6 +1580,8 @@ end;
 
 procedure RunInteractive(const Cfg: TConfig; var A: TAgentArgs);
 var
+  RestUsage: TUsageInfo;                   { the turn counters not yet in meta.stats }
+  RestToolCalls, RestTruncated: Int64;
   Line: string;
   Provider: ILLMProvider;
   Err: string;
@@ -2141,6 +2178,8 @@ begin
       end;
 
       LoopCfg := BuildLoopConfig(Cfg, Provider, Reg, Model, A, Handlers, Line);
+      { meta.stats after every model call (see RunSingleTurn) }
+      if Cfg.StatsCollectionEnabled then LoopCfg.OnRunningStats := Handlers.OnRunningStats;
       if SkModel <> '' then
       begin
         LoopCfg.Model := SkModel;       { a slash skill's model: for this turn }
@@ -2255,13 +2294,17 @@ begin
           Inc(TotalCacheWrite, Loop.TotalUsage.CacheCreatedTokens);
         end;
         if Cfg.StatsCollectionEnabled and (Session <> nil) then
+        begin
+          { what OnRunningStats has not put in the meta already }
+          UnpersistedTurnStats(Loop, RestUsage, RestToolCalls, RestTruncated);
           AccumulateTurnStats(Session.Meta,
-                              Loop.TotalUsage.InputTokens,
-                              Loop.TotalUsage.OutputTokens,
-                              Loop.TotalUsage.CacheReadTokens,
-                              Loop.TotalUsage.CacheCreatedTokens,
-                              Loop.ToolCallsDispatched,
-                              Loop.TruncatedBytesSaved);
+                              RestUsage.InputTokens,
+                              RestUsage.OutputTokens,
+                              RestUsage.CacheReadTokens,
+                              RestUsage.CacheCreatedTokens,
+                              RestToolCalls,
+                              RestTruncated);
+        end;
 
         { Opt-in distilled memory: background-distil the latest exchange
           into the fact store. Best-effort, non-blocking; needs a session
@@ -2623,6 +2666,8 @@ end;
 function TACPLoopHost.RunTurn(S: TACPSession; St: TACPSessionState;
   const PromptText: string; Turn: TACPTurn): TACPTurnOutcome;
 var
+  RestUsage: TUsageInfo;                   { the turn counters not yet in meta.stats }
+  RestToolCalls, RestTruncated: Int64;
   A: TAgentArgs;
   Handlers: TLoopHandlers;
   LoopCfg: TToolLoopConfig;
@@ -2651,6 +2696,8 @@ begin
     Handlers.Quiet := True;
     Handlers.MetaRef := @St.Session.Meta;
     LoopCfg := BuildLoopConfig(FCfg, FProvider, FReg, FModel, A, Handlers, PromptText);
+    { meta.stats after every model call (see RunSingleTurn) }
+    if FCfg.StatsCollectionEnabled then LoopCfg.OnRunningStats := Handlers.OnRunningStats;
     if St.SysOverride <> '' then
       LoopCfg.Options.SystemPrompt := RetargetModeSection(St.SysOverride, S.Mode);
     WorkingStateBlock := FormatWorkingStateBlock(St.Session.Meta);
@@ -2714,10 +2761,14 @@ begin
     if Length(Loop.FinalMessages) > 0 then
       UpdateWorkingStateAfterTurn(St.Session.Meta, Loop.FinalMessages);
     if FCfg.StatsCollectionEnabled then
+    begin
+      { what OnRunningStats has not put in the meta already }
+      UnpersistedTurnStats(Loop, RestUsage, RestToolCalls, RestTruncated);
       AccumulateTurnStats(St.Session.Meta,
-                          Loop.TotalUsage.InputTokens, Loop.TotalUsage.OutputTokens,
-                          Loop.TotalUsage.CacheReadTokens, Loop.TotalUsage.CacheCreatedTokens,
-                          Loop.ToolCallsDispatched, Loop.TruncatedBytesSaved);
+                          RestUsage.InputTokens, RestUsage.OutputTokens,
+                          RestUsage.CacheReadTokens, RestUsage.CacheCreatedTokens,
+                          RestToolCalls, RestTruncated);
+    end;
 
     { What the reply alone would not say. }
     if Loop.VerifyRounds > 0 then

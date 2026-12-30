@@ -492,7 +492,7 @@ begin
   begin
     TextBody := Resp.Body;
     if Length(TextBody) > MEMORY_FETCH_MAX_CHARS then
-      TextBody := Copy(TextBody, 1, MEMORY_FETCH_MAX_CHARS) +
+      TextBody := Utf8SafeTruncate(TextBody, MEMORY_FETCH_MAX_CHARS) +
                   sLineBreak + '...(truncated)';
   end
   else
