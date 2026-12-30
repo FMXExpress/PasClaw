@@ -1146,6 +1146,14 @@ begin
   Result.ConnectTimeout := TimeoutSeconds * 1000;
   Result.ReadTimeout    := TimeoutSeconds * 1000;
   Result.HandleRedirects := True;
+  (* HTTP/1.1 for every method. TIdHTTP drops a POST or PUT to HTTP/1.0
+     unless hoKeepOrigProtocol is set -- a workaround for old servers -- and
+     a server that requires 1.1 refuses it: api.anthropic.com answers every
+     1.0 request with 426 Upgrade Required. 1.1 is what curl and every SDK
+     send; Indy still sends Host and Content-Length, and reads a chunked
+     answer (what a streamed reply comes as) as before. *)
+  Result.ProtocolVersion := pv1_1;
+  Result.HTTPOptions := Result.HTTPOptions + [hoKeepOrigProtocol];
   Result.Request.UserAgent := 'PasClaw/0.1 (+https://github.com/FMXExpress/PasClaw)';
   { Honour HTTP(S)_PROXY / NO_PROXY from the environment (all builds, not just
     c2w) so pasclaw reaches providers through a proxy like every other CLI. }

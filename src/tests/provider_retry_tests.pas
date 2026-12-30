@@ -10,10 +10,16 @@ program provider_retry_tests;
 
     - an explicitly transient status (408 / 429 / 5xx) is retried up to
       ProviderRetryAttempts before anything else happens
-    - status <= 0 is NOT retried. IsRetryableStatus counts those as
-      retryable because a socket reset looks like one, but so does every
-      permanent local misconfiguration -- a relay with no gateway, an
-      unresolvable host. Retrying buys latency and the identical failure.
+    - status <= 0 is NOT retried, unless its error says the connection
+      stalled or broke mid-call (libcurl's "Operation too slow", a read
+      timeout, a reset): IsRetryableStatus counts every <= 0 as retryable,
+      but most are permanent local misconfiguration -- a relay with no
+      gateway, an unresolvable host -- and retrying buys latency and the
+      identical failure. A stall is retried, bounded, and a 4xx never is.
+
+  And every call is streamed when the provider streams, the retries too,
+  with no callback that shows the text: bytes flow while a long answer is
+  written (NoStreamCalls asks the old way).
 
   A counting fake provider makes the call count the assertion.
 *)
@@ -46,6 +52,9 @@ type
     FailStatus: Integer;
     FailTimes: Integer;
     RetryAfterMs: Integer;   { what each failure asks the caller to wait }
+    FailText: string;        { each failure's Content; '' = 'transient' }
+    Streams: Boolean;        { SupportsStreaming }
+    StreamCalls: Integer;    { of Calls, how many came through ChatStream }
     function Chat(const Messages: array of TMessage;
                   const Tools:    array of TToolDefinition;
                   const Model:    string;
@@ -73,6 +82,7 @@ begin
   begin
     Result.StatusCode := FailStatus;
     Result.Content    := 'transient';
+    if FailText <> '' then Result.Content := FailText;
     Result.RetryAfterMs := RetryAfterMs;
     Exit;
   end;
@@ -87,6 +97,7 @@ function TFlakyProvider.ChatStream(const Messages: array of TMessage;
                                    const Options:  TChatOptions;
                                    OnChunk: TStreamCallback): TLLMResponse;
 begin
+  Inc(StreamCalls);
   Result := Chat(Messages, Tools, Model, Options);
 end;
 
@@ -94,7 +105,7 @@ function TFlakyProvider.GetDefaultModel: string;    begin Result := 'fake'; end;
 function TFlakyProvider.GetName: string;            begin Result := 'flaky'; end;
 function TFlakyProvider.SupportsThinking: Boolean;     begin Result := False; end;
 function TFlakyProvider.SupportsNativeSearch: Boolean; begin Result := False; end;
-function TFlakyProvider.SupportsStreaming: Boolean;    begin Result := False; end;
+function TFlakyProvider.SupportsStreaming: Boolean;    begin Result := Streams; end;
 
 type
   { ShouldCancel for the loop: says yes once CancelAfterMs has passed. }
@@ -111,6 +122,10 @@ end;
 
 var
   LastElapsedMs: QWord;
+  NextFailText: string;      { the next RunWith's FailText }
+  NextStreams: Boolean;      { its provider streams }
+  NextNoStream: Boolean;     { its loop asks the old way }
+  LastStreamCalls: Integer;  { how many of its calls were streamed }
 
 { RetryAfterMs: what each failure asks for. MaxWaitMs: the loop's cap,
   0 = its default. CancelAfterMs: Stop after this long, -1 = never.
@@ -131,6 +146,8 @@ begin
   P.FailStatus := FailStatus;
   P.FailTimes  := FailTimes;
   P.RetryAfterMs := RetryAfterMs;
+  P.FailText := NextFailText;
+  P.Streams := NextStreams;
   Prov := P;
   C := TCanceller.Create;
   C.CancelAfterMs := CancelAfterMs;
@@ -144,6 +161,7 @@ begin
     Cfg.ProviderRetryAttempts  := Attempts;
     Cfg.ProviderRetryBackoffMs := 1;   { keep the suite fast }
     Cfg.ProviderRetryMaxWaitMs := MaxWaitMs;
+    Cfg.NoStreamCalls := NextNoStream;
     if CancelAfterMs >= 0 then Cfg.ShouldCancel := C.ShouldCancel;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, 'go');
@@ -151,6 +169,7 @@ begin
     Result  := RunToolLoop(Cfg, Msgs, Loop);
     LastElapsedMs := GetTickCount64 - C.Start;
     Calls   := P.Calls;
+    LastStreamCalls := P.StreamCalls;
     Content := Loop.Content;
   finally
     Reg.Free;
@@ -235,7 +254,60 @@ begin
         IntToStr(LastElapsedMs) + ' ms)');
 end;
 
+procedure TestStallIsRetried;
+var Calls: Integer; C: string;
+const
+  Slow = 'anthropic error: status=-1 msg=Operation too slow. Less than 1 ' +
+         'bytes/sec transferred the last 120 seconds';
 begin
+  WriteLn('a stalled or broken connection (status -1) is retried, bounded');
+  NextFailText := Slow;
+  RunOnce(-1, 1, 2, Calls, C);
+  Check(Calls = 2, '"Operation too slow" then success = 2 calls (got ' + IntToStr(Calls) + ')');
+  Check(C = 'recovered', 'and the turn goes on with the answer');
+  RunOnce(-1, 99, 2, Calls, C);
+  Check(Calls = 3, 'a stall that never clears: initial + 2 attempts = 3 calls (got ' +
+        IntToStr(Calls) + ')');
+  NextFailText := 'anthropic stream broke off: Socket Error # 104 Connection reset by peer.';
+  RunOnce(-1, 1, 2, Calls, C);
+  Check(Calls = 2, 'a connection reset mid-stream is retried (got ' + IntToStr(Calls) + ')');
+  NextFailText := 'openai error: status=-1 msg=Read timed out.';
+  RunOnce(-1, 1, 2, Calls, C);
+  Check(Calls = 2, 'a read timeout is retried (got ' + IntToStr(Calls) + ')');
+  NextFailText := 'relay: no gateway is running';
+  RunOnce(-1, 99, 2, Calls, C);
+  Check(Calls = 1, 'a -1 that says nothing of a stall is not (got ' + IntToStr(Calls) + ')');
+  NextFailText := 'anthropic error 400: {"error":{"message":"request timed out in validation"}}';
+  RunOnce(400, 99, 2, Calls, C);
+  Check(Calls = 1, 'a 4xx is never retried, whatever its text says (got ' + IntToStr(Calls) + ')');
+  NextFailText := '';
+end;
+
+procedure TestCallsAreStreamed;
+var Calls: Integer; C: string;
+begin
+  WriteLn('every call streams when the provider can, with nothing shown');
+  NextStreams := True;
+  NextFailText := 'x: status=-1 msg=Operation too slow';
+  RunOnce(-1, 1, 2, Calls, C);
+  Check((Calls = 2) and (LastStreamCalls = 2),
+        'the first call and its retry both go through ChatStream (' +
+        IntToStr(LastStreamCalls) + ' of ' + IntToStr(Calls) + ')');
+  Check(C = 'recovered', 'and the streamed retry answers');
+  NextNoStream := True;
+  RunOnce(429, 1, 2, Calls, C);
+  Check((Calls = 2) and (LastStreamCalls = 0),
+        'NoStreamCalls: plain calls only (' + IntToStr(LastStreamCalls) + ' streamed)');
+  NextNoStream := False;
+  NextStreams := False;
+  RunOnce(429, 1, 2, Calls, C);
+  Check(LastStreamCalls = 0, 'a provider that cannot stream is asked plainly');
+  NextFailText := '';
+end;
+
+begin
+  TestStallIsRetried;
+  TestCallsAreStreamed;
   TestProviderWaitIsHonoured;
   TestTooLongWaitIsNotRetried;
   TestStopDuringWait;

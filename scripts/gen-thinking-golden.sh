@@ -2,7 +2,9 @@
 # Print the default-level request bodies (src/tests/thinking_default_bodies.inc)
 # as the source tree at REF builds them. src/tests/thinking_default_golden.txt
 # is this script's output for the commit before the "thinking" setting, which
-# is what thinking_tests.pas holds today's default-level bodies against.
+# is what thinking_tests.pas holds today's default-level bodies against --
+# regenerated since only where the request itself changed on purpose (the
+# Anthropic messages' cache_control marks, 2026-12-30).
 #
 # usage: scripts/gen-thinking-golden.sh <git-ref> > src/tests/thinking_default_golden.txt
 set -eu

@@ -1135,7 +1135,7 @@ begin
     Seen.Free;
   end;
 
-  { ---- not streamed (the default level's way): once per round, after it ---- }
+  { ---- not shown live (the default level's way): once per round, after it ---- }
   P := TFake.Create;
   Hold := P;
   P.Streams := True;
@@ -1145,8 +1145,9 @@ begin
   Seen := TSeen.Create;
   try
     RunLoop(P, Seen, True, '', Loop);
-    AssertTrue((P.StreamCalls = 0) and (P.ChatCalls = 2),
-               'ThoughtsAfterRound: the provider is called as with no callback, not streamed');
+    AssertTrue((P.StreamCalls = 2) and (P.ChatCalls = 0),
+               'ThoughtsAfterRound: the provider is called as with no callback -- ' +
+               'streamed, as every call is, with nothing passed on live');
     AssertEq(Seen.Thoughts, '^THOUGHT one a THOUGHT one b^THOUGHT two',
              'what each response thought is passed on whole, marked first');
     AssertEq(Loop.FinalThinking, 'THOUGHT two', 'and kept');
@@ -1179,7 +1180,8 @@ begin
   P.Rounds[0] := FR(['THOUGHT one'], '', True);
   P.Rounds[1] := FR(['THOUGHT two'], 'the answer', False);
   RunLoop(P, nil, False, 'high', Loop);
-  AssertTrue(P.ChatCalls = 2, 'no callback: not streamed');
+  AssertTrue((P.StreamCalls = 2) and (P.ChatCalls = 0),
+             'no callback: streamed all the same, shown to nobody');
   AssertEq(Loop.FinalThinking, 'THOUGHT two', 'kept without a listener');
   AssertEq(Loop.FinalMessages[1].Thinking, 'THOUGHT one', 'on the round''s message too');
 
@@ -1233,7 +1235,8 @@ begin
   Seen := TSeen.Create;
   try
     RunLoop(P, Seen, False, 'high', Loop);
-    AssertTrue((P.StreamCalls = 2) and (P.ChatCalls = 1), 'the failed stream, its retry, then round two''s stream');
+    AssertTrue((P.StreamCalls = 3) and (P.ChatCalls = 0),
+               'the failed stream, its retry (streamed too, shown to nobody), then round two''s stream');
     AssertEq(Loop.Content, 'the answer', 'the turn answers');
     AssertEq(Loop.FinalMessages[1].Thinking, '',
              'a failed stream''s thinking is not saved as the thinking of the retry that answered');

@@ -1229,7 +1229,7 @@ begin
   Headers[0] := MakeHeader('x-goog-api-key', FAPIKey);
 
   LogDebug('gemini POST %s (model=%s, body=%d bytes)', [URL, UseModel, Length(Body)]);
-  Resp := PostJSON(URL, Body, Headers, 120);
+  Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
 
   (* A model that does not take the thinking config refuses the request
      and says so. Ask once more without it; when that goes through, the
@@ -1240,7 +1240,7 @@ begin
             [UseModel, Copy(Resp.Body, 1, 200)]);
     NoThinking := True;
     Body := BuildRequest(Messages, Tools, UseModel, Options, ServerTools, True);
-    Resp := PostJSON(URL, Body, Headers, 120);
+    Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
     if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
       MarkModelRefusedThinking(ThinkKey);
   end;
@@ -1256,7 +1256,7 @@ begin
     LogDebug('gemini: status %d on a request with google_search -- ' +
              'trying it once without', [Resp.StatusCode]);
     Body := BuildRequest(Messages, Tools, UseModel, Options, NoGeminiServerTools, NoThinking);
-    Resp := PostJSON(URL, Body, Headers, 120);
+    Resp := PostJSON(URL, Body, Headers, ProviderTimeoutSeconds);
     if (Resp.StatusCode >= 200) and (Resp.StatusCode < 300) then
       MarkKeyLacksGrounding(FAPIKey);
   end;

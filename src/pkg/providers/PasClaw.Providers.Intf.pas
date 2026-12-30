@@ -68,6 +68,17 @@ type
     function ImageInputSupport(const Model: string): TImageInputSupport;
   end;
 
+  (* A provider that takes TChatOptions.CallNote: what changes from call
+     to call (the turn's clock, the progress ledger, the working state),
+     placed after the request's cached prefix. The tool loop gives such a
+     provider the system prompt without those parts and the history
+     without the clock, and the note beside them; any other provider gets
+     them in the system prompt and the history as before. *)
+  ICallNote = interface
+    ['{6F1E1A1B-7B0E-4B53-B6E3-71D9F1F1A004}']
+    function TakesCallNote: Boolean;
+  end;
+
   { What the built-in providers descend from: carries the entry name. }
   TProviderBase = class(TInterfacedObject, IProviderEntry)
   private
@@ -82,6 +93,9 @@ type
    one, else GetName; lowercase. '' for nil. *)
 function ProviderEntryName(const P: ILLMProvider): string;
 
+{ P takes a call note (ICallNote); False for nil. }
+function ProviderTakesCallNote(const P: ILLMProvider): Boolean;
+
 { P's IImageInput answer for Model; iisUnknown when it has none. }
 function ProviderImageSupport(const P: ILLMProvider; const Model: string): TImageInputSupport;
 
@@ -93,6 +107,13 @@ var
 begin
   Result := iisUnknown;
   if (P <> nil) and Supports(P, IImageInput, I) then Result := I.ImageInputSupport(Model);
+end;
+
+function ProviderTakesCallNote(const P: ILLMProvider): Boolean;
+var
+  N: ICallNote;
+begin
+  Result := (P <> nil) and Supports(P, ICallNote, N) and N.TakesCallNote;
 end;
 
 function TProviderBase.GetEntryName: string;
