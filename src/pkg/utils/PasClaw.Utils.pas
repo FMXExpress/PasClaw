@@ -136,6 +136,26 @@ function BytesAreValidUTF8(const B: TBytes): Boolean;
   Delphi (UTF-16) it backs off a dangling high surrogate. The result stays
   valid text for a JSON encoder or a strict reader. }
 function Utf8SafeTruncate(const S: string; MaxLen: Integer): string;
+(* The last MaxLen string elements of S, never starting inside a
+   character: the start moves forward past continuation bytes (FPC) or a
+   low surrogate (Delphi), so the tail can come out a little shorter. The
+   counterpart of Utf8SafeTruncate for "keep the end" cuts. *)
+function Utf8SafeTail(const S: string; MaxLen: Integer): string;
+(* The 1-based index of the start of the character that S[I] belongs to:
+   I itself when it starts one, else moved back over at most three
+   continuation bytes (FPC) or onto the high surrogate (Delphi). I below 1
+   gives 1; I past the end gives Length(S) + 1 (the end is a boundary).
+   For slicing by offset, where a caller's offset can land mid-character. *)
+function Utf8CharStart(const S: string; I: Integer): Integer;
+(* S with every ill-formed UTF-8 sequence replaced by U+FFFD (EF BF BD):
+   a stray continuation byte, a lead byte the next bytes do not complete
+   (one U+FFFD for the lead and the continuation bytes it did get, the
+   "maximal subpart" rule), an overlong form, a surrogate, anything past
+   U+10FFFF. Well-formed text comes back as the same string, unallocated.
+   Delphi (UTF-16): an unpaired surrogate becomes U+FFFD. For every LLM
+   request body: one bad byte in a tool result made Anthropic answer 400
+   "invalid unicode code point" and the turn stopped. *)
+function Utf8Scrub(const S: string): string;
 (* Which script interpreters (python3, python, node, perl, ruby, php) are on
    PathVar, as a line for the model: "Interpreters installed here: perl. Not
    installed: python3, node, ruby, php -- do not call those." The Docker
@@ -848,6 +868,139 @@ begin
   {$ENDIF}
   Result := Copy(S, 1, n);
 end;
+
+function Utf8SafeTail(const S: string; MaxLen: Integer): string;
+var
+  Start: Integer;
+begin
+  if Length(S) <= MaxLen then Exit(S);
+  if MaxLen <= 0 then Exit('');
+  Start := Length(S) - MaxLen + 1;
+  {$IFDEF FPC}
+  while (Start <= Length(S)) and ((Byte(S[Start]) and $C0) = $80) do Inc(Start);
+  {$ELSE}
+  if (Ord(S[Start]) >= $DC00) and (Ord(S[Start]) <= $DFFF) then Inc(Start);
+  {$ENDIF}
+  Result := Copy(S, Start, MaxInt);
+end;
+
+function Utf8CharStart(const S: string; I: Integer): Integer;
+{$IFDEF FPC}
+var
+  Back: Integer;
+{$ENDIF}
+begin
+  if I < 1 then Exit(1);
+  if I > Length(S) then Exit(Length(S) + 1);
+  {$IFDEF FPC}
+  Back := 0;
+  while (I > 1) and (Back < 3) and ((Byte(S[I]) and $C0) = $80) do
+  begin
+    Dec(I);
+    Inc(Back);
+  end;
+  { Only a real lead byte makes the walk back count: over a run of stray
+    continuation bytes, the original index is as good a boundary as any. }
+  if (Back > 0) and (Utf8SeqLen(Byte(S[I])) <= Back) then Inc(I, Back);
+  {$ELSE}
+  if (I > 1) and (Ord(S[I]) >= $DC00) and (Ord(S[I]) <= $DFFF) and
+     (Ord(S[I - 1]) >= $D800) and (Ord(S[I - 1]) <= $DBFF) then Dec(I);
+  {$ENDIF}
+  Result := I;
+end;
+
+{$IFDEF FPC}
+(* Length of the well-formed sequence at S[I], or 0 with Bad set to the
+   bytes of the ill-formed part to replace (at least 1). *)
+function Utf8WellFormedAt(const S: string; I: Integer; out Bad: Integer): Integer;
+var
+  B, C, Lo, Hi: Byte;
+  N, K: Integer;
+begin
+  B := Byte(S[I]);
+  Bad := 1;
+  if B < $80 then Exit(1);
+  N := Utf8SeqLen(B);
+  if N = 0 then Exit(0);
+  Lo := $80; Hi := $BF;
+  case B of
+    $E0: Lo := $A0;   { overlong }
+    $ED: Hi := $9F;   { surrogates }
+    $F0: Lo := $90;   { overlong }
+    $F4: Hi := $8F;   { past U+10FFFF }
+  end;
+  for K := 1 to N - 1 do
+  begin
+    if I + K > Length(S) then begin Bad := K; Exit(0); end;
+    C := Byte(S[I + K]);
+    if (C < Lo) or (C > Hi) then begin Bad := K; Exit(0); end;
+    Lo := $80; Hi := $BF;
+  end;
+  Result := N;
+end;
+{$ENDIF}
+
+function Utf8Scrub(const S: string): string;
+{$IFDEF FPC}
+var
+  i, j, n, Bad, L: Integer;
+  First: Integer;
+begin
+  L := Length(S);
+  First := 0;
+  i := 1;
+  while i <= L do
+  begin
+    if Byte(S[i]) < $80 then begin Inc(i); Continue; end;
+    n := Utf8WellFormedAt(S, i, Bad);
+    if n = 0 then begin First := i; Break; end;
+    Inc(i, n);
+  end;
+  if First = 0 then Exit(S);
+  { Each ill-formed part (one byte or more) becomes three bytes. }
+  SetLength(Result, L * 3);
+  if First > 1 then Move(S[1], Result[1], First - 1);
+  j := First;
+  i := First;
+  while i <= L do
+  begin
+    n := Utf8WellFormedAt(S, i, Bad);
+    if n > 0 then
+    begin
+      Move(S[i], Result[j], n);
+      Inc(i, n);
+      Inc(j, n);
+    end
+    else
+    begin
+      Result[j] := #$EF; Result[j + 1] := #$BF; Result[j + 2] := #$BD;
+      Inc(j, 3);
+      Inc(i, Bad);
+    end;
+  end;
+  SetLength(Result, j - 1);
+  SetCodePage(RawByteString(Result), StringCodePage(S), False);
+end;
+{$ELSE}
+var
+  i: Integer;
+  C: Integer;
+  PairsAfter, PairsBefore: Boolean;
+begin
+  Result := S;
+  for i := 1 to Length(S) do
+  begin
+    C := Ord(S[i]);
+    if (C < $D800) or (C > $DFFF) then Continue;
+    { a high surrogate needs a low one after it, a low one a high one before }
+    PairsAfter := (C <= $DBFF) and (i < Length(S)) and
+                  (Ord(S[i + 1]) >= $DC00) and (Ord(S[i + 1]) <= $DFFF);
+    PairsBefore := (C >= $DC00) and (i > 1) and
+                   (Ord(S[i - 1]) >= $D800) and (Ord(S[i - 1]) <= $DBFF);
+    if not (PairsAfter or PairsBefore) then Result[i] := #$FFFD;
+  end;
+end;
+{$ENDIF}
 
 { True when B holds a well-formed UTF-8 byte sequence (rejects overlong forms,
   stray continuation bytes, and > U+10FFFF leads). Used to decide whether a file

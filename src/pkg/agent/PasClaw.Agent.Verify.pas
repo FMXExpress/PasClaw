@@ -192,7 +192,7 @@ begin
       end;
     end;
     if Length(Out_) > ScenarioOutputCap then
-      Out_ := '...' + Copy(Out_, Length(Out_) - ScenarioOutputCap + 1, ScenarioOutputCap);
+      Out_ := '...' + Utf8SafeTail(Out_, ScenarioOutputCap);
     Results[i].Output := Trim(Out_);
     Results[i].Passed := Results[i].ExitCode = 0;
     if not Results[i].Passed then Result := False;

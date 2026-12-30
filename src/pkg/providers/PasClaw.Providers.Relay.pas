@@ -133,6 +133,7 @@ function BuildRelayRequestBody(const Messages: array of TMessage;
 implementation
 
 uses
+  PasClaw.Utils,                 { Utf8Scrub -- the request body is valid UTF-8 }
   PasClaw.JSON,
   PasClaw.Providers.MessageImage,   { MessagesHaveImages -- refused, not dropped }
   PasClaw.Logger;
@@ -291,7 +292,10 @@ begin
       OptsObj.PutStr('thinking_level', NormalizeThinkingLevel(Options.ThinkingLevel));
     Root.PutObject('options', OptsObj);
 
-    Result := Root.ToJSON;
+    (* Utf8Scrub: a tool result cut through a character (or a file read
+       that was never UTF-8) must not make the whole request invalid JSON
+       -- the provider answers 400 and the turn stops. *)
+    Result := Utf8Scrub(Root.ToJSON);
   finally
     Root.Free;
   end;

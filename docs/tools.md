@@ -258,6 +258,14 @@ Retrieves the verbatim bytes of a tool result that was condensed (`condense_reve
 
 Registers whenever either feature is on.
 
+`offset` and `len` count bytes, and a slice never cuts a character in half. A start that lands inside a multi-byte character moves back to the character's first byte, an end inside one moves back before it, and a `len` smaller than the character at the start returns that whole character rather than nothing. A slice that is not the whole output ends with one line naming the bytes it holds, the offset it moved from when it moved, and the offset to ask for next:
+
+```
+[tool_output_get: bytes 1900-14899 of 40000; offset 1901 moved to 1900, a character boundary; next offset=14899 (call tool_output_get(handle="tc000001", offset=14899) for more)]
+```
+
+Paging by the reported next offset returns every byte exactly once. The head and tail in the truncation notice are cut the same way. A byte slice that ended after `E2 89` of `≤` (`E2 89 A4`) was sent to Anthropic as invalid UTF-8; the API answered `400 ... invalid unicode code point` and the turn stopped.
+
 ## Subagent tools
 
 ### `spawn(agent, prompt)` (synchronous)

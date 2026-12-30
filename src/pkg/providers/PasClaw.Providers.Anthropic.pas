@@ -155,6 +155,7 @@ function ParseAnthropicStream(const SSE: string; OnChunk: TStreamCallback;
 implementation
 
 uses
+  PasClaw.Utils,                 { Utf8Scrub -- the request body is valid UTF-8 }
   SyncObjs,                      { TCriticalSection -- what a model's API takes }
   PasClaw.JSON,
   PasClaw.Providers.HTTP,
@@ -883,7 +884,10 @@ begin
       end;
     end;
 
-    Result := Root.ToJSON;
+    (* Utf8Scrub: a tool result cut through a character (or a file read
+       that was never UTF-8) must not make the whole request invalid JSON
+       -- the provider answers 400 and the turn stops. *)
+    Result := Utf8Scrub(Root.ToJSON);
   finally
     Root.Free;
   end;
