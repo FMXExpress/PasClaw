@@ -432,6 +432,68 @@ begin
   end;
 end;
 
+{ ---- review fixes: the loop's workspace, a capped edit snippet ---- }
+
+procedure TestReviewFixes;
+var
+  T: TReadTracker;
+  Hist: TMessageArray;
+  Reg: TToolRegistry;
+  Wt, F, Err, Slice, Full, Capped, Stub, Args: string;
+  P, Q: Integer;
+begin
+  WriteLn('ReadTrack review fixes');
+  Reg := TToolRegistry.Create;
+  try
+    RegisterFSTools(Reg, True);
+    (* A loop with its own workspace (a subagent in a worktree): a relative
+       path is that workspace's file. The parent has a file of the same
+       name and line count, which must not stand in for it. *)
+    Wt := WsFile('wt');
+    ForceDirectories(Wt);
+    WriteFileText(WsFile('rel.txt'), Lines(10, 'parent'));
+    F := Wt + PathDelim + 'rel.txt';
+    WriteFileText(F, Lines(10, 'tree'));
+    ReadTrackClear(T);
+    T.Workspace := Wt;
+    Args := '{"path":"rel.txt","start_line":2,"end_line":4}';
+    Slice := Reg.RunTool('read_file', '{"path":' + J(F) + ',"start_line":2,"end_line":4}', Err);
+    SetLength(Hist, 1);
+    Hist[0] := ToolMsg('ws1', Slice);
+    ReadTrackNoteRead(T, 'ws1', Args, Slice, 1);
+    Check((Length(T.Spans) = 1) and (T.Spans[0].Path = ExpandFileName(F)),
+          'a relative path is keyed in the loop''s workspace, not the parent''s');
+    Check(ReadTrackCheck(T, Hist, Args, Slice, 2, Stub),
+          'the same read in that workspace gets the note');
+    WriteFileText(F, Lines(10, 'TREE'));   { same line count, new text }
+    Slice := Reg.RunTool('read_file', '{"path":' + J(F) + ',"start_line":2,"end_line":4}', Err);
+    Check(not ReadTrackCheck(T, Hist, Args, Slice, 3, Stub),
+          'after the workspace''s file changed, the text (the unchanged parent file does not hide it)');
+
+    (* An edit result over the output cap keeps its head and tail: the
+       "now reads (lines A-B)" header can survive with lines under it gone.
+       Only a snippet whose every line is in the history is a span. *)
+    F := WsFile('capped.txt');
+    WriteFileText(F, Lines(12, 'c'));
+    Full := Reg.RunTool('edit_file', '{"path":' + J(F) + ',"old_text":"c line 6\n","new_text":"C LINE 6\n"}', Err);
+    P := Pos('now reads (lines ', Full);
+    Check(P > 0, 'precondition: the edit result has a snippet');
+    { header and the first line, then the cut, then the last line }
+    Q := P + Pos(#10, Copy(Full, P, MaxInt));
+    Q := Q + Pos(#10, Copy(Full, Q, MaxInt));
+    Capped := Copy(Full, 1, Q - 1) + '[tool output truncated: 900 of 1200 bytes ...]' + #10 +
+              Copy(Full, LastDelimiter(#10, Full) + 1, MaxInt);
+    ReadTrackClear(T);
+    ReadTrackNoteEdit(T, 'c1', '{"path":' + J(F) + '}', Capped, 1);
+    Check(Length(T.Spans) = 0, 'a snippet cut short by the output cap is not a span');
+    ReadTrackClear(T);
+    ReadTrackNoteEdit(T, 'c2', '{"path":' + J(F) + '}', Full, 1);
+    Check(Length(T.Spans) = 1, 'the whole snippet is a span');
+  finally
+    Reg.Free;
+  end;
+end;
+
 { ---- in the loop ---- }
 
 procedure TestLoop;
@@ -693,6 +755,7 @@ begin
   ConfigureSandbox(Pol, WsDir);
 
   TestSpans;
+  TestReviewFixes;
   TestShellReadOnly;
   TestGlobs;
   TestProtectedWrites;

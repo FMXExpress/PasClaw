@@ -3605,6 +3605,8 @@ begin
   if not Cfg.DisableProgressLedger then
     Ledger.Goal := ExtractLoopGoal(Messages);
   ReadTrackClear(ReadTrack);
+  { resolve tracked paths where this loop's tools resolve them }
+  ReadTrack.Workspace := Cfg.Workspace;
   ReadSkip := RepeatReadSkipWanted(Cfg);
   ToolCallNo := 0;
   StreakAt := ReadStreakNudgeAt(Cfg);

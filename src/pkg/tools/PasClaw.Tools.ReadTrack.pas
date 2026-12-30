@@ -60,6 +60,11 @@ type
 
   TReadTracker = record
     Spans: array of TReadSpan;
+    (* The loop's own workspace (TToolLoopConfig.Workspace), '' for the
+       thread's. The tools resolve a relative path there only while they
+       dispatch, so the tracker resolves it there too: a subagent in a
+       worktree must hash its worktree's file, not the parent's. *)
+    Workspace: string;
   end;
 
   TStreakEffect = (seNeutral, seCount, seReset);
@@ -124,6 +129,7 @@ uses
 
 procedure ReadTrackClear(var T: TReadTracker);
 begin
+  T.Workspace := '';
   SetLength(T.Spans, 0);
 end;
 
@@ -167,6 +173,22 @@ function ReadTrackKey(const ArgPath: string): string;
 begin
   if Trim(ArgPath) = '' then Exit('');
   Result := ExpandFileName(ResolveWorkspacePath(ArgPath));
+end;
+
+(* The key in the tracker's workspace: installed around the resolve the
+   way DispatchOneToolCall installs it around the tool. *)
+function KeyIn(const T: TReadTracker; const ArgPath: string): string;
+var
+  Saved: string;
+begin
+  if T.Workspace = '' then Exit(ReadTrackKey(ArgPath));
+  Saved := ThreadSandboxWorkspace;
+  SetThreadSandboxWorkspace(T.Workspace);
+  try
+    Result := ReadTrackKey(ArgPath);
+  finally
+    SetThreadSandboxWorkspace(Saved);
+  end;
 end;
 
 (* The file now: its text, hash and line count (the way read_file counts:
@@ -272,7 +294,7 @@ begin
   if CallId = '' then Exit;
   if ArgBool(ArgsJSON, 'hashline') then Exit;
   S := Default(TReadSpan);
-  S.Path := ReadTrackKey(ArgStr(ArgsJSON, 'path'));
+  S.Path := KeyIn(T, ArgStr(ArgsJSON, 'path'));
   if not FileNow(S.Path, Body, S.Hash, S.Total) then Exit;
   if not ResultSpan(InContext, Body, S.Total, S.Lo, S.Hi) then Exit;
   S.CallId := CallId;
@@ -292,7 +314,7 @@ begin
   if Pos('<elided:', ArgsInHistory) > 0 then Exit;
   Content := ArgStr(ArgsJSON, 'content');
   S := Default(TReadSpan);
-  S.Path := ReadTrackKey(ArgStr(ArgsJSON, 'path'));
+  S.Path := KeyIn(T, ArgStr(ArgsJSON, 'path'));
   if not FileNow(S.Path, Body, S.Hash, S.Total) then Exit;
   if (Body <> Content) or (S.Total = 0) then Exit;
   S.Lo := 1; S.Hi := S.Total;
@@ -301,6 +323,29 @@ begin
   S.Kind := rsWrote;
   S.CallNo := CallNo;
   AddSpan(T, S);
+end;
+
+(* Lines Lo..Hi of Body as edit_file's snippet shows them: the
+   "now reads (lines A-B):" header, then "%6d: text" per line, trailing
+   blanks trimmed (FS.EditContextSnippet). *)
+function EditSnippet(const Body: string; Lo, Hi: Integer): string;
+var
+  L: TStringList;
+  i: Integer;
+begin
+  Result := '';
+  L := TStringList.Create;
+  try
+    L.LineBreak := #10;
+    L.StrictDelimiter := True;
+    L.Text := StringReplace(Body, #13, '', [rfReplaceAll]);
+    if Hi > L.Count then Exit;
+    for i := Lo to Hi do
+      Result := Result + Format('%6d: %s', [i, L[i - 1]]) + #10;
+  finally
+    L.Free;
+  end;
+  Result := Format('now reads (lines %d-%d):', [Lo, Hi]) + #10 + TrimRight(Result);
 end;
 
 procedure ReadTrackNoteEdit(var T: TReadTracker; const CallId, ArgsJSON,
@@ -318,7 +363,7 @@ begin
   P := Pos(Mark, ResultInHistory);
   if P = 0 then Exit;
   S := Default(TReadSpan);
-  S.Path := ReadTrackKey(ArgStr(ArgsJSON, 'path'));
+  S.Path := KeyIn(T, ArgStr(ArgsJSON, 'path'));
   if not FileNow(S.Path, Body, S.Hash, S.Total) then Exit;
   Rest := Copy(ResultInHistory, P + Length(Mark), 40);
   Q := Pos('-', Rest);
@@ -329,6 +374,12 @@ begin
   if Q = 0 then Exit;
   S.Hi := StrToIntDef(Copy(Rest, 1, Q - 1), 0);
   if (S.Lo < 1) or (S.Hi < S.Lo) or (S.Hi > S.Total) then Exit;
+  (* Every line of the range must be in the result as the model got it.
+     The header alone proves nothing: a result over the output cap is cut
+     to head and tail (StashAndMaybeTruncate), which can keep "now reads
+     (lines A-B)" and drop the lines under it. So rebuild the snippet
+     from the file the way edit_file formats it and look for all of it. *)
+  if Pos(EditSnippet(Body, S.Lo, S.Hi), ResultInHistory) = 0 then Exit;
   S.CallId := CallId;
   S.MsgLen := Length(ResultInHistory);
   S.Kind := rsEdited;
@@ -369,7 +420,7 @@ begin
   Stub := '';
   if Length(T.Spans) = 0 then Exit;
   if ArgBool(ArgsJSON, 'force') or ArgBool(ArgsJSON, 'hashline') then Exit;
-  Key := ReadTrackKey(ArgStr(ArgsJSON, 'path'));
+  Key := KeyIn(T, ArgStr(ArgsJSON, 'path'));
   if not FileNow(Key, Body, Hash, Total) then Exit;
   if not ResultSpan(ResultText, Body, Total, Lo, Hi) then Exit;
 
