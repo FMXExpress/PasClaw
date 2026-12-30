@@ -1763,6 +1763,11 @@ begin
 end;
 
 procedure RegisterFSTools(R: TToolRegistry; UseHashline: Boolean);
+const
+  { The tool loop answers a read of lines it already showed, unchanged,
+    with a short note (PasClaw.Tools.ReadTrack); force gets the text. }
+  ReadForceProp = '"force":{"type":"boolean","description":"Return the text even ' +
+    'when these lines were already shown this turn and the file has not changed."}';
 var
   T: TTool;
 
@@ -1796,7 +1801,8 @@ begin
                      '"end_line":{"type":"integer","minimum":1,"description":"Last line to return (inclusive; clamped to the file end)."},' +
                      '"offset":{"type":"integer","minimum":1,"description":"Alias for start_line (1-based first line)."},' +
                      '"limit":{"type":"integer","minimum":1,"description":"Number of lines to return from start_line/offset (an alternative to end_line)."},' +
-                     '"hashline":{"type":"boolean","description":"Return the hashline #hash+LINENO format for edit_file patch edits, instead of plain text. Ignored when a line range is set."}},"required":["path"]}';
+                     '"hashline":{"type":"boolean","description":"Return the hashline #hash+LINENO format for edit_file patch edits, instead of plain text. Ignored when a line range is set."},' +
+                     ReadForceProp + '},"required":["path"]}';
   end
   else
   begin
@@ -1805,7 +1811,8 @@ begin
                      '"start_line":{"type":"integer","minimum":1,"description":"First line to return (1-based). Alias: offset."},' +
                      '"end_line":{"type":"integer","minimum":1,"description":"Last line to return (inclusive; clamped)."},' +
                      '"offset":{"type":"integer","minimum":1,"description":"Alias for start_line (1-based first line)."},' +
-                     '"limit":{"type":"integer","minimum":1,"description":"Number of lines to return from start_line/offset (an alternative to end_line)."}},"required":["path"]}';
+                     '"limit":{"type":"integer","minimum":1,"description":"Number of lines to return from start_line/offset (an alternative to end_line)."},' +
+                     ReadForceProp + '},"required":["path"]}';
   end;
   T.Handler  := Tool_FSRead;
   T.IsCore   := True;

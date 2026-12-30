@@ -337,7 +337,8 @@ end;
 
 procedure TestRepeatReadDedup;
 { C3: a second identical read of the same unchanged file within one loop
-  is swapped for a one-line stub; a range read (different body) is not. }
+  is swapped for a one-line stub (PasClaw.Tools.ReadTrack; its own tests
+  cover ranges, writes and edits). }
 var
   P: TScripted;
   Reg: TToolRegistry;
@@ -345,14 +346,15 @@ var
   Msgs: TMessageArray;
   Loop: TToolLoopResult;
   i, Full, Stub: Integer;
+  Err: string;
 begin
   Reg := TToolRegistry.Create;
   try
     RegisterFSTools(Reg, True);
+    Reg.RunTool('write_file', '{"path":"' + FileA + '","content":"same body here"}', Err);
     P := TScripted.Create;
     Cfg := BaseCfg(P);
     Cfg.Registry := Reg;
-    P.AddToolRound([MkCall('write_file', '{"path":"' + FileA + '","content":"same body here"}')]);
     P.AddToolRound([MkCall('read_file', '{"path":"' + FileA + '","plain":true}')]);
     P.AddToolRound([MkCall('read_file', '{"path":"' + FileA + '","plain":true}')]);
     P.AddStop('done');
@@ -365,7 +367,7 @@ begin
       if Loop.FinalMessages[i].Role = mrTool then
       begin
         if Pos('same body here', Loop.FinalMessages[i].Content) > 0 then Inc(Full);
-        if Pos('unchanged since the earlier read', Loop.FinalMessages[i].Content) > 0 then Inc(Stub);
+        if Pos('unchanged since your read', Loop.FinalMessages[i].Content) > 0 then Inc(Stub);
       end;
     AssertTrue(Full = 1, Format('exactly one full body in history (got %d)', [Full]));
     AssertTrue(Stub = 1, Format('the repeat read became a stub (got %d)', [Stub]));

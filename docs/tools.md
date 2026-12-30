@@ -71,6 +71,14 @@ Six tiers of optimisation layered on the recursive scan:
 5. **Byte walker** — no `TStringList` / `StringReplace` / per-line `LowerCase`; splits on `#10` in place with CRLF trim.
 6. **Boyer-Moore-Horspool** — substring search replaces `Pos()`.
 
+### Repeat reads and the read-streak note
+
+Within a turn, the history the model sees is not rewritten: an earlier `read_file` result stays whole after an edit makes it stale, and a `write_file` keeps its whole content (up to 16 KB) for the rest of the turn. Rewriting earlier messages mid-turn made the provider's prompt cache start over from there and told the model to read back what it had just written. When the turn ends, the saved history stubs the stale reads and elides written content over 2 KB as before.
+
+A `read_file` of lines the turn already showed gets a short note instead of the text when the file has not changed since: *"unchanged since your read 3 call(s) ago (lines 10-40); that result is still above. Read again only if you need different lines, or pass "force":true…"*. The same goes for reading back a file the model wrote with `write_file` (its content is in the history) and for lines an `edit_file` result showed. Ranges add up: two reads of lines 1–50 and 40–90 cover a read of 30–70. The file's hash is compared, so any change ends it, whoever made it (a shell command too); so does compaction or pruning of the earlier message. `"force":true` returns the text; `repeat_read_skip: false` turns this off.
+
+In a turn that can write, after `read_streak_nudge` (default 10) read-only calls in a row, one note is added to that call's result: *"You've made 10 read-only calls in a row. If you know enough to start, start writing; read more only for a specific missing fact."* Reading shell commands (`sed -n`, `grep`, `cat`, `ls`, `find`, `git diff`, `php -l`, …) count as reads; a write, an edit or a command that runs something starts the count again. Plan mode gets no note. `make test-readtrack`, `make test-readtrack-e2e`.
+
 ## Shell tools
 
 ### `shell_exec`

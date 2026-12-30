@@ -84,6 +84,17 @@ procedure ConfigureSandbox(const Policy: TSandboxPolicy; const Workspace: string
 function CanReadPath (const Path: string; out Reason: string): Boolean;
 function CanWritePath(const Path: string; out Reason: string): Boolean;
 
+(* sandbox.protected_paths: does Path (absolute, canonical) match one of
+   Patterns? A pattern with a / is matched against the path relative to
+   Workspace (or the absolute path, when the pattern is absolute); one
+   without, against the file name. * matches within one folder, ** across
+   folders, ? one character; case-insensitive on Windows. Pure. *)
+function PathIsProtected(const Path, Workspace: string;
+  const Patterns: array of string): Boolean;
+
+(* "*", "**" and "?" glob match of a /-separated path. Pure. *)
+function GlobMatchPath(const Pattern, S: string): Boolean;
+
 type
   (* Consulted by CanWritePath for every model-driven write, with the
      canonical path. False refuses with Reason. Installed by
@@ -524,11 +535,105 @@ begin
   Result := (Pos(PathDelim, Rel) = 0) and SameText(ExtractFileExt(Rel), '.json');
 end;
 
+function GlobMatchPath(const Pattern, S: string): Boolean;
+
+  function M(pp, si: Integer): Boolean;
+  var
+    k: Integer;
+  begin
+    while pp <= Length(Pattern) do
+    begin
+      if Pattern[pp] = '*' then
+      begin
+        if (pp < Length(Pattern)) and (Pattern[pp + 1] = '*') then
+        begin
+          { ** : any run, folders included; "**/" also matches no folder }
+          Inc(pp, 2);
+          if (pp <= Length(Pattern)) and (Pattern[pp] = '/') then
+            if M(pp + 1, si) then Exit(True);
+          for k := si to Length(S) + 1 do
+            if M(pp, k) then Exit(True);
+          Exit(False);
+        end;
+        Inc(pp);
+        for k := si to Length(S) + 1 do
+        begin
+          if M(pp, k) then Exit(True);
+          if (k <= Length(S)) and (S[k] = '/') then Exit(False);
+        end;
+        Exit(False);
+      end;
+      if si > Length(S) then Exit(False);
+      if Pattern[pp] = '?' then
+      begin
+        if S[si] = '/' then Exit(False);
+      end
+      else
+      {$IFDEF MSWINDOWS}
+      if UpCase(Pattern[pp]) <> UpCase(S[si]) then Exit(False);
+      {$ELSE}
+      if Pattern[pp] <> S[si] then Exit(False);
+      {$ENDIF}
+      Inc(pp);
+      Inc(si);
+    end;
+    Result := si > Length(S);
+  end;
+
+begin
+  Result := M(1, 1);
+end;
+
+function PathIsProtected(const Path, Workspace: string;
+  const Patterns: array of string): Boolean;
+var
+  i: Integer;
+  P, Abs, Rel, Ws, Name: string;
+begin
+  Result := False;
+  if Length(Patterns) = 0 then Exit;
+  Abs := StringReplace(ExcludeTrailingPathDelimiter(ExpandFileName(Path)), '\', '/', [rfReplaceAll]);
+  Ws := '';
+  if Workspace <> '' then
+    Ws := StringReplace(ExcludeTrailingPathDelimiter(ExpandFileName(Workspace)), '\', '/', [rfReplaceAll]);
+  Rel := '';
+  if (Ws <> '') and
+     {$IFDEF MSWINDOWS}SameText(Copy(Abs, 1, Length(Ws) + 1), Ws + '/'){$ELSE}
+     (Copy(Abs, 1, Length(Ws) + 1) = Ws + '/'){$ENDIF} then
+    Rel := Copy(Abs, Length(Ws) + 2, MaxInt);
+  Name := Abs;
+  while Pos('/', Name) > 0 do Delete(Name, 1, Pos('/', Name));
+  for i := 0 to High(Patterns) do
+  begin
+    P := StringReplace(Trim(Patterns[i]), '\', '/', [rfReplaceAll]);
+    if P = '' then Continue;
+    if Copy(P, 1, 2) = './' then Delete(P, 1, 2);
+    if Pos('/', P) = 0 then
+    begin
+      if GlobMatchPath(P, Name) then Exit(True);
+    end
+    else if (Copy(P, 1, 1) = '/') or ((Length(P) > 2) and (P[2] = ':')) then
+    begin
+      if GlobMatchPath(P, Abs) then Exit(True);
+    end
+    else if (Rel <> '') and GlobMatchPath(P, Rel) then
+      Exit(True);
+  end;
+end;
+
 function CanWritePath(const Path: string; out Reason: string): Boolean;
 var
   Canon: string;
 begin
   Reason := '';
+  (* Operator-protected files: refused whatever else allows the write. *)
+  if PathIsProtected(Canonicalize(Path), CurrentWorkspace, GPolicy.ProtectedPaths) then
+  begin
+    Reason := 'refused: "' + Canonicalize(Path) + '" is protected by the ' +
+              'operator; don''t change it. If it conflicts with your task, ' +
+              'say so in your reply.';
+    Exit(False);
+  end;
   (* Lanes (docs/team-board-plan.md, Phase 5): a team agent with a lane
      writes only inside it. Asked first, so the refusal a laned agent sees
      names whose lane the path is in, which is the useful thing to know. *)

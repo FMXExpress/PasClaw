@@ -246,6 +246,23 @@ type
        on wherever config allows it (max_iterations_wrapup, default true);
        True switches it off for this loop whatever config says. *)
     DisableLimitWrapUp: Boolean;
+    (* Repeat-read skip (PasClaw.Tools.ReadTrack). A read_file of lines this
+       turn already put in front of the model -- an earlier read, its own
+       write_file, an edit_file's "now reads" snippet -- of a file whose
+       bytes have not changed since, while that earlier message is still in
+       the history as it was, gets a short note pointing at it instead of
+       the text again. "force":true on the read always gets the text.
+       Default False = on wherever config allows it (repeat_read_skip,
+       default true); True switches it off for this loop. *)
+    DisableRepeatReadSkip: Boolean;
+    (* Read-streak note: after this many read-only calls in a row in a
+       turn that can write (read_file, grep_files, find_files, list_dir,
+       code_outline, tool_output_get, a shell command that only reads),
+       one note on the tool result, once per turn, asks the model to start
+       writing if it knows enough. 0 (the default) = config's
+       read_streak_nudge (default 10; 0 there is off); below 0 = off for
+       this loop. *)
+    ReadStreakNudgeAfter: Integer;
     (* Added to LimitWrapUpInstruction on that call, after a space: how
        this loop wants the wrap-up shaped. A subagent names its report
        headings here, so a run stopped at its step limit still answers in
@@ -720,6 +737,7 @@ uses
   PasClaw.Hashline,
   PasClaw.Tools.Types,
   PasClaw.Tools.OutputCache,
+  PasClaw.Tools.ReadTrack,  { repeat-read skip + the read-streak note }
   PasClaw.Condense.JSON,
   PasClaw.Promptware,       { injection scan on tool results -- chokepoint 1 }
   PasClaw.Tools.PlanWrite,  { ResolvePlanPath -- the SPACE-mode gate key }
@@ -1285,34 +1303,6 @@ begin
           Path := ArgPathField(Hist[i].ToolCalls[k].Func.Arguments);
           Exit;
         end;
-end;
-
-procedure StubSupersededReads(var Hist: TMessageArray; const Path: string);
-{ A write / edit to Path makes any EARLIER read_file result of Path stale --
-  its bytes no longer reflect the file, yet they'd replay on every later
-  turn. Replace those result bodies with a one-line stub. Only touches
-  read_file / fs_read RESULT messages for exactly this path; message
-  structure and tool_call/result pairing are untouched (the model can
-  re-read for the current content, and per-turn read-dedup already covers a
-  repeat read). Idempotent: an already-stubbed result is skipped. }
-const
-  StubMark = '[superseded read_file';
-var
-  i: Integer;
-  Nm, RPath: string;
-begin
-  if Path = '' then Exit;
-  for i := 0 to High(Hist) do
-    if (Hist[i].Role = mrTool) and (Hist[i].ToolCallId <> '')
-       and (Length(Hist[i].Content) > 200)
-       and (Pos(StubMark, Hist[i].Content) = 0) then
-    begin
-      Nm := ToolCallNameForId(Hist, Hist[i].ToolCallId, RPath);
-      if ((Nm = 'read_file') or (Nm = 'fs_read')) and (RPath = Path) then
-        Hist[i].Content := Format('%s %s result -- the file was changed by a ' +
-          'later tool call, so this content is stale; re-read it if you need ' +
-          'the current version]', [StubMark, Path]);
-    end;
 end;
 
 { Run one tool call: PreflightToolCall → Registry.RunTool → fs_edit_hashline
@@ -2465,39 +2455,132 @@ begin
   end;
 end;
 
-procedure DedupRepeatRead(var Paths, Hashes: TArray<string>;
-                          const Nm, Args: string; var Body: string;
-                          const Err: string);
-{ Per-turn read dedup (C3): a model that re-reads an unchanged file "to be
-  safe" re-injects the full body into history every time (a constant in
-  observed transcripts). When THIS loop already returned a byte-identical
-  body for the same path, swap the repeat for a one-line stub pointing at
-  the earlier result. Scoped to one RunToolLoop call -- the state lives in
-  the loop's own locals, so concurrent sessions / subagents can't cross-
-  talk, and a file that CHANGED between reads hashes differently and passes
-  through untouched. }
+(* What the turn persists, as against what it keeps live. Two rewrites that
+   shrink the record wait for the end of the turn, because made mid-turn
+   they cost more than they save:
+
+     - an earlier read_file of a path a later write or edit changed becomes
+       a one-line stub (StubReadsBefore). Rewriting a message the
+       provider already cached throws away the cache from that message
+       on, and it took away the model's view of the file -- so it read the
+       file again after every edit, and paid for the cache again each time.
+     - a large write's `content` is elided (ElideLargeToolArgs at
+       ToolArgReplayThreshold). In the turn it is kept up to
+       ToolArgInTurnKeep, so the model can still see what it just wrote
+       instead of being told to read it back.
+
+   Landed lists the writes and edits that landed this turn, in order: the
+   call id and the `path` argument. The live history is not changed. *)
+const
+  { A tool-call argument string bigger than this is elided from the history
+    the turn hands back to be saved and replayed by later turns (the live
+    dispatch always uses the full args): a model's own 24 KB write_file
+    content is not re-shipped on every later turn. }
+  ToolArgPersistThreshold = 2048;
+  { Within the turn, only arguments bigger than this are elided from the
+    live history. Below it the model keeps what it just wrote in view;
+    replaying it is a cache read, far cheaper than reading the file back. }
+  ToolArgInTurnKeep = 16384;
+
+type
+  TLandedWrite = record
+    CallId: string;
+    Path:   string;
+  end;
+  TLandedWrites = array of TLandedWrite;
+
+procedure StubReadsBefore(var Hist: TMessageArray; const Path: string;
+                          BeforeIdx: Integer);
+const
+  StubMark = '[superseded read_file';
 var
   i: Integer;
-  P, H: string;
+  Nm, RPath: string;
 begin
-  if (Err <> '') or ((Nm <> 'read_file') and (Nm <> 'fs_read')) then Exit;
-  P := LedgerArg(Args, 'path');
-  if P = '' then Exit;
-  H := ComputeFileHash(Body);
-  for i := 0 to High(Paths) do
-    if Paths[i] = P then
+  if Path = '' then Exit;
+  if BeforeIdx > Length(Hist) then BeforeIdx := Length(Hist);
+  for i := 0 to BeforeIdx - 1 do
+    if (Hist[i].Role = mrTool) and (Hist[i].ToolCallId <> '')
+       and (Length(Hist[i].Content) > 200)
+       and (Pos(StubMark, Hist[i].Content) = 0) then
     begin
-      if Hashes[i] = H then
-        Body := Format('read_file %s: unchanged since the earlier read this ' +
-                       'turn (hash #%s) -- the previous read_file result above ' +
-                       'is still current; do not re-read it again.', [P, H]);
-      Hashes[i] := H;
-      Exit;
+      Nm := ToolCallNameForId(Hist, Hist[i].ToolCallId, RPath);
+      if ((Nm = 'read_file') or (Nm = 'fs_read')) and (RPath = Path) then
+        Hist[i].Content := Format('%s %s result -- the file was changed by a ' +
+          'later tool call, so this content is stale; re-read it if you need ' +
+          'the current version]', [StubMark, Path]);
     end;
-  SetLength(Paths, Length(Paths) + 1);
-  SetLength(Hashes, Length(Hashes) + 1);
-  Paths[High(Paths)] := P;
-  Hashes[High(Hashes)] := H;
+end;
+
+function PersistableHist(const Hist: TMessageArray;
+                         const Landed: TLandedWrites): TMessageArray;
+var
+  i, k, w: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Hist));
+  for i := 0 to High(Hist) do Result[i] := Hist[i];
+  { Stub each read made stale by a write that came after it. }
+  for w := 0 to High(Landed) do
+    for i := 0 to High(Result) do
+      if (Result[i].Role = mrTool) and (Result[i].ToolCallId = Landed[w].CallId) then
+      begin
+        StubReadsBefore(Result, Landed[w].Path, i);
+        Break;
+      end;
+  { Elide big args (not a signed call's: see the in-turn pass). }
+  for i := 0 to High(Result) do
+    if (Result[i].Role = mrAssistant) and (Length(Result[i].ToolCalls) > 0) then
+    begin
+      { ToolCalls is a dynamic array shared with Hist's copy: give this
+        message its own before changing it, so the live history keeps its
+        arguments whole. }
+      Result[i].ToolCalls := Copy(Result[i].ToolCalls, 0, Length(Result[i].ToolCalls));
+      for k := 0 to High(Result[i].ToolCalls) do
+        if Result[i].ToolCalls[k].ProviderSignature = '' then
+          Result[i].ToolCalls[k].Func.Arguments :=
+            ElideLargeToolArgs(Result[i].ToolCalls[k].Func.Arguments,
+                               ToolArgPersistThreshold);
+    end;
+end;
+
+function IsReadTool(const Name: string): Boolean;
+begin
+  Result := (Name = 'read_file') or (Name = 'fs_read');
+end;
+
+{ The arguments of tool call CallId as the live history holds them. }
+function HistArgsFor(const Hist: TMessageArray; const CallId: string): string;
+var
+  i, k: Integer;
+begin
+  Result := '';
+  for i := High(Hist) downto 0 do
+    if Hist[i].Role = mrAssistant then
+      for k := 0 to High(Hist[i].ToolCalls) do
+        if Hist[i].ToolCalls[k].Id = CallId then
+          Exit(Hist[i].ToolCalls[k].Func.Arguments);
+end;
+
+{ Repeat-read skip and the read-streak note, as the loop and config ask. }
+function RepeatReadSkipWanted(const Cfg: TToolLoopConfig): Boolean;
+begin
+  if Cfg.DisableRepeatReadSkip then Exit(False);
+  if Cfg.ActiveConfig <> nil then
+    Result := Cfg.ActiveConfig.RepeatReadSkip
+  else
+    Result := RepeatReadSkipEnabled;
+end;
+
+function ReadStreakNudgeAt(const Cfg: TToolLoopConfig): Integer;
+begin
+  if Cfg.ReadStreakNudgeAfter < 0 then Exit(0);
+  if Cfg.ReadStreakNudgeAfter > 0 then Exit(Cfg.ReadStreakNudgeAfter);
+  if Cfg.ActiveConfig <> nil then
+    Result := Cfg.ActiveConfig.ReadStreakNudge
+  else
+    Result := ReadStreakNudgeDefault;
+  if Result < 0 then Result := 0;
 end;
 
 function LedgerJoin(const A: TArray<string>; const Sep: string): string;
@@ -3240,11 +3323,6 @@ const
     'large file across several turns so no single call is too big), or ' +
     'edit_file / apply_patch (targeted changes). Emit ONE tool call now and ' +
     'keep any prose to one short line.';
-  { A tool-call argument string bigger than this is elided from the history
-    kept for REPLAY (the live dispatch always uses the full args). Keeps a
-    model's own 24 KB write_file/apply_patch content from being re-shipped
-    verbatim on every later turn -- it can read_file if it needs it back. }
-  ToolArgReplayThreshold = 2048;
 var
   Iter, i, bi, j, fbi, sti: Integer;
   RetryAttempt, BackoffMs, MaxWaitMs: Integer;
@@ -3275,7 +3353,17 @@ var
   Nm: string;   { supersession: the current dispatch's tool name }
   Ledger: TProgressLedger;
   LedgerBlock: string;
-  ReadPaths, ReadHashes: TArray<string>;   { per-turn read-dedup state (C3) }
+  ReadTrack: TReadTracker;   { what this turn already showed the model (ReadTrack) }
+  ReadSkip: Boolean;         { RepeatReadSkipWanted, once per turn }
+  ToolCallNo: Integer;       { this turn's tool calls so far, for "N calls ago" }
+  StreakAt, ReadStreak: Integer;   { read-streak note: threshold, current run }
+  StreakNoted: Boolean;      { the note fires once per turn }
+  StreakMut: Boolean;        { the registry calls this tool mutating }
+  StreakTool: TTool;
+  Landed: TLandedWrites;     { writes that landed: their reads are stubbed at the end }
+  LoopCanWrite: Boolean;     { build-shaped turn: not plan mode, a writing tool offered }
+  Stub: string;              { the repeat-read note for this call }
+  ReadStubbed: Boolean;      { this call's read became that note }
   Steers: TSteeringMessageArray;
   TruncRetries: Integer;      { truncation-recovery: retries spent so far }
   VerifyRound, VerifyMax: Integer;   { held-out scenario rounds run / allowed }
@@ -3381,8 +3469,13 @@ begin
   Ledger := Default(TProgressLedger);
   if not Cfg.DisableProgressLedger then
     Ledger.Goal := ExtractLoopGoal(Messages);
-  SetLength(ReadPaths, 0);
-  SetLength(ReadHashes, 0);
+  ReadTrackClear(ReadTrack);
+  ReadSkip := RepeatReadSkipWanted(Cfg);
+  ToolCallNo := 0;
+  StreakAt := ReadStreakNudgeAt(Cfg);
+  ReadStreak := 0;
+  StreakNoted := False;
+  SetLength(Landed, 0);
   TruncRetries := 0;
   VerifyRound := 0;
   VerifyMax := Cfg.VerifyMaxRounds;
@@ -3440,7 +3533,7 @@ begin
       Loop.Iterations  := Iter - 1;
       Loop.Cancelled   := True;
       Loop.CancelledAt := 'before the model call';
-      Loop.FinalMessages     := Hist;
+      Loop.FinalMessages     := PersistableHist(Hist, Landed);
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       { Same tally the max-iteration stop hands back, and needed here for
         the same reason: a stopped turn that is later resumed must not
@@ -3627,7 +3720,7 @@ begin
       Loop.Content    := Resp.Content;   { last response, possibly empty }
       Loop.StoppedByHook := True;        { a hook's stop, not the step limit }
       Loop.Iterations := Iter;
-      Loop.FinalMessages    := Hist;
+      Loop.FinalMessages    := PersistableHist(Hist, Landed);
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       Exit(True);
     end;
@@ -4033,7 +4126,7 @@ begin
               [Resp.StatusCode]);
       Loop.LastResp          := Resp;
       Loop.Iterations        := Iter;
-      Loop.FinalMessages     := Hist;
+      Loop.FinalMessages     := PersistableHist(Hist, Landed);
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       { Explicitly NOT HitMaxIterations: nothing was in flight, so there is
         no pending work to continue and no budget to raise. }
@@ -4132,7 +4225,7 @@ begin
       Loop.Content    := Resp.Content;
       Loop.FinalThinking := RoundThinking;
       Loop.Iterations := Iter;
-      Loop.FinalMessages    := Hist;
+      Loop.FinalMessages    := PersistableHist(Hist, Landed);
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       Exit(True);
     end;
@@ -4175,7 +4268,7 @@ begin
       if Hist[High(Hist)].ToolCalls[i].ProviderSignature = '' then
         Hist[High(Hist)].ToolCalls[i].Func.Arguments :=
           ElideLargeToolArgs(Hist[High(Hist)].ToolCalls[i].Func.Arguments,
-                             ToolArgReplayThreshold);
+                             ToolArgInTurnKeep);
 
     { Partition into batches: read-only calls fan out concurrently
       within a batch when Cfg.Parallel is on; mutating calls each
@@ -4295,6 +4388,8 @@ begin
                         Format('tool "%s": %s',
                                [Dispatches[Batch[j]].Call.Func.Name,
                                 Dispatches[Batch[j]].Err]));
+        Inc(ToolCallNo);
+        ReadStubbed := False;
         SetLength(Hist, Length(Hist) + 1);
         if Dispatches[Batch[j]].Err <> '' then
           Hist[High(Hist)] := MakeToolResult(Dispatches[Batch[j]].Call.Id,
@@ -4333,13 +4428,17 @@ begin
                                           Dispatches[Batch[j]].ResultText);
           end;
 
-          { Per-turn read dedup (C3) -- before promptware/cap so the tiny
-            stub skips both. }
-          DedupRepeatRead(ReadPaths, ReadHashes,
-                          Dispatches[Batch[j]].Call.Func.Name,
-                          Dispatches[Batch[j]].Call.Func.Arguments,
-                          Dispatches[Batch[j]].ResultText,
-                          Dispatches[Batch[j]].Err);
+          { Repeat-read skip -- before promptware/cap so the short note
+            skips both. The text the read returned is compared with the
+            file now and with what this turn already showed. }
+          if ReadSkip and IsReadTool(Dispatches[Batch[j]].Call.Func.Name) then
+            if ReadTrackCheck(ReadTrack, Hist,
+                              Dispatches[Batch[j]].Call.Func.Arguments,
+                              Dispatches[Batch[j]].ResultText, ToolCallNo, Stub) then
+            begin
+              Dispatches[Batch[j]].ResultText := Stub;
+              ReadStubbed := True;
+            end;
 
           { Promptware chokepoint 1 of 3: tool output is the widest
             door for indirect prompt injection (fetched pages, read
@@ -4396,10 +4495,56 @@ begin
             Nm := Dispatches[Batch[j]].Call.Func.Name;
             if (Nm = 'write_file') or (Nm = 'append_file')
                or (Nm = 'edit_file') or (Nm = 'fs_write') then
-              StubSupersededReads(Hist,
-                ArgPathField(Dispatches[Batch[j]].Call.Func.Arguments));
+            begin
+              { The stub itself waits for the end of the turn
+                (PersistableHist): see TLandedWrite. }
+              SetLength(Landed, Length(Landed) + 1);
+              Landed[High(Landed)].CallId := Dispatches[Batch[j]].Call.Id;
+              Landed[High(Landed)].Path :=
+                ArgPathField(Dispatches[Batch[j]].Call.Func.Arguments);
+              if ReadSkip and ((Nm = 'write_file') or (Nm = 'fs_write')) then
+                ReadTrackNoteWrite(ReadTrack, Dispatches[Batch[j]].Call.Id,
+                  Dispatches[Batch[j]].Call.Func.Arguments,
+                  HistArgsFor(Hist, Dispatches[Batch[j]].Call.Id), ToolCallNo)
+              else if ReadSkip and (Nm = 'edit_file') then
+                ReadTrackNoteEdit(ReadTrack, Dispatches[Batch[j]].Call.Id,
+                  Dispatches[Batch[j]].Call.Func.Arguments,
+                  Hist[High(Hist)].Content, ToolCallNo);
+            end;
           end;
         end;
+
+        { The read streak: K read-only calls in a row in a turn that can
+          write get one note, once per turn, on the result that makes K. }
+        LoopCanWrite := (StreakAt > 0) and (Cfg.Mode <> pmPlan)
+          and not ((Cfg.Mode = pmSpace) and (not GSpacePlanDone))
+          and HasWritingTool(Tools);
+        if LoopCanWrite then
+        begin
+          StreakMut := (Cfg.Registry <> nil) and
+            Cfg.Registry.Find(Dispatches[Batch[j]].Call.Func.Name, StreakTool) and
+            (StreakTool.Category = tcMutating);
+          case StreakEffect(Dispatches[Batch[j]].Call.Func.Name,
+                            Dispatches[Batch[j]].Call.Func.Arguments, StreakMut) of
+            seCount: Inc(ReadStreak);
+            seReset: ReadStreak := 0;
+          end;
+          if (not StreakNoted) and (ReadStreak >= StreakAt) then
+          begin
+            StreakNoted := True;
+            Hist[High(Hist)].Content := Hist[High(Hist)].Content + #10#10 +
+              ReadStreakNoteText(ReadStreak);
+          end;
+        end;
+
+        { A read that reached the history whole is a span for later reads
+          (after the note, so its length is the message's own). }
+        if ReadSkip and (not ReadStubbed) and (Dispatches[Batch[j]].Err = '')
+           and (not Dispatches[Batch[j]].Cancelled)
+           and IsReadTool(Dispatches[Batch[j]].Call.Func.Name) then
+          ReadTrackNoteRead(ReadTrack, Dispatches[Batch[j]].Call.Id,
+            Dispatches[Batch[j]].Call.Func.Arguments,
+            Hist[High(Hist)].Content, ToolCallNo);
       end;
 
       { Phase 3: if any hook contributed a steering note, fold it
@@ -4484,7 +4629,7 @@ begin
       Loop.Cancelled   := True;
       Loop.CancelledAt := Format('after %d tool call(s)',
                                  [Integer(Loop.ToolCallsDispatched)]);
-      Loop.FinalMessages     := Hist;
+      Loop.FinalMessages     := PersistableHist(Hist, Landed);
       Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       if not Cfg.DisableProgressLedger then
         Loop.LedgerSummary := FormatLedgerSummary(Ledger);
@@ -4498,7 +4643,7 @@ begin
     flag it and capture what it was doing so callers can offer a continue. }
   Loop.Content    := Resp.Content;
   Loop.Iterations := Iter;
-  Loop.FinalMessages    := Hist;
+  Loop.FinalMessages    := PersistableHist(Hist, Landed);
   Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
   Loop.HitMaxIterations := Length(Resp.ToolCalls) > 0;
   if not Cfg.DisableProgressLedger then
@@ -4536,7 +4681,7 @@ begin
                                  LiveOptions, LoopCompactOpts);
         if HasCompactionSummary(LiveOptions.SystemPrompt) then
           RevealRecordTools(Cfg);
-        Loop.FinalMessages     := Hist;
+        Loop.FinalMessages     := PersistableHist(Hist, Landed);
         Loop.FinalSystemPrompt := LiveOptions.SystemPrompt;
       end;
     end;
