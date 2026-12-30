@@ -387,6 +387,13 @@ sees the relay layer.
 
 ## Worker reference implementations
 
+### `pasclaw relay`
+
+The CLI worker. With `--provider` it forwards each request to a provider
+configured on its own machine; with `--dir DIR` it writes each request to
+files and posts the answers an outside agent writes back
+([File worker](#file-worker-an-outside-agent-as-the-model)).
+
 ### PasClaw Studio (a GGUF model in-process)
 
 Studio's 64-bit Windows build is a worker itself: its **Local models** tab
@@ -481,6 +488,178 @@ for ev in client.events():
     )
 ```
 
+## File worker: an outside agent as the model
+
+`pasclaw relay --dir DIR` is a relay worker with no provider behind it.
+Each request the gateway hands it is written to files in `DIR`, and
+whoever answers those files is the model: another agent (a coding agent
+in a terminal, a script, a chat assistant that can read and write files)
+or a person with an editor. PasClaw still runs the agent loop and every
+tool; the outside agent only decides what to say and which tools to call.
+**This needs no API key**: nothing calls a model provider.
+
+### Setup
+
+1. Give the gateway a relay provider, and give it time, since an answer
+   written by hand or by another agent can take minutes:
+
+   ```jsonc
+   // config.json
+   {
+     "providers": [{ "name": "relay", "kind": "relay", "model": "outside-agent" }],
+     "default_provider": "relay",
+     "relay_wait_timeout_ms": 3600000     // an hour per answer
+   }
+   ```
+
+2. Start the gateway (`pasclaw gateway`, or `pasclaw serve`). It prints a
+   "Relay worker token" at startup; `GET /v1/relay/worker-token` from the
+   same machine gives it too.
+
+3. Start the file worker against it:
+
+   ```sh
+   PASCLAW_RELAY_TOKEN=<relay worker token> \
+     pasclaw relay --dir ./relay --gateway-url http://127.0.0.1:8088 --model outside-agent
+   ```
+
+   `--model` is the capability it advertises; without it the file worker
+   takes any model (the wildcard). The token rules are the HTTP worker's:
+   `PASCLAW_RELAY_TOKEN`, then `PASCLAW_GATEWAY_TOKEN`, then
+   `--gateway-token`. It reconnects with the same backoff (1 s up to 30 s).
+
+4. Send a turn as usual (`pasclaw agent`, the web UI, `/v1/chat/completions`).
+   The files appear in `./relay`; answer them as below.
+
+### The files
+
+For each request the worker picks the next number N (one more than the
+highest `req-N.json` already in the directory, so a restarted worker does
+not overwrite old requests) and writes:
+
+| File | What it is |
+|---|---|
+| `req-N.json` | The [request envelope](#request-envelope) exactly as the gateway sent it: all messages, the tools with their schemas, the system prompt in `options.system_prompt`. |
+| `req-N.delta.md` | What is new since the previous request: the new messages, tool results cut to 12,000 characters (head and tail, with the full length shown; the whole text is in `req-N.json`), and the names of the tools offered. After a compaction, which rewrites the history, it shows every message again. |
+| `LATEST` | The number N of the newest request. |
+
+An outside agent normally reads only `req-N.delta.md` each round, and
+`req-N.json` when it needs a tool's schema or a cut result.
+
+`req-N.delta.md` for a turn's second request looks like this:
+
+```markdown
+# req-6
+
+id req_1767100000_12, model outside-agent, 4 messages
+tools: read_file, write_file, edit_file, shell_exec, ...
+
+### assistant (17 chars, calls: read_file)
+
+### tool read_file [call_f5_0] (26 chars)
+Remember the tortoise.
+
+---
+Answer in resp-6.json or resp-6.txt: write it under another name
+(resp-6.txt.tmp) and rename it into place. Formats: docs/providers-relay.md, "File worker".
+```
+
+The worker then waits for **`resp-N.txt`** or **`resp-N.json`**.
+
+**Write the answer in one step:** put it under another name first
+(`resp-N.txt.tmp`) and rename it to `resp-N.txt` (`mv`, `os.replace`). The
+worker looks only at the two final names, so it never reads half a file.
+A plain `echo ... > resp-N.txt` can be read while it is still being
+written.
+
+#### `resp-N.txt`: the marker format
+
+Plain text, no escaping. Lines that start with `@@@` are markers; the
+lines after a marker, up to the next marker, are its value:
+
+| Marker | Starts |
+|---|---|
+| `@@@content` | reply text |
+| `@@@call <tool>` | a tool call (the tool must be one the request offers) |
+| `@@@arg <name>` | a string argument of the current call, verbatim |
+| `@@@argj <name>` | a JSON argument: a number, `true`/`false`, `null`, a `"string"`, an `[array]` or an `{object}` |
+| `@@@end` | ends the current call (text after it is reply text again) |
+
+A file with no markers at all is the reply text. A value does not include
+the newline before the next marker; leave an empty line to end it with
+one. Windows line ends are read as plain ones.
+
+```text
+@@@content
+Reading the note first.
+@@@call read_file
+@@@arg path
+note.txt
+@@@call shell_exec
+@@@arg command
+grep -n "TODO" src/*.php | head -20
+@@@argj timeout
+30
+```
+
+Calls get ids `call_fN_0`, `call_fN_1`, ... in order.
+
+#### `resp-N.json`: the respond envelope
+
+The same JSON an HTTP worker POSTs ([response envelope](#response-envelope)).
+A call can be the OpenAI shape, or the short `{name, arguments}`;
+`arguments` can be an object or a string holding one; `id` is made up
+when absent:
+
+```json
+{
+  "content": "Reading the note first.",
+  "tool_calls": [
+    { "name": "read_file", "arguments": { "path": "note.txt" } },
+    { "id": "c2", "type": "function",
+      "function": { "name": "shell_exec", "arguments": "{\"command\":\"ls\"}" } }
+  ]
+}
+```
+
+`{"error": "..."}` passes a failure on to the gateway, which treats it as
+a provider error (its fallbacks, if any, take over).
+
+### A bad answer
+
+The worker checks every answer before it posts it: the file parses, there
+is reply text or at least one call, each call names a tool the request
+offers (exactly, case included), each `@@@argj` value is JSON, each JSON
+call's arguments are an object, no argument is given twice. When an answer
+fails, the worker:
+
+- renames it to `resp-N.txt.rejected` (or `resp-N.json.rejected`), and
+- writes `resp-N.error.txt` saying what is wrong, with a line number for
+  the marker format, and the tools the request offers when a name is
+  wrong:
+
+  ```text
+  resp-6.txt was not accepted: line 1: tool "delete_everything" is not offered by this request; it offers: read_file, write_file, ...
+  ```
+
+and keeps waiting. Write a fixed `resp-N.txt` or `resp-N.json` the same
+way; once it is accepted `resp-N.error.txt` is removed. Accepted answers
+stay in the directory, so it is also a record of the whole session.
+
+### Notes
+
+- One request at a time, as for `pasclaw relay` with a provider: while an
+  answer is pending the worker does not take the next request. Run more
+  file workers on other directories for more sessions at once.
+- A request the gateway sends again (the worker reconnected while waiting)
+  keeps its number and files, and is answered from the same `resp-N`.
+- If the gateway gives up first (`relay_wait_timeout_ms`), the late answer
+  is still posted and the gateway drops it; the turn has already ended with
+  a timeout. Set the timeout above how long an answer can take.
+- Test: `make test-relay-file-worker` (the parser, the validator and the
+  delta) and `make test-relay-file-worker-e2e` (a real gateway and file
+  worker: a tool round, a bad answer then a fixed one, the final reply).
+
 ## Catalog row
 
 ```jsonc
@@ -517,6 +696,7 @@ match against worker capabilities when the agent loop doesn't override.
 | Structured tool calls from workers | V1 landed (PR #318 review fix) |
 | Sticky routing (KV-cache locality) | V1.1 landed |
 | Reference HTML worker | Follow-up PR |
+| File worker (`pasclaw relay --dir`, `PasClaw.Relay.FileWorker`) | Landed: tools, no streaming ([File worker](#file-worker-an-outside-agent-as-the-model)) |
 | Studio as a worker (`PasClaw.Client.LocalModel.Worker`) | Landed: text chat, non-streaming, no tools ([local-models.md](local-models.md)) |
 | Streaming back to caller | V2 |
 | Persistent queue | V2 if anyone runs PasClaw as a long-lived multi-tenant service |

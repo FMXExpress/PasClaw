@@ -197,7 +197,7 @@ begin
   Sub[26] := 'build        One-shot multi-iter agent run with workspace.zip handshake (for cog / CI)';
   Sub[27] := 'plan         Plan-mode sibling to build; writes workspace/PLAN.md via plan_write tool';
   Sub[28] := 'heartbeat    Run the proactive periodic wake-up daemon (off by default; opt in via onboard)';
-  Sub[29] := 'relay        Pull-worker for /v1/relay -- forwards jobs through the local provider';
+  Sub[29] := 'relay        Pull-worker for /v1/relay -- forwards jobs through the local provider, or to files (--dir)';
   Sub[30] := 'workspace    List/create/switch workspaces (separate agent worlds)';
   Sub[31] := 'project      List/create/inspect desktop projects and their apps';
   Sub[32] := 'mail         Sync the Mail app''s inbox from IMAP (for cron)';

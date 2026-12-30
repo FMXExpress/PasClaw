@@ -94,7 +94,7 @@ uses
   PasClaw.CliUI, PasClaw.Logger, PasClaw.Utils,
   PasClaw.JSON, PasClaw.Config,
   PasClaw.Providers.Intf, PasClaw.Providers.Factory,
-  PasClaw.Providers.HTTP
+  PasClaw.Providers.HTTP, PasClaw.Relay.FileWorker
   {$IFNDEF FPC}{$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF}
                 {$IFDEF POSIX}, Posix.Unistd{$ENDIF}{$ENDIF};
 
@@ -105,6 +105,9 @@ type
     WorkerId:   string;
     Caps:       string;
     Provider:   ILLMProvider;
+    (* Set by --dir: requests go to files in a directory and an outside
+       agent (or a person) writes the answers, instead of Provider. *)
+    Files:      TRelayFileWorker;
   end;
   PWorkerCtx = ^TWorkerCtx;
 
@@ -390,6 +393,23 @@ begin
             [ReqId, Resp.StatusCode, Resp.ErrorMsg + Resp.Body]);
 end;
 
+(* --dir: hand the request to the files and post what comes back. Blocks
+   until a valid response is in place, the way a slow model would. *)
+procedure DispatchToFiles(const Ctx: TWorkerCtx; const Data: string);
+var
+  ReqId, Body: string;
+  N: Integer;
+begin
+  if not Ctx.Files.Handle(Data, ReqId, N, Body) then
+  begin
+    LogWarn('relay worker: dropped an event that is not a request envelope');
+    Exit;
+  end;
+  LogInfo('relay worker: %s answered from resp-%d', [ReqId, N]);
+  PrintLn(Format('  req-%d answered; waiting for the next request', [N]));
+  PostResponse(Ctx, ReqId, Body);
+end;
+
 procedure DispatchEvent(const Ctx: TWorkerCtx; const Data: string);
 var
   Env: TJsonObject;
@@ -401,6 +421,11 @@ var
   RespJSON: string;
   StartTime: TDateTime;
 begin
+  if Ctx.Files <> nil then
+  begin
+    DispatchToFiles(Ctx, Data);
+    Exit;
+  end;
   Env := TJsonObject.Parse(Data);
   if Env = nil then
   begin
@@ -753,6 +778,14 @@ begin
   PrintLn('  --model NAME           Capability to advertise (default: provider default;');
   PrintLn('                         pass empty string for wildcard)');
   PrintLn('  --worker-id ID         Worker identity (default: <host>-<pid>)');
+  PrintLn('  --dir DIR              File worker: no provider. Each request is written');
+  PrintLn('                         to DIR/req-N.json (+ req-N.delta.md, what is new);');
+  PrintLn('                         an outside agent or a person writes DIR/resp-N.json');
+  PrintLn('                         or DIR/resp-N.txt (write under another name, then');
+  PrintLn('                         rename), and the worker posts it. A bad answer gets');
+  PrintLn('                         DIR/resp-N.error.txt. No API key needed. With --dir,');
+  PrintLn('                         --model defaults to wildcard. Formats:');
+  PrintLn('                         docs/providers-relay.md, "File worker".');
   PrintLn('  -h, --help             Show this help');
 end;
 
@@ -823,11 +856,55 @@ begin
   Result := False;
 end;
 
+function DefaultWorkerId(const Arg: string): string;
+begin
+  if Arg <> '' then Result := Arg
+  else Result := HostName + '-' + IntToStr(CurrentProcessID);
+end;
+
+(* `pasclaw relay --dir DIR`: no provider and no config; the answers come
+   from files. Caps is --model's value, or the wildcard. *)
+function RunFileWorker(var Ctx: TWorkerCtx; const Dir, ModelArg,
+  WorkerIdArg: string): Integer;
+begin
+  Ctx.Provider := nil;
+  Ctx.Caps := ModelArg;
+  Ctx.WorkerId := DefaultWorkerId(WorkerIdArg);
+  try
+    Ctx.Files := TRelayFileWorker.Create(ExpandFileName(Dir));
+  except
+    on E: Exception do
+    begin
+      PrintErr(FormatCLIError('cannot use --dir ' + Dir + ': ' + E.Message,
+                              'pasclaw relay'));
+      Exit(1);
+    end;
+  end;
+  try
+    PrintLn(Ansi.Bold + 'pasclaw relay file worker' + Ansi.Reset);
+    PrintLn('  gateway        : ' + Ctx.GatewayURL);
+    PrintLn('  directory      : ' + Ctx.Files.Dir);
+    if Ctx.Caps = '' then
+      PrintLn('  advertised caps: (wildcard -- accepting any model)')
+    else
+      PrintLn('  advertised caps: ' + Ctx.Caps);
+    PrintLn('  worker id      : ' + Ctx.WorkerId);
+    PrintLn('');
+    PrintLn('Each request is written to req-N.json and req-N.delta.md (N in LATEST).');
+    PrintLn('Answer with resp-N.json or resp-N.txt, written under another name and');
+    PrintLn('renamed into place. A bad answer gets resp-N.error.txt. Ctrl-C to stop.');
+    RunWorkerLoop(Ctx);   { blocks forever; exits via Ctrl-C }
+    Result := 0;
+  finally
+    FreeAndNil(Ctx.Files);
+  end;
+end;
+
 function Cmd_Relay_Run(const Argv: array of string): Integer;
 var
   Cfg: TConfig;
   Ctx: TWorkerCtx;
-  ProviderName, ModelArg, WorkerIdArg, ErrMsg: string;
+  ProviderName, ModelArg, WorkerIdArg, ErrMsg, DirArg: string;
   ModelExplicit: Boolean;
   ResolvedKind, ResolvedName: string;
 begin
@@ -842,6 +919,8 @@ begin
   GetArgValue(Argv, '--provider',      ProviderName);
   ModelExplicit := GetArgValue(Argv, '--model',    ModelArg);
   GetArgValue(Argv, '--worker-id',     WorkerIdArg);
+  GetArgValue(Argv, '--dir',           DirArg);
+  Ctx.Files := nil;
 
   Ctx.GatewayURL := EnvOr('PASCLAW_GATEWAY_URL',   Ctx.GatewayURL);
   (* Token resolution: --gateway-token wins, then the new
@@ -873,6 +952,12 @@ begin
     gateway.allowed_hosts (PasClaw.Gateway.Auth.LocalRequestRefusal) --
     so a --gateway-url naming the host by DNS needs that, or a token. }
 
+  if DirArg <> '' then
+  begin
+    Result := RunFileWorker(Ctx, DirArg, ModelArg, WorkerIdArg);
+    Exit;
+  end;
+
   Cfg := LoadConfig;
   try
     if not ResolveProvider(Cfg, ProviderName, Ctx.Provider, ErrMsg,
@@ -887,10 +972,7 @@ begin
     else
       Ctx.Caps := Ctx.Provider.GetDefaultModel;
 
-    if WorkerIdArg <> '' then
-      Ctx.WorkerId := WorkerIdArg
-    else
-      Ctx.WorkerId := HostName + '-' + IntToStr(CurrentProcessID);
+    Ctx.WorkerId := DefaultWorkerId(WorkerIdArg);
 
     PrintLn(Ansi.Bold + 'pasclaw relay worker' + Ansi.Reset);
     PrintLn('  gateway        : ' + Ctx.GatewayURL);
