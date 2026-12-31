@@ -10417,6 +10417,7 @@ var
   TerminatorTmp: TBytes;
   TerminatorIdBytes: TIdBytes;
   Payload: string;
+  ReqId: TRelayRequestId;
   LastWrite: TDateTime;   { Now-based: GetTickCount64 is FPC-only (dcc64 E2003) }
 begin
   Q := GetGlobalRelayQueue;
@@ -10503,14 +10504,17 @@ begin
         else
         begin
           LastWrite := Now;
+          ReqId := Req.Id;
           Payload := 'data: ' + Req.BodyJSON + #10#10;
           if not Writer.WriteSSEFrame(Payload) then
           begin
             { Write failed mid-stream -- worker dropped between
-              dequeue and write. Requeue so another worker can
-              pick it up. UnregisterWorker in the finally block
-              will sweep any remaining inflight requests we
-              haven't accounted for. }
+              dequeue and write. Requeue this request explicitly:
+              if the worker already reconnected on another stream,
+              UnregisterWorker below keeps the worker (and its
+              in-flight work) and would leave this undelivered
+              request stuck in flight. }
+            Q.RequeueUndelivered(ReqId, WorkerId);
             Break;
           end;
         end;

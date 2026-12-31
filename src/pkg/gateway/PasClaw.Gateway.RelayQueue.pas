@@ -291,6 +291,14 @@ type
     procedure UnregisterWorker(const WorkerId: TRelayWorkerId);
     function  DequeueForWorker(const WorkerId: TRelayWorkerId;
                                 TimeoutMs: Integer): TRelayRequest;
+    { The poll stream that dequeued request Id could not write it to its
+      worker (the socket was already gone). Put it back at the head of
+      pending, if it is still in flight with WorkerId, without counting
+      the failed hand-over as an attempt. Needed because a second open
+      stream under the same id keeps UnregisterWorker from requeueing
+      it. Returns True when the request was put back. }
+    function  RequeueUndelivered(const Id: TRelayRequestId;
+                                  const WorkerId: TRelayWorkerId): Boolean;
 
     { Worker side -- HTTP respond handler calls this. }
     procedure Respond(const Id: TRelayRequestId; const Resp: TRelayResponse);
@@ -794,6 +802,29 @@ begin
     if Remaining <= 0 then Exit(nil);
     FNewWork.WaitFor(Cardinal(Remaining));
   until False;
+end;
+
+function TRelayQueue.RequeueUndelivered(const Id: TRelayRequestId;
+                                         const WorkerId: TRelayWorkerId): Boolean;
+var
+  R: TRelayRequest;
+begin
+  Result := False;
+  FLock.Acquire;
+  try
+    R := FindInflightByIdLocked(Id);
+    if (R = nil) or (R.FAssignedWorker <> WorkerId) then Exit;
+    { The worker never saw it: not an attempt, and not answerable as a
+      late answer (Respond takes pending requests with Attempts > 0). }
+    if R.FAttempts > 0 then Dec(R.FAttempts);
+    RequeueLocked(R);
+    Result := True;
+  finally
+    FLock.Release;
+  end;
+  if Result then
+    LogInfo('relay: request %s not delivered to worker %s; requeued',
+            [Id, WorkerId]);
 end;
 
 procedure TRelayQueue.Respond(const Id: TRelayRequestId;
