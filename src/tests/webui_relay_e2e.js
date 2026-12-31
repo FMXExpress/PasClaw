@@ -292,22 +292,27 @@ async function respond(base, token, id, body) {
     let cs = await codes();
     const flags = await page.textContent("#relay-snip-cli pre code");
     if (!flags.includes("--gateway-url " + A.base) || !flags.includes("--gateway-token <PASCLAW_RELAY_TOKEN>")) fail("the flags snippet: " + flags);
+    const dirSnip = await page.textContent("#relay-snip-cli .code-wrap:nth-child(3) pre code");
+    if (!dirSnip.includes("pasclaw relay --dir ./relay --gateway-url " + A.base) || !dirSnip.includes("export PASCLAW_RELAY_TOKEN=<PASCLAW_RELAY_TOKEN>")
+        || !dirSnip.includes("resp-N.txt") || dirSnip.includes("--model"))
+      fail("the file-worker snippet: " + dirSnip);
+    if (!/File worker/.test(await page.textContent("#relay-snip-cli .code-wrap:nth-child(3)"))) fail("the file-worker snippet has no File worker label");
     if (cs.some(c => c.includes(token))) fail("a snippet holds the real token while it is hidden");
-    if (cs.filter(c => c.includes("<PASCLAW_RELAY_TOKEN>")).length !== 4) fail("not every snippet carries the placeholder");
+    if (cs.filter(c => c.includes("<PASCLAW_RELAY_TOKEN>")).length !== 5) fail("not every snippet carries the placeholder");
     const tokVal = await page.inputValue("#relay-token");
     if (tokVal.includes(token) || !/^•+$/.test(tokVal)) fail("the token field shows " + tokVal);
     if ((await page.evaluate(() => document.body.innerText)).includes(token)) fail("the real token is on the page while hidden");
     await page.fill("#relay-url", "https://relay.example.test/");
     cs = await codes();
-    if (cs.some(c => c.includes(A.base)) || cs.filter(c => c.includes("https://relay.example.test")).length !== 4 || cs.some(c => c.includes("example.test/\""))) fail("the URL override did not reach every snippet: " + cs.join("\n---\n"));
-    ok("snippets: the placeholder while hidden, the URL override in all four");
+    if (cs.some(c => c.includes(A.base)) || cs.filter(c => c.includes("https://relay.example.test")).length !== 5 || cs.some(c => c.includes("example.test/\""))) fail("the URL override did not reach every snippet: " + cs.join("\n---\n"));
+    ok("snippets: the placeholder while hidden, the URL override in all five");
     await shot("relay-snippets-hidden.png", page.locator("#relay-add"));
 
     await page.click("#relay-token-toggle");
     if ((await page.inputValue("#relay-token")) !== token) fail("Reveal did not show the token");
     if ((await page.textContent("#relay-token-toggle")).trim() !== "Hide") fail("the button does not say Hide once revealed");
     cs = await codes();
-    if (cs.filter(c => c.includes(token)).length !== 4 || cs.some(c => c.includes("<PASCLAW_RELAY_TOKEN>"))) fail("Reveal did not put the token in every snippet");
+    if (cs.filter(c => c.includes(token)).length !== 5 || cs.some(c => c.includes("<PASCLAW_RELAY_TOKEN>"))) fail("Reveal did not put the token in every snippet");
     await page.click("#relay-snip-cli .code-wrap:nth-child(1) .rl-copy");
     const clip1 = await page.evaluate(() => navigator.clipboard.readText());
     if (clip1 !== (await page.textContent("#relay-snip-cli .code-wrap:nth-child(1) pre code")) || !clip1.includes(token) || !clip1.includes("https://relay.example.test"))

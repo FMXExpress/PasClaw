@@ -65,13 +65,31 @@ Response stream:
 data: {"id":"req_...", "model":"llama-3.2-3b-instruct", "messages":[...], "tools":[...], "options":{"max_tokens":8192,"system_prompt":"..."}}
 
 data: {"id":"req_...", ...}
+
+: ping
 ```
+
+**Heartbeat.** While the stream is idle the gateway writes an SSE comment,
+`: ping`, every 15 s (`RelayHeartbeatMs`). EventSource and `pasclaw relay`
+ignore comments; a worker parsing the stream by hand should skip lines that
+start with `:`. The pings keep a worker's HTTP read timeout, and any
+proxy's idle timeout, from closing a stream while the worker is busy with a
+slow answer (an outside agent or a person can take many minutes), and a
+failed ping is how the gateway notices a worker that went away without
+closing its socket. `pasclaw relay` reads its stream with a 60 s timeout
+(four missed pings), so a gateway that vanished silently is noticed and the
+worker reconnects.
 
 The first poll connection acts as the worker's **registration**: the
 `X-Relay-Worker-Id` is the worker's identity, and `X-Relay-Capabilities`
 is the comma-separated list of model ids it can serve. Re-connecting
 with the same worker id updates capabilities (so a worker page reload
-with a different model swap is transparent).
+with a different model swap is transparent). A worker that reconnects
+usually opens its new stream before the gateway has noticed the old one is
+gone: the gateway counts the open streams under each worker id, and only
+the last one's close unregisters the worker and requeues its requests, so
+the old stream's close does not take the worker (or the request it is
+still answering) away from the new one.
 
 A worker with empty capabilities (no header, or empty string) is
 treated as a **wildcard** — it accepts any model. Useful for "I'll
@@ -132,6 +150,12 @@ hands it the result, and the agent loop continues. A late or duplicate
 POST (worker submitted twice; another worker won the race) is dropped
 silently — the waiting caller already got the first response.
 
+An answer for a request that went back to the queue because its worker's
+stream dropped (see [Worker disconnect](#multi-worker-semantics-this-is-important))
+is taken all the same: the worker POSTs its answer over its own request,
+not over the stream, so it is as good as any, and the caller does not wait
+for a second delivery.
+
 ### `GET /v1/relay/status` — operator surface
 
 ```json
@@ -180,7 +204,8 @@ this:
 - **Add a worker.** The gateway URL (this page's address, editable for a
   tunnel or proxy) and the relay worker token once, then one option at a
   time: **This browser** (the in-browser worker below), **pasclaw relay**
-  (flags or environment variables), **Python** (a llama.cpp worker, as below)
+  (flags, environment variables, or the [file worker](#file-worker-an-outside-agent-as-the-model)
+  with `--dir`), **Python** (a llama.cpp worker, as below)
   and **Replicate** (`cog-relay/`). Each snippet has a Copy button. The token
   is masked: until Reveal, the snippets carry the placeholder
   `<PASCLAW_RELAY_TOKEN>`, so the tab can be screen-shared; its own Copy
@@ -326,7 +351,10 @@ late worker is real but harmless.
 requeued to the head of the queue. The next polling worker picks them
 up. Bounded by `RelayMaxAttempts` (default 3) — after that many
 requeues, the request fails the caller with a clear error rather than
-looping forever.
+looping forever. If the worker that dropped still POSTs its answer before
+another worker does, that answer is taken and the requeued copy is dropped.
+A worker that reconnects under the same id while its old stream is still
+open is not a disconnect at all: its requests stay with it.
 
 ## Sticky routing (KV-cache locality)
 

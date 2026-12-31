@@ -4499,7 +4499,7 @@
           </div>
 
           <div class="rl-opt" id="relay-opt-cli" role="tabpanel" aria-labelledby="relay-tab-cli" hidden>
-            <p class="rl-opt-lead">On another machine with PasClaw installed. <code>pasclaw relay</code> hands each job to that machine's own default provider (or the one named with <code>--provider</code>), so a GPU box running a local model, or a second API key, can serve this gateway.</p>
+            <p class="rl-opt-lead">On another machine with PasClaw installed. <code>pasclaw relay</code> hands each job to that machine's own default provider (or the one named with <code>--provider</code>), so a GPU box running a local model, or a second API key, can serve this gateway. With <code>--dir</code> there is no provider at all: each job is written to files, and another agent or a person answers them.</p>
             <div class="rl-snips" id="relay-snip-cli"></div>
           </div>
           <div class="rl-opt" id="relay-opt-python" role="tabpanel" aria-labelledby="relay-tab-python" hidden>
@@ -23257,6 +23257,7 @@ function relayBuildSnippets() {
   relayUI.codes = {
     cli:    relayCodeBlock($("#relay-snip-cli"), "With flags"),
     cliEnv: relayCodeBlock($("#relay-snip-cli"), "With environment variables"),
+    cliDir: relayCodeBlock($("#relay-snip-cli"), "File worker: an outside agent or a person answers request files (no API key)"),
     python: relayCodeBlock($("#relay-snip-python"), "Python worker (llama.cpp)"),
     cog:    relayCodeBlock($("#relay-snip-cog"), "Replicate cog-relay"),
   };
@@ -23275,6 +23276,16 @@ function renderRelaySnippets() {
   const cliEnv = "export PASCLAW_GATEWAY_URL=" + url + "\n"
                + "export PASCLAW_RELAY_TOKEN=" + tok + "\n"
                + "pasclaw relay";
+
+  /* The file worker (`pasclaw relay --dir`): no provider behind it; each
+     request lands in ./relay/req-N.json + req-N.delta.md and whoever
+     writes ./relay/resp-N.txt (or .json) is the model. No --model: it
+     then takes any model this gateway's relay provider asks for. */
+  const cliDir = "export PASCLAW_RELAY_TOKEN=" + tok + "\n"
+               + "pasclaw relay --dir ./relay --gateway-url " + url + "\n"
+               + "# For each ./relay/req-N.delta.md, write ./relay/resp-N.txt\n"
+               + "# (under another name, then rename it). Format: docs/providers-relay.md,\n"
+               + "# \"File worker\".";
 
   /* No standalone browser-worker page here: the in-browser worker above
      runs WebLLM in this tab, behind a dynamic import() that fires only
@@ -23320,6 +23331,7 @@ function renderRelaySnippets() {
 
   c.cli.textContent    = cli;
   c.cliEnv.textContent = cliEnv;
+  c.cliDir.textContent = cliDir;
   c.python.textContent = python;
   c.cog.textContent    = cogHint;
 }
