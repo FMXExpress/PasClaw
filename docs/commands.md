@@ -8,7 +8,7 @@ Top-level commands are dispatched by `src/cmd/PasClaw.Cmd.Root.pas`. Run `pascla
 |---|---|
 | `--no-color` (or `NO_COLOR=1`) | Disable ANSI colour output. |
 | `--quiet` / `-q` | Suppress the banner, agent-loop decorations, and clamp the logger to `error`. Designed for Replicate / Lambda / curl pipelines that want only the model's reply on stdout. See [Getting started](./getting-started.md#first-chat). |
-| `-h` / `--help` | Print help. |
+| `-h` / `--help` | Print help. After a command (`pasclaw gateway --help`) it prints that command's usage and runs nothing. |
 
 ## Command list
 
