@@ -6,7 +6,7 @@
   embedded as Pascal string constants below; operators can add their
   own by dropping files at $PASCLAW_HOME/profiles/<name>.json.
 
-  Six built-ins:
+  Seven built-ins:
 
     stock       TConfig.Create's exact defaults. Adopted the bench-
                 grounded lean-edit shape (bench/swe/README.md): vault OFF
@@ -52,6 +52,11 @@
 
     all-on      Every boolean knob flipped on. For surface-area /
                 integration testing only.
+
+    relay-build Long builds through the relay provider (an outside agent
+                or a person answers as the model): low-token plus
+                checkpoints, one model, no web/vault, no agent-authored
+                skills or distiller, 200 iterations, 1 h relay wait.
 
   Selection precedence (highest wins):
 
@@ -257,6 +262,39 @@ const
     '}' +
     '}';
 
+  (* relay-build: driving a long build through the relay provider, where
+     an outside agent or a person answers as the model (pasclaw relay,
+     pasclaw relay --dir). Settled on over the Fieldbook relay builds:
+     low-token's smaller requests (every request is read by the outside
+     model), checkpoints instead of hand-made snapshots, one model (no
+     auto-router, no thinking: the relay worker reasons on its own side),
+     no outbound web or vault, and nothing the agent was not asked for --
+     no agent-authored skills, no skill distiller -- so a long unattended
+     build changes only what its brief names. Long turns and a one-hour
+     relay wait for answers written by hand. *)
+  Profile_RelayBuild: string =
+    '{' +
+    '"_description":"Long builds through the relay provider: low-token ' +
+    'requests, checkpoints, one model (no auto-router, thinking off), no ' +
+    'web_fetch or vault, no agent-authored skills or distiller, 200 ' +
+    'iterations, 1 h relay wait.",' +
+    '"_inherits":["low-token"],' +
+    '"max_iterations":200,' +
+    '"relay_wait_timeout_ms":3600000,' +
+    '"thinking":"off",' +
+    '"auto_router":{"enabled":false},' +
+    '"web_fetch_enabled":false,' +
+    '"vault_tools_enabled":false,' +
+    '"checkpoints_enabled":true,' +
+    '"checkpoints_keep_last":32,' +
+    '"stats_collection_enabled":true,' +
+    '"self_improving_skills":{' +
+      '"self_manage":false,' +
+      '"auto_approve":false,' +
+      '"distiller":{"enabled":false}' +
+    '}' +
+    '}';
+
   (* `stock` mirrors TConfig.Create's exact defaults as an explicit
      profile so `pasclaw profile show stock` documents the fresh-
      install state. Applying it is a no-op (FromJSON sees its own
@@ -315,13 +353,14 @@ type
 
 function Builtins: TBuiltinArray;
 begin
-  SetLength(Result, 6);
+  SetLength(Result, 7);
   Result[0].Name := 'stock';      Result[0].Body := Profile_Stock;
   Result[1].Name := 'baseline';   Result[1].Body := Profile_Baseline;
   Result[2].Name := 'low-token';  Result[2].Body := Profile_LowToken;
   Result[3].Name := 'security';   Result[3].Body := Profile_Security;
   Result[4].Name := 'max-build';  Result[4].Body := Profile_MaxBuild;
   Result[5].Name := 'all-on';     Result[5].Body := Profile_AllOn;
+  Result[6].Name := 'relay-build'; Result[6].Body := Profile_RelayBuild;
 end;
 
 function ExtractDescription(const Body: string): string;

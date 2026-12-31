@@ -2895,7 +2895,7 @@ begin
     PrintLnErr('                     [--thinking low|medium|high] [--max-tokens N]');
     PrintLnErr('                     [--max-iterations N] [--no-tools] [-q|--quiet] [--verbose|--brief]');
     PrintLnErr('                     [--orient|--no-orient] [--mode plan|build|improve] [--plan|--build]');
-    PrintLnErr('                     [--profile baseline|low-token|security|max-build|all-on|<custom>]');
+    PrintLnErr('                     [--profile baseline|low-token|security|max-build|all-on|relay-build|<custom>]');
     PrintLnErr('                     [--advisor [provider:]model | --no-advisor]');
     Exit(1);
   end;
