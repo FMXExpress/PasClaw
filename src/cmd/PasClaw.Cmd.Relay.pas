@@ -94,7 +94,8 @@ uses
   PasClaw.CliUI, PasClaw.Logger, PasClaw.Utils,
   PasClaw.JSON, PasClaw.Config,
   PasClaw.Providers.Intf, PasClaw.Providers.Factory,
-  PasClaw.Providers.HTTP, PasClaw.Relay.FileWorker
+  PasClaw.Providers.HTTP, PasClaw.Relay.FileWorker,
+  PasClaw.Gateway.RelayQueue  { RelayWorkerReadTimeoutMs: four missed gateway pings }
   {$IFNDEF FPC}{$IFDEF MSWINDOWS}, Winapi.Windows{$ENDIF}
                 {$IFDEF POSIX}, Posix.Unistd{$ENDIF}{$ENDIF};
 
@@ -662,10 +663,14 @@ begin
   Http := TIdHTTP.Create(nil);
   try
     Http.ConnectTimeout := 15 * 1000;
-    { Long-poll: idle time between events can be arbitrary. 0 = wait
-      forever per Indy's convention. The outer Run loop catches drops
-      and reconnects. }
-    Http.ReadTimeout    := 0;
+    { Long-poll: idle time between events can be arbitrary, but the
+      gateway writes a `: ping` comment every RelayHeartbeatMs, so a
+      read that waits RelayWorkerReadTimeoutMs (four missed pings) means
+      the gateway is gone without having closed the socket (asleep,
+      NAT mapping dropped). The outer Run loop catches the timeout and
+      reconnects. Answering a request happens inside the stream's
+      Write callback, not in a read, so a slow answer never trips it. }
+    Http.ReadTimeout    := RelayWorkerReadTimeoutMs;
     Http.HandleRedirects := True;
     Http.Request.UserAgent := 'PasClaw-relay-worker/0.1';
     Http.Request.Accept    := 'text/event-stream';

@@ -244,6 +244,127 @@ begin
   WriteLn('  ok: worker disconnect requeues inflight requests');
 end;
 
+procedure TestReconnectKeepsWorkerAndRequest;
+{ Fieldbook relay builds: a worker's poll stream timed out while it was
+  still writing an answer; it reconnected under the same id before the
+  gateway noticed the old stream was gone. The old stream's exit used to
+  unregister the worker the NEW stream was serving (its dequeues then
+  failed as "unregistered worker") and requeue the request it was still
+  answering. }
+var
+  Q: TRelayQueue;
+  Req, Out_, Again: TRelayRequest;
+  Resp: TRelayResponse;
+begin
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w', Caps(['m']));          { stream 1 }
+    Req := TRelayRequest.Create('req_reconn_1', 'm', '{}');
+    Q.Enqueue(Req);
+    Out_ := Q.DequeueForWorker('w', 1000);
+    AssertTrue(Out_ = Req, 'worker took the request on stream 1');
+    Q.RegisterWorker('w', Caps(['m']));          { stream 2 opens }
+    Q.UnregisterWorker('w');                     { stream 1 noticed closed }
+    AssertEqI(Q.GetStatus.ConnectedWorkers, 1, 'worker still registered via stream 2');
+    AssertEqI(Q.GetStatus.InflightRequests, 1, 'request still in flight with the worker');
+    AssertEqI(Q.GetStatus.PendingRequests,  0, 'nothing requeued');
+    Again := TRelayRequest.Create('req_reconn_2', 'm', '{}');
+    Q.Enqueue(Again);
+    AssertTrue(Q.DequeueForWorker('w', 1000) = Again,
+               'stream 2 can still take new work');
+    FillChar(Resp, SizeOf(Resp), 0);
+    Resp.Content := 'answered after reconnect';
+    Q.Respond('req_reconn_1', Resp);
+    AssertTrue(Req.Done.WaitFor(1000) = wrSignaled, 'caller woken by the answer');
+    AssertEqS(Req.Response.Content, 'answered after reconnect', 'answer delivered');
+    Q.Respond('req_reconn_2', Resp);
+    Q.UnregisterWorker('w');                     { stream 2 closes: now gone }
+    AssertEqI(Q.GetStatus.ConnectedWorkers, 0, 'last stream unregisters');
+    Req.Free;
+    Again.Free;
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: reconnect under the same id keeps the worker and its request');
+end;
+
+procedure TestUndeliveredRequeuedWithOverlappingStream;
+{ Codex review on PR #822: stream 1 dequeued a request but its socket was
+  already gone, while stream 2 (same worker id) was open. UnregisterWorker
+  then keeps the worker and leaves the request in flight, delivered to
+  nobody. The poll handler now requeues it explicitly. }
+var
+  Q: TRelayQueue;
+  Req, Other: TRelayRequest;
+begin
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w', Caps(['m']));          { stream 1 }
+    Q.RegisterWorker('w', Caps(['m']));          { stream 2 }
+    Other := TRelayRequest.Create('req_undeliv_0', 'm', '{}');
+    Q.Enqueue(Other);
+    AssertTrue(Q.DequeueForWorker('w', 1000) = Other, 'stream 2 holds a real request');
+    Req := TRelayRequest.Create('req_undeliv_1', 'm', '{}');
+    Q.Enqueue(Req);
+    AssertTrue(Q.DequeueForWorker('w', 1000) = Req, 'stream 1 dequeued the request');
+    AssertTrue(Q.RequeueUndelivered('req_undeliv_1', 'w'), 'failed write requeues it');
+    Q.UnregisterWorker('w');                     { stream 1 exits }
+    AssertEqI(Q.GetStatus.PendingRequests,  1, 'undelivered request back on pending');
+    AssertEqI(Q.GetStatus.InflightRequests, 1, 'the delivered request stays with the worker');
+    AssertEqI(Req.Attempts, 0, 'failed hand-over is not an attempt');
+    AssertTrue(Q.DequeueForWorker('w', 1000) = Req, 'stream 2 picks it up');
+    AssertTrue(not Q.RequeueUndelivered('req_undeliv_1', 'other'),
+               'only the assigned worker''s stream can requeue it');
+    AssertTrue(not Q.RequeueUndelivered('req_nope', 'w'), 'unknown id is a no-op');
+    Q.Cancel('req_undeliv_0');
+    Q.Cancel('req_undeliv_1');
+    Other.Free;
+    Req.Free;
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: an undelivered request is requeued while another stream is open');
+end;
+
+procedure TestAnswerAfterDropIsTaken;
+{ The worker's stream dropped and nothing reconnected in time, so the
+  request went back to pending -- but the worker finished and POSTed its
+  answer. That used to be dropped as "respond for unknown id (late?)" and
+  the caller waited for a second delivery. }
+var
+  Q: TRelayQueue;
+  Req: TRelayRequest;
+  Resp: TRelayResponse;
+  Never: TRelayRequest;
+begin
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w', Caps(['m']));
+    Req := TRelayRequest.Create('req_drop_1', 'm', '{}');
+    Q.Enqueue(Req);
+    AssertTrue(Q.DequeueForWorker('w', 1000) = Req, 'worker took the request');
+    Q.UnregisterWorker('w');
+    AssertEqI(Q.GetStatus.PendingRequests, 1, 'drop requeued it');
+    FillChar(Resp, SizeOf(Resp), 0);
+    Resp.Content := 'late but good';
+    Q.Respond('req_drop_1', Resp);
+    AssertTrue(Req.Done.WaitFor(1000) = wrSignaled, 'caller woken by the late answer');
+    AssertEqS(Req.Response.Content, 'late but good', 'late answer delivered');
+    AssertEqI(Q.GetStatus.PendingRequests, 0, 'taken off pending');
+    AssertEqI(Q.GetStatus.TotalCompleted, 1, 'counted as completed');
+    Req.Free;
+    { A request no worker was ever handed is not answerable. }
+    Never := TRelayRequest.Create('req_never_1', 'm', '{}');
+    Q.Enqueue(Never);
+    Q.Respond('req_never_1', Resp);
+    AssertTrue(Never.Done.WaitFor(50) <> wrSignaled, 'undelivered request not answered');
+    AssertEqI(Q.GetStatus.PendingRequests, 1, 'undelivered request stays pending');
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: an answer that arrives after the stream dropped is taken');
+end;
+
 procedure TestMaxAttemptsCap;
 var
   Q: TRelayQueue;
@@ -826,6 +947,9 @@ begin
   TestRespondSignalsWaiter;
   TestLateRespondIsSilent;
   TestUnregisterRequeuesInflight;
+  TestReconnectKeepsWorkerAndRequest;
+  TestUndeliveredRequeuedWithOverlappingStream;
+  TestAnswerAfterDropIsTaken;
   TestMaxAttemptsCap;
   TestCancelPullsFromPending;
   TestCancelPullsFromInflight;

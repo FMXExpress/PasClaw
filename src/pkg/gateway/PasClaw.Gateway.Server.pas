@@ -10417,6 +10417,8 @@ var
   TerminatorTmp: TBytes;
   TerminatorIdBytes: TIdBytes;
   Payload: string;
+  ReqId: TRelayRequestId;
+  LastWrite: TDateTime;   { Now-based: GetTickCount64 is FPC-only (dcc64 E2003) }
 begin
   Q := GetGlobalRelayQueue;
   if Q = nil then
@@ -10481,21 +10483,38 @@ begin
     try
       { Poll loop. DequeueForWorker blocks up to PollIntervalMs
         waiting for work; we wake periodically to check connection
-        liveness + the server-wide stop flag. }
+        liveness + the server-wide stop flag. An idle stream gets a
+        `: ping` comment every RelayHeartbeatMs so the worker's read
+        timeout (and any proxy's idle timeout) never fires while it
+        is busy answering slowly; a failed ping is also how a worker
+        that went away silently is noticed. }
+      LastWrite := Now;
       while AContext.Connection.Connected do
       begin
         if FStopFlag.WaitFor(0) = wrSignaled then Break;
         Req := Q.DequeueForWorker(WorkerId, PollIntervalMs);
-        if Req <> nil then
+        if Req = nil then
         begin
+          if MilliSecondsBetween(Now, LastWrite) >= RelayHeartbeatMs then
+          begin
+            if not Writer.WriteSSEFrame(': ping' + #10#10) then Break;
+            LastWrite := Now;
+          end;
+        end
+        else
+        begin
+          LastWrite := Now;
+          ReqId := Req.Id;
           Payload := 'data: ' + Req.BodyJSON + #10#10;
           if not Writer.WriteSSEFrame(Payload) then
           begin
             { Write failed mid-stream -- worker dropped between
-              dequeue and write. Requeue so another worker can
-              pick it up. UnregisterWorker in the finally block
-              will sweep any remaining inflight requests we
-              haven't accounted for. }
+              dequeue and write. Requeue this request explicitly:
+              if the worker already reconnected on another stream,
+              UnregisterWorker below keeps the worker (and its
+              in-flight work) and would leave this undelivered
+              request stuck in flight. }
+            Q.RequeueUndelivered(ReqId, WorkerId);
             Break;
           end;
         end;

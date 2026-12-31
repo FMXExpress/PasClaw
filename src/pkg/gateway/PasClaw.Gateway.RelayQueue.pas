@@ -107,6 +107,20 @@ const
     and then get stuck. }
   RelayWorkerResponseTimeoutMs = 3 * 60 * 1000;
 
+  { How often the gateway writes an SSE comment (`: ping`) on an idle
+    /v1/relay/poll stream. A worker that answers slowly (a person or an
+    outside agent writing the reply by hand can take many minutes)
+    still sees bytes on the stream, so its HTTP client's read timeout
+    and any proxy's idle timeout don't close the connection. Comments
+    are ignored by EventSource and by `pasclaw relay`'s parser. }
+  RelayHeartbeatMs = 15 * 1000;
+
+  { Read timeout `pasclaw relay` uses on its poll stream: four missed
+    heartbeats. A gateway that vanished without closing the socket
+    (laptop asleep, NAT dropped the mapping) is noticed and the worker
+    reconnects, instead of waiting on a dead stream forever. }
+  RelayWorkerReadTimeoutMs = 4 * RelayHeartbeatMs;
+
 type
   {$IFNDEF FPC}
   { Delphi's RTL doesn't declare TStringArray (FPC's SysUtils does). Alias the
@@ -209,6 +223,11 @@ type
     FConnectedAt:   TDateTime;
     FLastSeen:      TDateTime;
     FRequestsSeen:  Int64;
+    { Open poll streams under this worker id. A worker that reconnects
+      opens its new stream before the gateway has noticed the old one
+      is gone; the old stream's exit must not unregister the worker
+      the new stream is serving. }
+    FConnections:   Integer;
   public
     constructor Create(const AId: TRelayWorkerId;
                        const ACapabilities: TStringArray);
@@ -260,6 +279,7 @@ type
     function  FindWorker(const WorkerId: TRelayWorkerId): TRelayWorker;
     function  PopMatchingRequestLocked(const W: TRelayWorker): TRelayRequest;
     function  FindInflightByIdLocked(const Id: TRelayRequestId): TRelayRequest;
+    function  FindPendingByIdLocked(const Id: TRelayRequestId): TRelayRequest;
     procedure RequeueLocked(R: TRelayRequest);
   public
     constructor Create;
@@ -271,6 +291,14 @@ type
     procedure UnregisterWorker(const WorkerId: TRelayWorkerId);
     function  DequeueForWorker(const WorkerId: TRelayWorkerId;
                                 TimeoutMs: Integer): TRelayRequest;
+    { The poll stream that dequeued request Id could not write it to its
+      worker (the socket was already gone). Put it back at the head of
+      pending, if it is still in flight with WorkerId, without counting
+      the failed hand-over as an attempt. Needed because a second open
+      stream under the same id keeps UnregisterWorker from requeueing
+      it. Returns True when the request was put back. }
+    function  RequeueUndelivered(const Id: TRelayRequestId;
+                                  const WorkerId: TRelayWorkerId): Boolean;
 
     { Worker side -- HTTP respond handler calls this. }
     procedure Respond(const Id: TRelayRequestId; const Resp: TRelayResponse);
@@ -411,6 +439,7 @@ begin
   FConnectedAt  := Now;
   FLastSeen     := FConnectedAt;
   FRequestsSeen := 0;
+  FConnections  := 1;
 end;
 
 destructor TRelayWorker.Destroy;
@@ -607,6 +636,16 @@ begin
       Exit(TRelayRequest(FInflight[i]));
 end;
 
+function TRelayQueue.FindPendingByIdLocked(const Id: TRelayRequestId): TRelayRequest;
+var
+  i: Integer;
+begin
+  Result := nil;
+  for i := 0 to FPending.Count - 1 do
+    if TRelayRequest(FPending[i]).Id = Id then
+      Exit(TRelayRequest(FPending[i]));
+end;
+
 procedure TRelayQueue.RequeueLocked(R: TRelayRequest);
 var
   i: Integer;
@@ -651,6 +690,7 @@ begin
       { Re-registration -- update capabilities + touch. Operator may
         have reloaded the worker page with a different model. }
       Existing.FCapabilities := Capabilities;
+      Inc(Existing.FConnections);
       Existing.Touch;
     end
     else
@@ -679,6 +719,17 @@ begin
   try
     W := FindWorker(WorkerId);
     if W = nil then Exit;
+    { Another stream under this id is still open (the worker reconnected
+      before this one was noticed as closed): the worker is still here
+      and still holds its requests. Only the last stream's exit
+      unregisters it. }
+    Dec(W.FConnections);
+    if W.FConnections > 0 then
+    begin
+      LogInfo('relay: worker %s closed a stream; %d still open',
+              [WorkerId, W.FConnections]);
+      Exit;
+    end;
     { Requeue any inflight requests assigned to this worker. }
     i := 0;
     while i < FInflight.Count do
@@ -753,6 +804,29 @@ begin
   until False;
 end;
 
+function TRelayQueue.RequeueUndelivered(const Id: TRelayRequestId;
+                                         const WorkerId: TRelayWorkerId): Boolean;
+var
+  R: TRelayRequest;
+begin
+  Result := False;
+  FLock.Acquire;
+  try
+    R := FindInflightByIdLocked(Id);
+    if (R = nil) or (R.FAssignedWorker <> WorkerId) then Exit;
+    { The worker never saw it: not an attempt, and not answerable as a
+      late answer (Respond takes pending requests with Attempts > 0). }
+    if R.FAttempts > 0 then Dec(R.FAttempts);
+    RequeueLocked(R);
+    Result := True;
+  finally
+    FLock.Release;
+  end;
+  if Result then
+    LogInfo('relay: request %s not delivered to worker %s; requeued',
+            [Id, WorkerId]);
+end;
+
 procedure TRelayQueue.Respond(const Id: TRelayRequestId;
                                const Resp: TRelayResponse);
 var
@@ -761,15 +835,32 @@ begin
   FLock.Acquire;
   try
     R := FindInflightByIdLocked(Id);
-    if R = nil then
+    if R <> nil then
     begin
-      { Late or duplicate -- the waiter already gave up, or a second
-        worker submitted after the first won. Drop silently. }
-      LogWarn('relay: respond for unknown id %s (late?)', [Id]);
-      Exit;
+      FInflight.Remove(R);
+      Dec(FStats.InflightRequests);
+    end
+    else
+    begin
+      { Not in flight: maybe its worker's stream dropped while the
+        worker was still working on it, so the request went back to
+        pending -- and the worker answered anyway over its own POST.
+        That answer is as good as any; take it instead of making the
+        caller wait for a second delivery. Attempts > 0 = it was
+        handed to a worker before. }
+      R := FindPendingByIdLocked(Id);
+      if (R = nil) or (R.FAttempts = 0) then
+      begin
+        { Late or duplicate -- the waiter already gave up, or a second
+          worker submitted after the first won. Drop silently. }
+        LogWarn('relay: respond for unknown id %s (late?)', [Id]);
+        Exit;
+      end;
+      LogInfo('relay: answer for %s arrived after its worker''s stream ' +
+              'dropped; taking it', [Id]);
+      FPending.Remove(R);
+      Dec(FStats.PendingRequests);
     end;
-    FInflight.Remove(R);
-    Dec(FStats.InflightRequests);
     R.FResponse      := Resp;
     R.FResponseValid := True;
     if Resp.ErrMsg = '' then
