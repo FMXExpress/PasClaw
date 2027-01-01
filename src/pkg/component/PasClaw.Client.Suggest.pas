@@ -95,6 +95,24 @@ implementation
 uses
   PasClaw.JSON;
 
+var
+  (* Tickets count for the whole process, not per object: a composer
+     closed and opened again gets a new TComposerSuggest, and a per-object
+     count would hand its first fetch ticket 1 again -- so an answer still
+     on its way to the old one would pass for the new one's (Codex review
+     on #827). *)
+  GSuggestSeq: Integer = 0;
+
+function NextSuggestTicket: Integer;
+begin
+  {$IFDEF FPC}
+  Result := InterLockedIncrement(GSuggestSeq);
+  {$ELSE}
+  Result := AtomicIncrement(GSuggestSeq);
+  {$ENDIF}
+end;
+
+
 function TComposerSuggest.GetShowing: Boolean;
 begin
   Result := FText <> '';
@@ -103,7 +121,7 @@ end;
 function TComposerSuggest.Start(const Session: string): Integer;
 begin
   Hide;
-  Inc(FSeq);
+  FSeq := NextSuggestTicket;
   FFetching := True;
   Result := FSeq;
 end;
@@ -129,7 +147,7 @@ begin
   if FFetching then
   begin
     FFetching := False;
-    Inc(FSeq);
+    FSeq := NextSuggestTicket;
   end;
   FText := '';
   FSession := '';

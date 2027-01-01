@@ -69,6 +69,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 3, "completion_tokens": 3}
         if MARK in text(last.get("content")):
             STATE["asks"].append(body)
+            if STATE.get("slow"):
+                time.sleep(STATE["slow"])
             out = {"id": "s", "object": "chat.completion", "model": "m", "usage": usage,
                    "choices": [{"index": 0, "finish_reason": "stop",
                                 "message": {"role": "assistant", "content": '"' + GUESS + '"'}}]}
@@ -242,6 +244,35 @@ def main():
             fail("Tab + Enter sent %r, not the guess" % STATE["turns"][-1])
         else:
             ok("Tab takes the guess and Enter sends it")
+        p.wait_for(DIM + GUESS, 20, mark + 1)
+
+        # Codex review on #827: the wait runs with the terminal back in its
+        # line mode, where a typed key is not readable until Enter, so a
+        # key typed during a slow guess did not end the wait. It must.
+        STATE["slow"] = 6
+        nturns = len(STATE["turns"])
+        mark = len(p.out)
+        p.send("slow question\r")
+        if not p.wait_for("answer %d" % (nturns + 1), 20, mark):
+            fail("the slow turn gave no answer: " + repr(p.out[mark:][-300:]))
+        mark = len(p.out)
+        t0 = time.time()
+        p.send("x")
+        back = p.wait_for("> ", 5, mark)
+        took = time.time() - t0
+        STATE["slow"] = 0
+        if not back or took > 2.0:
+            fail("a key typed during a slow guess should bring the prompt back at once, "
+                 "took %.1f s" % took)
+        else:
+            ok("a key typed while the guess is slow brings the prompt back in %.1f s" % took)
+        p.send("\r")
+        if not until(lambda: len(STATE["turns"]) > nturns + 1, 20):
+            fail("the typed key was not kept for the line")
+        elif STATE["turns"][-1] != "x":
+            fail("the line sent %r, not the key typed during the wait" % STATE["turns"][-1])
+        else:
+            ok("...and the key typed during the wait is in the line")
         p.wait_for(DIM + GUESS, 20, mark + 1)
         p.send("/quit\r")
         p.pump(0.5)

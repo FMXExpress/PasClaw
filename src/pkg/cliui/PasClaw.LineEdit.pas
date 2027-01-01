@@ -170,6 +170,15 @@ function LastLineTookSuggestion: Boolean;
 (* A key is waiting to be read on an interactive stdin: the person has
    started typing. False when stdin is not a terminal, or it cannot tell. *)
 function InputWaiting: Boolean;
+(* Around a wait that watches for keys (InputWaiting): a terminal in its
+   usual line mode reports nothing until Enter, so the wait could not see
+   a key being typed. KeyWatchBegin takes it out of line mode -- echo and
+   Ctrl-C as they were -- and KeyWatchEnd puts it back; keys typed in
+   between stay queued for the next ReadEditedLine. A Ctrl-C during the
+   watch puts the terminal back before the signal goes on. Nested or
+   unpaired calls are harmless; both are no-ops off a Unix terminal. *)
+procedure KeyWatchBegin;
+procedure KeyWatchEnd;
 
 implementation
 
@@ -781,6 +790,45 @@ begin
   Result := fpSelect(1, @FDs, nil, nil, @TV) > 0;
 end;
 
+var
+  GWatchOld: TermIOS;
+  GWatching: Boolean = False;
+  GWatchPrevInt: SigActionRec;
+
+procedure WatchSigInt(Sig: cint); cdecl;
+begin
+  { the terminal as it was, then the signal as it would have been }
+  if GWatching then tcsetattr(0, TCSANOW, GWatchOld);
+  GWatching := False;
+  fpSigAction(SIGINT, @GWatchPrevInt, nil);
+  fpKill(fpGetPid, SIGINT);
+end;
+
+procedure KeyWatchBegin;
+var
+  T: TermIOS;
+  Act: SigActionRec;
+begin
+  if GWatching or not InputIsTerminal or (tcgetattr(0, GWatchOld) <> 0) then Exit;
+  T := GWatchOld;
+  T.c_lflag := T.c_lflag and not ICANON;
+  T.c_cc[VMIN] := 1;
+  T.c_cc[VTIME] := 0;
+  FillChar(Act, SizeOf(Act), 0);
+  Act.sa_handler := SigActionHandler(@WatchSigInt);
+  fpSigAction(SIGINT, @Act, @GWatchPrevInt);
+  GWatching := True;
+  tcsetattr(0, TCSANOW, T);
+end;
+
+procedure KeyWatchEnd;
+begin
+  if not GWatching then Exit;
+  GWatching := False;
+  tcsetattr(0, TCSANOW, GWatchOld);
+  fpSigAction(SIGINT, @GWatchPrevInt, nil);
+end;
+
 function TerminalColumns: Integer;
 var
   WS: TWinSize;
@@ -887,6 +935,14 @@ begin
 end;
 
 { a key pressed and not read yet; focus, mouse and key-up records are not }
+procedure KeyWatchBegin;
+begin
+end;
+
+procedure KeyWatchEnd;
+begin
+end;
+
 function InputWaiting: Boolean;
 var
   H: THandle;
@@ -1043,6 +1099,14 @@ end;
 function InputIsTerminal: Boolean;
 begin
   Result := False;
+end;
+
+procedure KeyWatchBegin;
+begin
+end;
+
+procedure KeyWatchEnd;
+begin
 end;
 
 function InputWaiting: Boolean;

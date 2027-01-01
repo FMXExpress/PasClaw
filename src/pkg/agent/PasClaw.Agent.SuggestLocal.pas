@@ -84,7 +84,7 @@ implementation
 uses
   PasClaw.Agent.Suggest,
   PasClaw.Providers.Relay,   { IsRelayProvider }
-  PasClaw.LineEdit;          { InputIsTerminal, InputWaiting }
+  PasClaw.LineEdit;          { InputIsTerminal, InputWaiting, KeyWatchBegin/End }
 
 function LocalSuggestion(const Prov: ILLMProvider; const Model: string;
   const Msgs: array of TMessage; History: Integer): string;
@@ -228,6 +228,9 @@ begin
     Exit;
   end;
   Waited := 0;
+  { a key typed while we wait must be seen at once, not at Enter }
+  KeyWatchBegin;
+  try
   while True do
   begin
     Job.Lock.Acquire;
@@ -242,6 +245,9 @@ begin
     end;
     Sleep(50);
     Inc(Waited, 50);
+  end;
+  finally
+    KeyWatchEnd;
   end;
   { given up: the thread frees the job when Make returns }
   if Finished then Job.Free;

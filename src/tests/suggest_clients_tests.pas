@@ -198,6 +198,31 @@ begin
   end;
 end;
 
+(* Codex review on #827: a composer closed and opened again gets a new
+   TComposerSuggest; an answer still on its way to the old one must not
+   pass for the new one's first fetch. *)
+procedure TestReopenedComposer;
+var
+  Old, New_: TComposerSuggest;
+  TOld, TNew: Integer;
+begin
+  Old := TComposerSuggest.Create;
+  TOld := Old.Start('chat-1');
+  Old.Free;                                  { the window closed }
+  New_ := TComposerSuggest.Create;           { ...and opened again }
+  try
+    TNew := New_.Start('chat-1');
+    Chk(TNew <> TOld, 'a new composer''s first ticket is not the closed one''s');
+    Chk(not New_.Arrive(TOld, 'chat-1', 'from before', 'chat-1', True, False),
+      'the closed composer''s answer is not taken by the new one');
+    Chk(New_.Fetching, '...and the new one''s own fetch is still awaited');
+    Chk(not New_.Arrive(TNew, 'chat-1', 'old chat''s guess', 'chat-2', True, False),
+      'an answer for a session the window no longer holds is dropped');
+  finally
+    New_.Free;
+  end;
+end;
+
 procedure TestParse;
 var
   Skipped: string;
@@ -343,6 +368,7 @@ end;
 begin
   TestComposer;
   TestParse;
+  TestReopenedComposer;
   TestLocal;
   TestWait;
   TestLineEditor;

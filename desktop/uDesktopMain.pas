@@ -8595,10 +8595,14 @@ begin
     var
       S: TComposerSuggest;
       Box: TMemo;
+      CurSid, CurTitle: string;
     begin
       if (FChatSuggest = nil) or not FChatSuggest.TryGetValue(Key, S) then Exit;
       if not FChatInputs.TryGetValue(Key, Box) then Exit;
-      if S.Arrive(Ticket, Sid, Guess, Sid, Trim(Box.Text) = '', FChatRuns.ContainsKey(Key)) then
+      { the session the window holds NOW: a window closed and reopened
+        meanwhile may be another conversation (Codex review on #827) }
+      CurSid := ChatSessionFor(Key, CurTitle);
+      if S.Arrive(Ticket, Sid, Guess, CurSid, Trim(Box.Text) = '', FChatRuns.ContainsKey(Key)) then
         ChatSuggestPaint(Key);
     end);
 end;
