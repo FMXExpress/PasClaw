@@ -35,6 +35,7 @@ uses
   PasClaw.Client.SettingsLists, PasclawSettingsLists,
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
   PasClaw.Client.Asks, PasclawAskCards,   { a tool's "ask before": Allow / Deny cards }
+  PasClaw.Client.InputHistory,   { the composer's Up-arrow history, the web UI's rules }
   { a model run on this computer and served to the gateway: docs/local-models.md }
   PasClaw.Client.LocalModel, PasClaw.Client.LocalModel.Host,
   PasClaw.Client.LocalModel.Files, PasClaw.Client.LocalModel.Worker,
@@ -1093,6 +1094,7 @@ type
     FSlashList: TListBox;
     FSlashPopup: TPopup;
     FTurns: TList<TChatTurn>;
+    FPromptHistory: TComposerHistory;   { Up / Down through this chat's messages }
     FMaxTokensLabel: TLabel;
     FMemoryBackendCombo: TComboBox;
     FMemoryBrowseStatusLabel: TLabel;
@@ -1816,6 +1818,7 @@ type
     procedure PromptChange(Sender: TObject);
     procedure PromptKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
       Shift: TShiftState);
+    function PromptHistoryKey(var Key: Word; var KeyChar: Char; Shift: TShiftState): Boolean;
     procedure PromptPresetChange(Sender: TObject);
     procedure ProviderCatalogClick(Sender: TObject);
     procedure ProviderComboChange(Sender: TObject);
@@ -4068,6 +4071,7 @@ begin
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
+  FPromptHistory := TComposerHistory.Create;
   FRuns := TChatRuns.Create(FTurns);
   FLiveSaves := TLiveSaves.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
@@ -4228,6 +4232,7 @@ begin
   FAttachments.Free;
   FThinkNoModels.Free;
   FTurns.Free;
+  FPromptHistory.Free;
   FSessionCache.Free;
   FWorkflowNodePositions.Free;
   FWorkflowNodeAwait.Free;
@@ -43523,6 +43528,9 @@ begin
   FTurns.Clear;
   FChatWindowTurns := 0;
   FPromptMemo.Lines.Clear;
+  { Up/Down belong to the chat on screen: not the old one's place or draft }
+  if FPromptHistory <> nil then
+    FPromptHistory.Reset;
   if FAttachments <> nil then
     FAttachments.Clear;
   { the composer starts empty, so a Send waiting for uploads has gone too }
@@ -44401,6 +44409,8 @@ begin
     Inc(FChatGen);
     { a turn running in the chat being left goes on, off screen }
     ChatViewLeave;
+    if FPromptHistory <> nil then
+      FPromptHistory.Reset;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -52067,6 +52077,9 @@ begin
     end;
   end;
 
+  if PromptHistoryKey(Key, KeyChar, Shift) then
+    Exit;
+
   if (Key = vkReturn) and (ssCtrl in Shift) then
   begin
     Key := 0;
@@ -52086,6 +52099,75 @@ begin
     Key := 0;
     KeyChar := #0;
   end;
+end;
+
+(* Up / Down through this chat's messages, as the web UI's composer does
+   (PasClaw.Client.InputHistory has the rules): a single-line draft's Up
+   recalls the newest, a recalled multi-line entry steps only on its first
+   or last line, Down past the newest puts the draft back, any other key
+   ends it. True when the key was taken. After the slash palette, which
+   owns the arrows while it is open. *)
+function TMasterDetailForm.PromptHistoryKey(var Key: Word; var KeyChar: Char;
+  Shift: TShiftState): Boolean;
+var
+  Entries: TStringList;
+  I: Integer;
+  Entry, NewText: string;
+  Act: TComposerHistoryAction;
+begin
+  Result := False;
+  if (FPromptMemo = nil) or (FPromptHistory = nil) then
+    Exit;
+  if ((Key <> vkUp) and (Key <> vkDown)) or
+     (Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) then
+  begin
+    { a modifier on its own does not end it; anything else does }
+    if (Key <> vkShift) and (Key <> vkControl) and (Key <> vkMenu) and
+       ((Key <> 0) or (KeyChar <> #0)) then
+      FPromptHistory.Other;
+    Exit;
+  end;
+  { the box changed by something that was not a key here (New Chat,
+    another session, Send clicked): start again from the newest }
+  FPromptHistory.Sync(FPromptMemo.Text);
+  Entries := TStringList.Create;
+  try
+    for I := 0 to FTurns.Count - 1 do
+      if SameText(FTurns[I].Role, 'user') then
+      begin
+        Entry := HistoryEntryOf(FTurns[I].Text);
+        if Entry <> '' then
+          Entries.Add(Entry);
+      end;
+    if Key = vkUp then
+      Act := FPromptHistory.Up(Entries, FPromptMemo.Text,
+        FPromptMemo.CaretPosition.Line <= 0, NewText)
+    else
+      Act := FPromptHistory.Down(Entries,
+        FPromptMemo.CaretPosition.Line >= FPromptMemo.Lines.Count - 1, NewText);
+  finally
+    Entries.Free;
+  end;
+  if Act = chaPass then
+    Exit;
+  if Act = chaSet then
+  begin
+    { not through PromptChange: a recalled "/..." would open the slash
+      palette, which then takes the next Up }
+    FPromptMemo.OnChange := nil;
+    FPromptMemo.OnChangeTracking := nil;
+    try
+      FPromptMemo.Text := NewText;
+    finally
+      FPromptMemo.OnChange := PromptChange;
+      FPromptMemo.OnChangeTracking := PromptChange;
+    end;
+    FPromptMemo.GoToTextEnd;
+    UpdateComposerState;
+  end;
+  Key := 0;
+  KeyChar := #0;
+  Result := True;
 end;
 
 procedure TMasterDetailForm.EndpointRunClick(Sender: TObject);
