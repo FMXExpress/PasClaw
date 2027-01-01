@@ -406,8 +406,14 @@ begin
     LogWarn('relay worker: dropped an event that is not a request envelope');
     Exit;
   end;
-  LogInfo('relay worker: %s answered from resp-%d', [ReqId, N]);
-  PrintLn(Format('  req-%d answered; waiting for the next request', [N]));
+  if N = 0 then
+    { a next-prompt suggestion, answered empty: no --suggestions }
+    LogInfo('relay worker: %s is a suggestion; answered empty (no --suggestions)', [ReqId])
+  else
+  begin
+    LogInfo('relay worker: %s answered from resp-%d', [ReqId, N]);
+    PrintLn(Format('  req-%d answered; waiting for the next request', [N]));
+  end;
   PostResponse(Ctx, ReqId, Body);
 end;
 
@@ -791,6 +797,9 @@ begin
   PrintLn('                         DIR/resp-N.error.txt. No API key needed. With --dir,');
   PrintLn('                         --model defaults to wildcard. Formats:');
   PrintLn('                         docs/providers-relay.md, "File worker".');
+  PrintLn('  --suggestions          With --dir: write next-prompt suggestion requests');
+  PrintLn('                         (options.kind "suggestion") to files too. Without');
+  PrintLn('                         it they are answered empty at once.');
   PrintLn('  -h, --help             Show this help');
 end;
 
@@ -870,13 +879,14 @@ end;
 (* `pasclaw relay --dir DIR`: no provider and no config; the answers come
    from files. Caps is --model's value, or the wildcard. *)
 function RunFileWorker(var Ctx: TWorkerCtx; const Dir, ModelArg,
-  WorkerIdArg: string): Integer;
+  WorkerIdArg: string; Suggestions: Boolean): Integer;
 begin
   Ctx.Provider := nil;
   Ctx.Caps := ModelArg;
   Ctx.WorkerId := DefaultWorkerId(WorkerIdArg);
   try
     Ctx.Files := TRelayFileWorker.Create(ExpandFileName(Dir));
+    Ctx.Files.Suggestions := Suggestions;
   except
     on E: Exception do
     begin
@@ -894,6 +904,10 @@ begin
     else
       PrintLn('  advertised caps: ' + Ctx.Caps);
     PrintLn('  worker id      : ' + Ctx.WorkerId);
+    if Suggestions then
+      PrintLn('  suggestions    : written to files like any request')
+    else
+      PrintLn('  suggestions    : answered empty (pass --suggestions to write them)');
     PrintLn('');
     PrintLn('Each request is written to req-N.json and req-N.delta.md (N in LATEST).');
     PrintLn('Answer with resp-N.json or resp-N.txt, written under another name and');
@@ -959,7 +973,8 @@ begin
 
   if DirArg <> '' then
   begin
-    Result := RunFileWorker(Ctx, DirArg, ModelArg, WorkerIdArg);
+    Result := RunFileWorker(Ctx, DirArg, ModelArg, WorkerIdArg,
+                            HasFlag(Argv, '--suggestions'));
     Exit;
   end;
 

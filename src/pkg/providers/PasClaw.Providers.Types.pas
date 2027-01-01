@@ -202,6 +202,15 @@ type
        decides; see PasClaw.Tools.ToolLoop). *)
     CallNote:      string;
     Extra:         string;   { provider-specific JSON object }
+    (* What kind of call this is: '' for an ordinary one, 'suggestion' for
+       the gateway's guess at the user's next message (POST /v1/suggest,
+       PasClaw.Agent.Suggest). Only the relay reads it: it marks the
+       envelope ("kind" in its options), hands such a request out only when
+       no ordinary one is waiting for the same worker, waits for it at most
+       20 s and drops it when a new turn starts on OwnerSession. Every other
+       provider ignores both fields. *)
+    Kind:          string;
+    OwnerSession:  string;
   end;
 
 const
@@ -406,6 +415,9 @@ begin
   Result.CacheTTL      := '';
   Result.CacheKey      := '';
   Result.Extra         := '';
+  Result.CallNote      := '';
+  Result.Kind          := '';
+  Result.OwnerSession  := '';
   { Explicit, because a function Result is NOT zero-initialised in Pascal.
     Left unset this read stack garbage, so provider grounding was enabled or
     suppressed at random per call -- observed on the wire as a plain agent

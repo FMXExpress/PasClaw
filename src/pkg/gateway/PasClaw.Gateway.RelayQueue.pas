@@ -121,6 +121,16 @@ const
     reconnects, instead of waiting on a dead stream forever. }
   RelayWorkerReadTimeoutMs = 4 * RelayHeartbeatMs;
 
+  { The longest a next-prompt suggestion (TChatOptions.Kind = 'suggestion',
+    PasClaw.Agent.Suggest) waits for a worker, whatever
+    relay_wait_timeout_ms says. A guess that arrives later than this is no
+    use to a person who has started typing. }
+  RelaySuggestionWaitMs = 20 * 1000;
+
+  { What a suggestion dropped by a new turn on its session answers with
+    (TRelayQueue.CancelSuggestions). }
+  RelaySupersededMsg = 'superseded: a new turn started on this session';
+
 type
   {$IFNDEF FPC}
   { Delphi's RTL doesn't declare TStringArray (FPC's SysUtils does). Alias the
@@ -182,6 +192,13 @@ type
     FDone:           TEvent;
     FResponse:       TRelayResponse;
     FResponseValid:  Boolean;
+    (* A next-prompt suggestion rather than a turn's call: handed out only
+       when no ordinary request is waiting that the same worker could take
+       (PopMatchingRequestLocked), never pins its session to a worker, and
+       is dropped by CancelSuggestions when a new turn starts on
+       OwnerSession. Set before Enqueue. *)
+    FSuggestion:     Boolean;
+    FOwnerSession:   string;
   public
     { Overloaded rather than a single ctor with `const ASessionId: string =
       ''` -- dcc64 rejects calls that supply the optional 4th arg with
@@ -203,6 +220,8 @@ type
     property Done:           TEvent           read FDone;
     property Response:       TRelayResponse   read FResponse;
     property ResponseValid:  Boolean          read FResponseValid;
+    property Suggestion:     Boolean          read FSuggestion write FSuggestion;
+    property OwnerSession:   string           read FOwnerSession write FOwnerSession;
   end;
 
   { Per-connected-worker registration. The queue uses these to filter
@@ -314,6 +333,11 @@ type
       was found and removed; False otherwise (already consumed or
       never enqueued). }
     function  Cancel(const Id: TRelayRequestId): Boolean;
+    { A new turn started on SessionId: every suggestion request made for
+      it (OwnerSession), pending or in flight, leaves the queue and its
+      waiter wakes with RelaySupersededMsg as the error. A worker's late
+      answer to one is dropped like any late answer. Returns how many. }
+    function  CancelSuggestions(const SessionId: string): Integer;
 
     { Operator surface. }
     function  GetStatus: TRelayQueueStatus;
@@ -576,7 +600,8 @@ function TRelayQueue.PopMatchingRequestLocked(const W: TRelayWorker): TRelayRequ
     W.Touch;
     Inc(FStats.InflightRequests);
     Dec(FStats.PendingRequests);
-    if Req.SessionId <> '' then
+    { A suggestion is a side call: the session's turns stay where they are. }
+    if (Req.SessionId <> '') and not Req.FSuggestion then
       FSessionToWorker.Values[Req.SessionId] := W.Id;
   end;
 
@@ -594,6 +619,7 @@ begin
   for i := 0 to FPending.Count - 1 do
   begin
     R := TRelayRequest(FPending[i]);
+    if R.FSuggestion then Continue;   { pass 3 }
     if R.SessionId = '' then Continue;
     Stuck := FSessionToWorker.Values[R.SessionId];
     if (Stuck = W.Id) and W.CanServe(R.Model) then
@@ -614,6 +640,7 @@ begin
   for i := 0 to FPending.Count - 1 do
   begin
     R := TRelayRequest(FPending[i]);
+    if R.FSuggestion then Continue;   { pass 3 }
     if not W.CanServe(R.Model) then Continue;
     if R.SessionId <> '' then
     begin
@@ -621,6 +648,20 @@ begin
       if (Stuck <> '') and (Stuck <> W.Id) and (FindWorker(Stuck) <> nil) then
         Continue;
     end;
+    TakeRequestAtLocked(i, R);
+    Exit(R);
+  end;
+
+  (* Pass 3: next-prompt suggestions, first come first served -- reached
+     only when passes 1 and 2 found no ordinary request this worker would
+     take. A turn waiting on its answer always goes before a guess at what
+     the person will type, even one enqueued earlier: the guess is worth
+     nothing once that turn's reply is late. *)
+  for i := 0 to FPending.Count - 1 do
+  begin
+    R := TRelayRequest(FPending[i]);
+    if not R.FSuggestion then Continue;
+    if not W.CanServe(R.Model) then Continue;
     TakeRequestAtLocked(i, R);
     Exit(R);
   end;
@@ -928,6 +969,62 @@ begin
   finally
     FLock.Release;
   end;
+end;
+
+function TRelayQueue.CancelSuggestions(const SessionId: string): Integer;
+var
+  i: Integer;
+  R: TRelayRequest;
+  Woken: TList;
+begin
+  Result := 0;
+  if SessionId = '' then Exit;
+  Woken := TList.Create;
+  try
+    FLock.Acquire;
+    try
+      for i := FPending.Count - 1 downto 0 do
+      begin
+        R := TRelayRequest(FPending[i]);
+        if R.FSuggestion and (R.FOwnerSession = SessionId) then
+        begin
+          FPending.Delete(i);
+          Dec(FStats.PendingRequests);
+          Woken.Add(R);
+        end;
+      end;
+      if FPending.Count = 0 then FNewWork.ResetEvent;
+      for i := FInflight.Count - 1 downto 0 do
+      begin
+        R := TRelayRequest(FInflight[i]);
+        if R.FSuggestion and (R.FOwnerSession = SessionId) then
+        begin
+          FInflight.Delete(i);
+          Dec(FStats.InflightRequests);
+          Woken.Add(R);
+        end;
+      end;
+      for i := 0 to Woken.Count - 1 do
+      begin
+        R := TRelayRequest(Woken[i]);
+        R.FResponse := Default(TRelayResponse);
+        R.FResponse.ErrMsg := RelaySupersededMsg;
+        R.FResponseValid   := True;
+        { Under the lock: a waiter that timed out meanwhile frees its
+          request only after its Cancel has had the lock, so the event
+          is still there to set. }
+        R.FDone.SetEvent;
+      end;
+    finally
+      FLock.Release;
+    end;
+    Result := Woken.Count;
+  finally
+    Woken.Free;
+  end;
+  if Result > 0 then
+    LogInfo('relay: %d suggestion request(s) for session %s dropped: a new ' +
+            'turn started', [Result, SessionId]);
 end;
 
 procedure TRelayQueue.Enqueue(R: TRelayRequest);

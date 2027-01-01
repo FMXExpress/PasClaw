@@ -250,10 +250,29 @@ this:
   "options": {
     "max_tokens":    8192,
     "temperature":   "0.7",             // string when set; omitted when 0
-    "system_prompt": "..."              // convenience for OpenAI-shaped workers
+    "system_prompt": "...",             // convenience for OpenAI-shaped workers
+    "kind":          "suggestion"       // only on a next-prompt guess; absent otherwise
   }
 }
 ```
+
+`options.kind` is `"suggestion"` on a guess at the user's next message
+([`/v1/suggest`](gateway.md#v1suggest--the-next-prompt-guess)): a short
+request (no tools, `max_tokens` 60) whose answer is optional. A worker may
+answer it like any other, answer it empty (`{"content":""}`) at once, or
+skip work it cannot afford. The gateway treats it differently:
+
+- **It goes last.** A worker is handed a suggestion only when no ordinary
+  request it could serve is pending, even one queued after it.
+- **It waits 20 s at most** for a worker, whatever `relay_wait_timeout_ms`
+  says, and then answers `timeout`.
+- **A new turn drops it.** When the chat sends its next message, the
+  gateway takes that chat's suggestions out of the queue, pending or
+  already taken; a worker's late answer is dropped like any unknown id.
+- **It does not move stickiness.** Serving a suggestion does not pin its
+  chat to that worker (it carries no `session_id`).
+- The relay never gets a guess's `session` context, only the short
+  `recent` one.
 
 Workers parse `tools[].parameters` as a JSON-string-containing-JSON
 (the schema is already JSON, we ship it verbatim under a string key).
@@ -689,8 +708,13 @@ stay in the directory, so it is also a record of the whole session.
 - If the gateway gives up first (`relay_wait_timeout_ms`), the late answer
   is still posted and the gateway drops it; the turn has already ended with
   a timeout. Set the timeout above how long an answer can take.
-- Test: `make test-relay-file-worker` (the parser, the validator and the
-  delta) and `make test-relay-file-worker-e2e` (a real gateway and file
+- A next-prompt suggestion (`options.kind` `"suggestion"`) is answered
+  empty at once and writes no file, so nobody is asked to guess the next
+  message by hand. Start the worker with `--suggestions` to get them as
+  `req-N.json` like any request (the next turn's delta is still against
+  the turn before).
+- Test: `make test-relay-file-worker` (the parser, the validator, the
+  delta and suggestions) and `make test-relay-file-worker-e2e` (a real gateway and file
   worker: a tool round, a bad answer then a fixed one, the final reply).
 
 ## Catalog row
