@@ -41,8 +41,11 @@ unit PasClaw.LineEdit;
   Print(Prompt) + ReadLn it replaced, exactly.
 
   Ghost text. TLineEditor.Suggestion is shown dim after the cursor while
-  the line is empty, and Tab or Right takes it into the line. Nothing
-  sets it yet: it is the hook for suggesting the next prompt.
+  the line is empty, and Tab or Right takes it into the line. The REPLs
+  set it with SetNextLineSuggestion after a turn: the next-prompt guess
+  (PasClaw.Agent.SuggestLocal). Enter on an empty line sends nothing and
+  keeps the guess for the next prompt; LastLineSuggestion and
+  LastLineTookSuggestion say afterwards whether one was shown and taken.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -83,6 +86,7 @@ type
     FDraft: string;
     FPrompt: string;
     FSuggestion: string;
+    FTook: Boolean;         { Tab / Right took the ghost into the line }
     FDone: Boolean;
     FScroll: Integer;       { first character drawn when the line is wider than the row }
     procedure SetText(const S: string);
@@ -110,6 +114,8 @@ type
     property Cursor: Integer read FCursor;
     property Navigating: Boolean read GetNavigating;
     property Suggestion: string read FSuggestion write FSuggestion;
+    { Tab or Right took the ghost into this line. }
+    property SuggestionTaken: Boolean read FTook;
     property Prompt: string read FPrompt;
   end;
 
@@ -154,9 +160,16 @@ function InputIsTerminal: Boolean;
    before, and nothing is written to the history. *)
 function ReadEditedLine(const Prompt, HistoryPath: string; out Line: string): Boolean;
 
-{ The ghost suggestion the next ReadEditedLine shows (empty: none). The
-  hook for prompt suggestions; nothing sets it yet. }
+{ The ghost suggestion the next ReadEditedLine shows (empty: none): the
+  next-prompt guess. Only a terminal shows it; a plain read drops it. }
 procedure SetNextLineSuggestion(const S: string);
+{ The ghost the last ReadEditedLine started with ('' when none was shown),
+  and whether Tab / Right took it into the line. }
+function LastLineSuggestion: string;
+function LastLineTookSuggestion: Boolean;
+(* A key is waiting to be read on an interactive stdin: the person has
+   started typing. False when stdin is not a terminal, or it cannot tell. *)
+function InputWaiting: Boolean;
 
 implementation
 
@@ -309,6 +322,7 @@ begin
   FHistIdx := -1;
   FDraft := '';
   FDone := False;
+  FTook := False;
   FScroll := 0;
 end;
 
@@ -408,10 +422,10 @@ begin
     lkLeft:
       if FCursor > 0 then Dec(FCursor);
     lkRight:
-      if GhostShown then SetText(FSuggestion)
+      if GhostShown then begin SetText(FSuggestion); FTook := True; end
       else if FCursor < FLen then Inc(FCursor);
     lkTab:
-      if GhostShown then SetText(FSuggestion);
+      if GhostShown then begin SetText(FSuggestion); FTook := True; end;
     lkHome:
       FCursor := 0;
     lkEnd:
@@ -692,14 +706,41 @@ var
   GHistory: TStringList = nil;
   GHistoryPath: string = '';
   GNextSuggestion: string = '';
+  GLastSuggestion: string = '';
+  GLastTook: Boolean = False;
 
 procedure SetNextLineSuggestion(const S: string);
 begin
   GNextSuggestion := S;
 end;
 
+function LastLineSuggestion: string;
+begin
+  Result := GLastSuggestion;
+end;
+
+function LastLineTookSuggestion: Boolean;
+begin
+  Result := GLastTook;
+end;
+
+{ A line is done: what its ghost was and whether it was taken. Enter on
+  an empty line sends nothing, so an untaken guess waits for the next
+  prompt, as the web UI's stays in its empty box. }
+procedure NoteLineDone(Ed: TLineEditor; Submitted: Boolean);
+begin
+  GLastSuggestion := Ed.Suggestion;
+  GLastTook := Ed.SuggestionTaken;
+  if Submitted and (Trim(Ed.Text) = '') and not Ed.SuggestionTaken then
+    GNextSuggestion := Ed.Suggestion;
+end;
+
 function PlainReadLine(const Prompt: string; out Line: string): Boolean;
 begin
+  { nothing shows a ghost here }
+  GNextSuggestion := '';
+  GLastSuggestion := '';
+  GLastTook := False;
   Line := '';
   Print(Prompt);
   if EOF then Exit(False);
@@ -724,6 +765,20 @@ end;
 function InputIsTerminal: Boolean;
 begin
   Result := IsATTY(0) = 1;
+end;
+
+function InputWaiting: Boolean;
+var
+  FDs: TFDSet;
+  TV: TTimeVal;
+begin
+  Result := False;
+  if not InputIsTerminal then Exit;
+  fpFD_ZERO(FDs);
+  fpFD_SET(0, FDs);
+  TV.tv_sec := 0;
+  TV.tv_usec := 0;
+  Result := fpSelect(1, @FDs, nil, nil, @TV) > 0;
 end;
 
 function TerminalColumns: Integer;
@@ -764,6 +819,8 @@ begin
     Ed.Width := TerminalColumns;
     Ed.Suggestion := GNextSuggestion;
     GNextSuggestion := '';
+    GLastSuggestion := Ed.Suggestion;
+    GLastTook := False;
     Dec_.Reset;
     tcsetattr(0, TCSANOW, Raw);
     try
@@ -807,6 +864,7 @@ begin
       tcsetattr(0, TCSANOW, Old);
     end;
     PrintLn;
+    NoteLineDone(Ed, Result);
     if Result then
     begin
       Line := Ed.Text;
@@ -826,6 +884,24 @@ var
   Mode: DWORD;
 begin
   Result := GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), Mode);
+end;
+
+{ a key pressed and not read yet; focus, mouse and key-up records are not }
+function InputWaiting: Boolean;
+var
+  H: THandle;
+  Recs: array[0..31] of TInputRecord;
+  N: DWORD;
+  i: Integer;
+begin
+  Result := False;
+  if not InputIsTerminal then Exit;
+  H := GetStdHandle(STD_INPUT_HANDLE);
+  N := 0;
+  if not PeekConsoleInput(H, Recs[0], Length(Recs), N) then Exit;
+  for i := 0 to Integer(N) - 1 do
+    if (Recs[i].EventType = KEY_EVENT) and Recs[i].Event.KeyEvent.bKeyDown then
+      Exit(True);
 end;
 
 { The redraw is VT sequences: a console that will not take them (before
@@ -900,6 +976,8 @@ begin
       Ed.Width := SBI.srWindow.Right - SBI.srWindow.Left + 1;
     Ed.Suggestion := GNextSuggestion;
     GNextSuggestion := '';
+    GLastSuggestion := Ed.Suggestion;
+    GLastTook := False;
     HighS := 0;
     { No line input, no echo, and Ctrl-C as a key, so the console mode is
       put back before the Ctrl-C event goes out. }
@@ -948,6 +1026,7 @@ begin
       SetConsoleMode(H, OldMode);
     end;
     PrintLn;
+    NoteLineDone(Ed, Result);
     if Result then
     begin
       Line := Ed.Text;
@@ -962,6 +1041,11 @@ end;
 {$IFNDEF LINEEDIT_TERM}
 { Delphi on POSIX, DOS, FreePascalOS: the plain read it always was. }
 function InputIsTerminal: Boolean;
+begin
+  Result := False;
+end;
+
+function InputWaiting: Boolean;
 begin
   Result := False;
 end;

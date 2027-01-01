@@ -49,6 +49,7 @@ uses
   PasClaw.Tools.PlanWrite,
   PasClaw.Tools.Worktree,
   PasClaw.Cmd.Attach,         { --attach: the terminal as a gateway client }
+  PasClaw.Agent.SuggestLocal, { TerminalSuggestion -- the next prompt's grey guess }
   PasClaw.Client.Api,         { TChatTurnOptions -- what an attached turn asks for }
   PasClaw.Tools.SendMessage,
   PasClaw.Tools.DB,
@@ -2353,6 +2354,15 @@ begin
           the middle of the NEXT user prompt only loses what they
           were typing, not the existing conversation. }
         PersistSession;
+
+        { The grey guess at the next message, in the empty line the
+          next prompt starts with; Tab or Right takes it. Made here, on
+          the chat's own provider and model, with the last reply and
+          the recent prompts only (PasClaw.Agent.SuggestLocal). Only at
+          a terminal, never on the relay. }
+        if not Offline then
+          SetNextLineSuggestion(TerminalSuggestion(Cfg.PromptSuggestions.Enabled,
+            PrimaryProvider, Model, Msgs, Cfg.PromptSuggestions.History));
       end;
     end;
   finally

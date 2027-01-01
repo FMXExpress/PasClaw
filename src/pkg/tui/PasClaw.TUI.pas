@@ -369,6 +369,7 @@ uses
   DateUtils,
   PasClaw.CliUI,
   PasClaw.LineEdit,                { ReadEditedLine -- the line-mode REPL's prompt }
+  PasClaw.Agent.SuggestLocal,      { TerminalSuggestion -- its next prompt's grey guess }
   PasClaw.Utils,                   { VisibleLength + PadVisibleRight +
                                      TruncateVisible -- the ANSI-aware
                                      width helpers RenderMsgLines and
@@ -3663,6 +3664,14 @@ begin
       Format('[tokens in=%d out=%d, iters=%d]',
         [Loop.LastResp.Usage.InputTokens, Loop.LastResp.Usage.OutputTokens, Loop.Iterations]) +
       Ansi.Reset);
+  (* The grey guess at the next message, in the empty line the next prompt
+     starts with (PasClaw.Agent.SuggestLocal): this REPL keeps no history
+     between turns, so the guess sees this prompt and its reply. *)
+  SetLength(Msgs, 2);
+  Msgs[0] := MakeMessage(mrUser, Text);
+  Msgs[1] := MakeMessage(mrAssistant, Loop.Content);
+  SetNextLineSuggestion(TerminalSuggestion(RouteConfig.PromptSuggestions.Enabled,
+    FProvider, FModel, Msgs, RouteConfig.PromptSuggestions.History));
 end;
 
 procedure TTUI.Run;
@@ -3729,6 +3738,7 @@ begin
     {$ENDIF}
     if LineTyped then
     begin
+      SetNextLineSuggestion('');   { no ghost on a line typed already }
       if EOF then Break;
       ReadLn(Line);
     end

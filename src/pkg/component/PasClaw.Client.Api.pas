@@ -934,6 +934,16 @@ type
        session's next one. Pending is how many are queued. *)
     function Steer(const Session, Text: string; out Pending: Integer;
       out Err: string): Boolean;
+    (* POST /v1/suggest: the gateway's guess at the person's next message
+       after Session's last reply, for a client to show grey in its empty
+       composer (docs/gateway.md, "/v1/suggest"). '' when there is none:
+       Skipped then says why -- the route's own "skipped" (e.g. "disabled"
+       when prompt_suggestions.enabled is off), or the error. WaitMs bounds
+       the call; 0 = ModelTimeoutMs. Ask after the turn's stream ended. *)
+    function Suggest(const Session: string; WaitMs: Integer;
+      out Skipped: string): string;
+    { POST /v1/suggest/feedback: whether Session's last guess was taken. }
+    function SuggestFeedback(const Session: string; Accepted: Boolean): Boolean;
 
     (* Subscribe to /v1/desktop/events and pump until the callback stops it or
        the connection drops. BLOCKS -- run it on its own thread. The FMX
@@ -1366,6 +1376,7 @@ implementation
 uses
   PasClaw.JSON,
   PasClaw.Utils,
+  PasClaw.Client.Suggest,    { ParseSuggestReply -- /v1/suggest's answer }
   DateUtils,                 { MilliSecondsBetween -- request timing }
   Math,                      { Ceil, Floor, Min, Max -- window geometry }
   {$IFDEF FPC}
@@ -7679,6 +7690,58 @@ begin
     except
       on E: Exception do
         Err := E.Message;
+    end;
+  finally
+    Req.Free;
+  end;
+end;
+
+function TPasClawClient.Suggest(const Session: string; WaitMs: Integer;
+  out Skipped: string): string;
+var
+  Req: TJsonObject;
+begin
+  Result := '';
+  Skipped := '';
+  if Trim(Session) = '' then
+  begin
+    Skipped := 'no session';
+    Exit;
+  end;
+  if WaitMs <= 0 then WaitMs := FModelTimeoutMs;
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('session', Session);
+    try
+      Result := ParseSuggestReply(RequestT('POST', '/v1/suggest', Req.ToJSON, WaitMs),
+                                  Skipped);
+    except
+      on E: Exception do
+      begin
+        Result := '';
+        Skipped := E.Message;
+      end;
+    end;
+  finally
+    Req.Free;
+  end;
+end;
+
+function TPasClawClient.SuggestFeedback(const Session: string; Accepted: Boolean): Boolean;
+var
+  Req: TJsonObject;
+begin
+  Result := False;
+  if Trim(Session) = '' then Exit;
+  Req := TJsonObject.Create;
+  try
+    Req.PutStr('session', Session);
+    Req.PutBool('accepted', Accepted);
+    try
+      Request('POST', '/v1/suggest/feedback', Req.ToJSON);
+      Result := True;
+    except
+      Result := False;
     end;
   finally
     Req.Free;

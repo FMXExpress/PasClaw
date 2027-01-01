@@ -22,6 +22,7 @@ uses
   uDesktopGlyphs in 'uDesktopGlyphs.pas',
   PasClaw.Client.Api in '..\src\pkg\component\PasClaw.Client.Api.pas',
   PasClaw.Client.InputHistory in '..\src\pkg\component\PasClaw.Client.InputHistory.pas',
+  PasClaw.Client.Suggest in '..\src\pkg\component\PasClaw.Client.Suggest.pas',
   PasClaw.JSON in '..\src\pkg\json\PasClaw.JSON.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',

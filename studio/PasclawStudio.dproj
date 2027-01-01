@@ -361,6 +361,7 @@
         <DCCReference Include="PasclawClipFiles.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.Attach.pas"/>
         <DCCReference Include="..\src\pkg\component\PasClaw.Client.InputHistory.pas"/>
+        <DCCReference Include="..\src\pkg\component\PasClaw.Client.Suggest.pas"/>
         <DCCReference Include="PasclawMini.pas"/>
         <DCCReference Include="PasclawInline.pas"/>
         <DCCReference Include="PasclawRichText.pas"/>
