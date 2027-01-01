@@ -1,0 +1,12 @@
+{
+  "name": "duration",
+  "lang": "python",
+  "difficulty": "easy",
+  "brief": "In duration.py implement parse_duration(s) -> int, the number of seconds. The input is one or more <number><unit> parts with units d, h, m and s (case-insensitive), optionally separated by spaces, e.g. '1h30m', '2d 4h', '90S'; leading and trailing spaces are ignored. A number may have a fraction ('1.5h' is 5400); the total is rounded to the nearest second. A bare number with no unit means seconds ('42' is 42), but only when it is the whole input. Raise ValueError for empty or whitespace-only input, an unknown unit, a unit given twice ('1h2h'), a negative number, or any other text. Raise TypeError when s is not a str. Run the visible tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

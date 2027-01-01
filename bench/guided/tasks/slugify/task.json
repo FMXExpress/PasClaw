@@ -1,0 +1,12 @@
+{
+  "name": "slugify",
+  "lang": "python",
+  "difficulty": "easy",
+  "brief": "In slug.py implement slugify(text, max_len=None) -> str. Rules: lowercase the text; accented letters become their plain ASCII letter (e.g. '\u00e9' -> 'e', '\u00fc' -> 'u'); every run of characters that are not ASCII letters or digits becomes a single '-'; the result never starts or ends with '-'; text with no letters or digits gives ''. When max_len is given the result has at most max_len characters: cut at the last '-' that keeps it within the limit (the result never ends with '-'), or hard-cut a single word that is longer than max_len. max_len below 1 raises ValueError. text that is not a str raises TypeError. Run the visible tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

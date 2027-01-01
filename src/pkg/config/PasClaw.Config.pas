@@ -15,6 +15,7 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Stream.Reliability,
   PasClaw.Permissions,     { TPermRuleArray -- the ordered allow/deny/ask list }
+  PasClaw.Config.Guide,    { TGuideConfig -- the "guide" block (guided runs) }
   PasClaw.Shell.Backend;   { TShellBackendKind -- typed enum the
                              ShellBackend field uses. Defining it
                              in the leaf shell unit means
@@ -1343,6 +1344,10 @@ type
     SessionsCleanupDays:   Integer;
     Backup:                TBackupConfig;
     Verification:          TVerificationConfig;
+    (* Guided runs (PasClaw.Agent.Guide): rules on tool calls and results,
+       a finish gate and a fresh-context self-review. Off by default; the
+       `guided` built-in profile turns it on. See docs/guided-runs.md. *)
+    Guide:                 TGuideConfig;
     DecisionModels:        TDecisionModelsConfig;
     (* Wall-clock bound, in seconds, on every shell_exec / execute_code /
        shell-skill command. Before this there was none: a command that
@@ -2017,6 +2022,7 @@ begin
   Backup.IncludeSecrets := True;   { see the field comment: a backup should restore the integrations too }
   Verification.ScenariosDir := '';  { off until the operator points at a scenarios dir }
   Verification.MaxRounds    := 2;
+  Guide := DefaultGuideConfig;      { off; the `guided` profile turns it on }
   DecisionModels.RequireBench := True;  { a backend is used only where a bench showed it helps }
   ShellTimeoutSec        := 600;   { ten minutes; long enough for a build, short enough to notice }
   ExecuteCodeDefaultLang := 'auto';
@@ -3009,6 +3015,11 @@ begin
       end;
     end;
 
+    { guide: only what differs from the default, so a profile's guide
+      still applies over a saved file }
+    if GuideConfigToJSON(Guide) <> '' then
+      Root.PutRaw('guide', GuideConfigToJSON(Guide));
+
     if (Length(DecisionModels.Backends) > 0) or (Length(DecisionModels.Points) > 0)
        or not DecisionModels.RequireBench then
     begin
@@ -3159,6 +3170,8 @@ var
   HdrKeys: TStringList;
   i, j: Integer;
   AskLevel: TAskBeforeLevel;
+  GuideWarn: TStringList;
+  GuideWarnIdx: Integer;
 begin
   if Trim(S) = '' then Exit;
   Root := TJsonObject.Parse(S);
@@ -3562,6 +3575,19 @@ begin
       if Verification.MaxRounds < 1 then Verification.MaxRounds := 1;
     finally
       Obj.Free;
+    end;
+    Obj := Root.ChildObject('guide');
+    if Obj <> nil then
+    begin
+      GuideWarn := TStringList.Create;
+      try
+        ApplyGuideJSON(Guide, Obj, GuideWarn);
+        for GuideWarnIdx := 0 to GuideWarn.Count - 1 do
+          LogWarn('config: %s', [GuideWarn[GuideWarnIdx]]);
+      finally
+        GuideWarn.Free;
+        Obj.Free;
+      end;
     end;
     Obj := Root.ChildObject('decision_models');
     if Obj <> nil then

@@ -1,0 +1,12 @@
+{
+  "name": "roman",
+  "lang": "python",
+  "difficulty": "easy",
+  "brief": "In roman.py implement to_roman(n) and from_roman(s). to_roman takes an int from 1 to 3999 and returns its standard Roman numeral (subtractive forms IV, IX, XL, XC, CD, CM). Outside 1..3999 raise ValueError; anything that is not an int (a bool or a float included) raises TypeError. from_roman accepts upper or lower case and returns the int. It raises ValueError for anything that is not the standard numeral of a number in 1..3999 -- for example '', 'IIII', 'VV', 'IC', 'XM', 'MMMM', 'ABC' -- so that from_roman(to_roman(n)) == n and to_roman(from_roman(s)) == s.upper() always hold; a non-str raises TypeError. Run the visible tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

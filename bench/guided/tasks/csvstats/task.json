@@ -1,0 +1,12 @@
+{
+  "name": "csvstats",
+  "lang": "python",
+  "difficulty": "medium",
+  "brief": "In csvstats.py implement summarize(text) -> dict. text is CSV with a header row, read with the csv module's rules (a quoted field may hold commas and quotes). For every column with at least one numeric cell return {column: {'count': n, 'min': x, 'max': y, 'mean': m}}, counting only the cells that parse as a number (int or float; spaces around it are ignored); other cells in that column are skipped. min, max and mean are floats, mean rounded to 2 decimals. Columns with no numeric cell are left out. Blank lines are skipped; a row shorter than the header simply has no value for the missing columns. Empty text, or a header with no rows, gives {}. Run the visible tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

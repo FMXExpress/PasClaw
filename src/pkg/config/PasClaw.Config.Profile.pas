@@ -6,7 +6,7 @@
   embedded as Pascal string constants below; operators can add their
   own by dropping files at $PASCLAW_HOME/profiles/<name>.json.
 
-  Seven built-ins:
+  Eight built-ins:
 
     stock       TConfig.Create's exact defaults. Adopted the bench-
                 grounded lean-edit shape (bench/swe/README.md): vault OFF
@@ -57,6 +57,11 @@
                 or a person answers as the model): low-token plus
                 checkpoints, one model, no web/vault, no agent-authored
                 skills or distiller, 200 iterations, 1 h relay wait.
+
+    guided      Guided runs (docs/guided-runs.md): every built-in guide
+                rule, the evidence finish gate and the fresh-context
+                self-review with one repair turn. Nothing else changes,
+                so stock against guided is a clean A/B.
 
   Selection precedence (highest wins):
 
@@ -295,6 +300,37 @@ const
     '}' +
     '}';
 
+  (* guided: the guide layer on and nothing else changed (a stock run
+     with guided runs on top), so `bench/guided` compares stock against
+     guided on exactly this. Every built-in detector as a rule, the
+     evidence gate (one nudge) and the self-review (one repair). *)
+  Profile_Guided: string =
+    '{' +
+    '"_description":"Guided runs: every built-in guide rule, the evidence ' +
+    'finish gate and a fresh-context self-review with one repair turn. ' +
+    'Nothing else changes. See docs/guided-runs.md.",' +
+    '"guide":{' +
+      '"enabled":true,' +
+      '"finish_gate":"evidence",' +
+      '"finish_gate_nudges":1,' +
+      '"self_review":{"enabled":true,"max_repairs":1},' +
+      '"rules":[' +
+        '{"id":"truncated-write","on":"tool_result","when":"truncated_write",' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"edit-mismatch","on":"tool_result","when":"edit_mismatch",' +
+          '"do":"tell","max_fires":3},' +
+        '{"id":"shell-file-patch","on":"tool_call","when":"shell_file_patch",' +
+          '"do":"refuse","max_fires":1},' +
+        '{"id":"tests-regressed","on":"tool_result","when":"tests_regressed",' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"green-unread-diff","on":"tool_result","when":"green_unread_diff",' +
+          '"do":"tell","max_fires":1},' +
+        '{"id":"repeat-failure","on":"tool_result","when":"repeat_failure",' +
+          '"do":"tell","max_fires":2}' +
+      ']' +
+    '}' +
+    '}';
+
   (* `stock` mirrors TConfig.Create's exact defaults as an explicit
      profile so `pasclaw profile show stock` documents the fresh-
      install state. Applying it is a no-op (FromJSON sees its own
@@ -353,7 +389,7 @@ type
 
 function Builtins: TBuiltinArray;
 begin
-  SetLength(Result, 7);
+  SetLength(Result, 8);
   Result[0].Name := 'stock';      Result[0].Body := Profile_Stock;
   Result[1].Name := 'baseline';   Result[1].Body := Profile_Baseline;
   Result[2].Name := 'low-token';  Result[2].Body := Profile_LowToken;
@@ -361,6 +397,7 @@ begin
   Result[4].Name := 'max-build';  Result[4].Body := Profile_MaxBuild;
   Result[5].Name := 'all-on';     Result[5].Body := Profile_AllOn;
   Result[6].Name := 'relay-build'; Result[6].Body := Profile_RelayBuild;
+  Result[7].Name := 'guided';     Result[7].Body := Profile_Guided;
 end;
 
 function ExtractDescription(const Body: string): string;

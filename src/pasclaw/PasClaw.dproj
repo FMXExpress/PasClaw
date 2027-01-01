@@ -193,6 +193,7 @@
 
         <!-- pkg/config -->
         <DCCReference Include="..\pkg\config\PasClaw.Config.pas"/>
+        <DCCReference Include="..\pkg\config\PasClaw.Config.Guide.pas"/>
         <DCCReference Include="..\pkg\config\PasClaw.Doctor.pas"/>
 
         <!-- pkg/json -->
@@ -405,6 +406,7 @@
 
         <!-- pkg/agent (TPasClawAgent component lives here; PasClaw.Component is a back-compat shim) -->
         <DCCReference Include="..\pkg\agent\PasClaw.Agent.pas"/>
+        <DCCReference Include="..\pkg\agent\PasClaw.Agent.Guide.pas"/>
         <DCCReference Include="..\pkg\component\PasClaw.Component.pas"/>
 
         <!-- pkg/markdown (markdown -> ANSI terminal renderer) -->

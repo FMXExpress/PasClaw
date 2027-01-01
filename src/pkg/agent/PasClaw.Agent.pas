@@ -869,6 +869,7 @@ begin
   Cfg.OnToolCall    := ForwardToolCall;
   Cfg.OnToolResult  := ForwardToolResult;
   Cfg.StreamReliability := FConfig.StreamReliability;
+  Cfg.Guide := FConfig.Guide;   { guided runs, when its config turns them on }
   { Honour the byte cap so oversized tool results are diverted to the
     OutputCache (and surfaced via tool_output_get, which EnsureRegistry
     registers when this is > 0). Without this the loop saw the record

@@ -1071,6 +1071,8 @@ uses
   PasClaw.Gateway.ConfigApply,   { what a PUT /v1/config applied now, what waits }
   PasClaw.Tools.ComputerUse,   { ApplyComputerUseTools -- the Settings switch, live }
   PasClaw.Agent.Verify,   { FormatVerificationNotice -- every route says when a turn is NOT verified }
+  PasClaw.Agent.Guide,    { GuideStatsJSON / GuideStatsReset -- guided runs in /v1/stats }
+  PasClaw.Config.Guide,   { GuideTurnStatsJSON -- a guided turn's own stats in its reply }
   DateUtils,
   {$IFDEF FPC}{$IFDEF UNIX}BaseUnix,{$ENDIF}{$ENDIF}
   { Windows API for IsRestrictedFsPath's reparse-point resolution
@@ -8009,7 +8011,10 @@ begin
   if P = 0 then Exit(Body);
   Result := Copy(Body, 1, P - 1);
   if Trim(Result) <> '{' then Result := Result + ',';
-  Result := Result + '"prompt_suggestions":' + SuggestStatsJSON + '}';
+  Result := Result + '"prompt_suggestions":' + SuggestStatsJSON +
+            { guided runs since start: rule firings, the gate, the review
+              (PasClaw.Agent.Guide; in memory, like the guesses' counts) }
+            ',"guide":' + GuideStatsJSON + '}';
 end;
 
 procedure TGatewayServer.HandleStats(AResp: TIdHTTPResponseInfo);
@@ -8235,6 +8240,7 @@ begin
   StatsCacheDrop;
   { and the next-prompt guesses' counts, which only live in memory }
   SuggestStatsReset;
+  GuideStatsReset;
 
   LogInfo('stats reset: %d session(s) cleared, %d bucket(s) removed, %d skipped',
           [Cleared, Buckets, Skipped]);
@@ -10133,6 +10139,10 @@ begin
     LocalCfg.ScenariosDir    := ResolveScenariosDir(FCfg);
     LocalCfg.VerifyMaxRounds := FCfg.Verification.MaxRounds;
   end;
+  { Guided runs from config, for every gateway chat path, unless the
+    caller set its own. }
+  if not LocalCfg.Guide.Enabled then
+    LocalCfg.Guide := FCfg.Guide;
 
   { Working-state flush at compaction time -- see TCompactFlush for
     why the gateway flushes here and nowhere else. Wired centrally so
@@ -11188,6 +11198,8 @@ begin
       VerJ.PutStr ('summary', Loop.VerifyReport);
       RespJ.PutObject('verification', VerJ);
     end;
+    { a guided turn: rule firings, the finish gate, the self-review }
+    if Loop.Guide.Active then RespJ.PutRaw('guide', GuideTurnStatsJSON(Loop.Guide));
     WriteJSON(AResp, 200, RespJ.ToJSON);
   finally
     RespJ.Free;
@@ -14209,6 +14221,8 @@ begin
     try
       VerObj := VerificationJSON(Loop);   { and the same object /v1/chat returns }
       if VerObj <> nil then ReplyObj.PutObject('verification', VerObj);
+      { a guided turn's rule firings, gate and review, as /v1/chat gives them }
+      if Loop.Guide.Active then ReplyObj.PutRaw('guide', GuideTurnStatsJSON(Loop.Guide));
       if FDebugIO then LogDebug('chat/completions -> 200 JSON: %s', [ReplyObj.ToJSON]);
       WriteJSON(AResp, 200, ReplyObj.ToJSON);
     finally
