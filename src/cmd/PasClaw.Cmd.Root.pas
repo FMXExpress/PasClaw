@@ -34,6 +34,7 @@ uses
   PasClaw.Config,
   PasClaw.Utils,
   PasClaw.Cmd.Onboard,
+  PasClaw.Cmd.Help,
   PasClaw.Cmd.Agent,
   PasClaw.Cmd.Auth,
   PasClaw.Cmd.Gateway,
@@ -295,6 +296,7 @@ var
   Cmd: string;
   ArgArr: TArray<string>;
   Cfg: TConfig;
+  HelpText: string;
 begin
   { Result := 0 removed -- dead write per dcc64 H2077. Every exit
     path assigns Result before returning: Exit(0) for the help
@@ -330,6 +332,17 @@ begin
 
     Cmd := Args[0];
     ArgArr := ToArray(Args, 1);
+    { Commands that don't parse -h / --help themselves would otherwise
+      run (gateway started a server, onboard ran the wizard). }
+    if ArgvWantsHelp(ArgArr) then
+    begin
+      HelpText := BuiltinCommandHelp(Cmd);
+      if HelpText <> '' then
+      begin
+        PrintLn(HelpText);
+        Exit(0);
+      end;
+    end;
     Result := DispatchCommand(Cmd, ArgArr);
   finally
     Args.Free;
