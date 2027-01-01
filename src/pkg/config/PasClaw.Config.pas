@@ -776,6 +776,30 @@ type
     Warm:    Boolean;
   end;
 
+  (* TPromptSuggestionsConfig -- "prompt_suggestions": the grey guess at
+     the user's next message a client shows in an empty composer when a
+     turn ends (POST /v1/suggest, PasClaw.Agent.Suggest).
+       Enabled:          the route answers "skipped":"disabled" when off.
+                         Default True.
+       Context:          "auto" (default) | "recent" | "session". What the
+                         model is shown: "recent" is the last reply and the
+                         user's recent prompts; "session" is the turn's own
+                         request (system prompt, tools, history) so a
+                         provider's prompt cache serves it; "auto" takes
+                         "session" only when the session's last turn read
+                         from the cache under five minutes ago, its history
+                         is under MaxSessionTokens and the provider is not
+                         the relay. Never "session" on the relay.
+       History:          the user's prompts "recent" includes. Default 10.
+       MaxSessionTokens: "auto"'s ceiling for "session" (chars/4).
+                         Default 50000. *)
+  TPromptSuggestionsConfig = record
+    Enabled:          Boolean;
+    Context:          string;
+    History:          Integer;
+    MaxSessionTokens: Integer;
+  end;
+
   (* TStreamReliabilityConfig is declared in PasClaw.Stream.Reliability
      -- this unit re-exports nothing, just folds the record into
      TConfig as the persisted operator-facing shape. See the
@@ -1001,6 +1025,7 @@ type
     STT:        TSTTConfig;
     Sounds:     TSoundsConfig;
     PromptCache: TPromptCacheConfig;
+    PromptSuggestions: TPromptSuggestionsConfig;
     (* Sender allowlist -- canonical PasClaw.Identity strings or
        wildcards ("slack:U123", "telegram:*", "*"). Channels call
        PasClaw.Identity.IsAllowedSender(Identity, AllowSenders)
@@ -1917,6 +1942,10 @@ begin
   STT.GeminiModel      := '';
   STT.Language         := '';
   PromptCache.Enabled  := True;  { default-on; see TPromptCacheConfig comment }
+  PromptSuggestions.Enabled          := True;
+  PromptSuggestions.Context          := 'auto';
+  PromptSuggestions.History          := 10;
+  PromptSuggestions.MaxSessionTokens := 50000;
   PromptCache.TTL      := '1h';  { 1h cache hits well across back-to-back runs (bench/swe/results/ablation.md). 5m was the historical default; 1h is one of the six zero-prompt-cost behavioral toggles the bench identified as a free upgrade. }
   VaultToolsEnabled    := False; { off by default per the bench-grounded "stock = lean-edit shape" verdict (bench/swe/README.md). Vault entries are never called across the bench's 45+ cells -- the model has them as training data. Onboarding asks (default Y for operators who DO use the vault). }
   ProfileName          := '';    { filled in by LoadConfig once a profile's layers apply }
@@ -2416,6 +2445,20 @@ begin
       Tmp.PutStr ('ttl',     PromptCache.TTL);
       if PromptCache.Warm then Tmp.PutBool('warm', True);
       Root.PutObject('prompt_cache', Tmp);
+    end;
+
+    { prompt_suggestions: only when a key is off its default, like
+      prompt_cache; missing object => the defaults. }
+    if (not PromptSuggestions.Enabled) or (PromptSuggestions.Context <> 'auto') or
+       (PromptSuggestions.History <> 10) or
+       (PromptSuggestions.MaxSessionTokens <> 50000) then
+    begin
+      Tmp := TJsonObject.Create;
+      Tmp.PutBool('enabled',            PromptSuggestions.Enabled);
+      Tmp.PutStr ('context',            PromptSuggestions.Context);
+      Tmp.PutInt ('history',            PromptSuggestions.History);
+      Tmp.PutInt ('max_session_tokens', PromptSuggestions.MaxSessionTokens);
+      Root.PutObject('prompt_suggestions', Tmp);
     end;
 
     if Length(AllowSenders) > 0 then
@@ -3372,6 +3415,26 @@ begin
       PromptCache.Enabled := Obj.GetBool('enabled', PromptCache.Enabled);
       PromptCache.TTL     := Obj.GetStr ('ttl',     PromptCache.TTL);
       PromptCache.Warm    := Obj.GetBool('warm',    PromptCache.Warm);
+    finally
+      Obj.Free;
+    end;
+
+    Obj := Root.ChildObject('prompt_suggestions');
+    if Obj <> nil then
+    try
+      PromptSuggestions.Enabled := Obj.GetBool('enabled', PromptSuggestions.Enabled);
+      PromptSuggestions.Context := LowerCase(Trim(Obj.GetStr('context',
+                                     PromptSuggestions.Context)));
+      { an unknown value is "auto", not an error at start-up }
+      if (PromptSuggestions.Context <> 'recent') and
+         (PromptSuggestions.Context <> 'session') then
+        PromptSuggestions.Context := 'auto';
+      PromptSuggestions.History := Integer(Obj.GetInt('history', PromptSuggestions.History));
+      if PromptSuggestions.History < 0 then PromptSuggestions.History := 0;
+      if PromptSuggestions.History > 50 then PromptSuggestions.History := 50;
+      PromptSuggestions.MaxSessionTokens := Integer(Obj.GetInt('max_session_tokens',
+                                              PromptSuggestions.MaxSessionTokens));
+      if PromptSuggestions.MaxSessionTokens < 0 then PromptSuggestions.MaxSessionTokens := 0;
     finally
       Obj.Free;
     end;

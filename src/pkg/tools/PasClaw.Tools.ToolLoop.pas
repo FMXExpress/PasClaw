@@ -792,6 +792,13 @@ function ProviderRefused(const Loop: TToolLoopResult; out Msg: string): Boolean;
   moves. }
 function StripTurnClock(const S: string): string;
 
+(* SP without the turn's volatile parts (the working state, the working
+   directory's listing), which go in Moved: the system prompt a call-note
+   provider (ICallNote) is sent, with Moved for its call note. Public so a
+   side call that wants the turn's cached prefix (the gateway's next-prompt
+   suggestion) can send the same prompt. *)
+function WithoutTurnVolatile(const SP: string; out Moved: string): string;
+
 implementation
 
 uses

@@ -61,6 +61,16 @@ function ParseFileResponse(const Text: string; IsJSON: Boolean;
 function BuildRelayDelta(const EnvelopeJSON: string; N: Integer;
   PrevMessages: TStrings): string;
 
+(* The envelope is a next-prompt suggestion: "kind":"suggestion" in its
+   options (POST /v1/suggest; docs/providers-relay.md). *)
+function IsSuggestionEnvelope(const EnvelopeJSON: string): Boolean;
+
+const
+  { What the file worker answers a suggestion with when it was not started
+    with --suggestions: an empty reply, at once, so nobody is asked to guess
+    what they will type next and the request does not sit in the queue. }
+  FileWorkerSkippedSuggestionBody = '{"content":"","finish_reason":"stop"}';
+
 type
   TRelayFileWorker = class
   private
@@ -70,6 +80,7 @@ type
     FIds: TStringList;      { request id=N, so a redelivered request keeps its N }
     FPollMs: Integer;
     FTimeoutMs: Integer;
+    FSuggestions: Boolean;
     function PathOf(const Name: string): string;
     function FindHighestRequest: Integer;
   public
@@ -87,6 +98,11 @@ type
     { Give up waiting after this long (Handle returns False); 0, the
       default, waits for as long as it takes. }
     property TimeoutMs: Integer read FTimeoutMs write FTimeoutMs;
+    (* `pasclaw relay --dir DIR --suggestions`: write next-prompt
+       suggestion requests to files like any other request. Off (the
+       default), Handle answers one at once with
+       FileWorkerSkippedSuggestionBody and writes nothing (N is 0). *)
+    property Suggestions: Boolean read FSuggestions write FSuggestions;
   end;
 
 implementation
@@ -780,10 +796,32 @@ begin
   end;
 end;
 
+function IsSuggestionEnvelope(const EnvelopeJSON: string): Boolean;
+var
+  Env, Opts: TJsonObject;
+begin
+  Result := False;
+  Env := JsonTryParse(EnvelopeJSON);
+  if Env = nil then Exit;
+  try
+    Opts := Env.ChildObject('options');
+    if Opts = nil then Exit;
+    try
+      Result := Opts.GetStr('kind', '') = 'suggestion';
+    finally
+      Opts.Free;
+    end;
+  finally
+    Env.Free;
+  end;
+end;
+
 function TRelayFileWorker.Handle(const EnvelopeJSON: string; out ReqId: string;
   out N: Integer; out BodyJSON: string; Aborted: PBoolean): Boolean;
 var
   Env, TObj: TJsonObject;
+  Suggestion: Boolean;
+  NoPrev: TStringList;
   Tools: TJsonArray;
   ToolNames: TStringList;
   i: Integer;
@@ -825,6 +863,13 @@ begin
     end;
     if ReqId = '' then Exit;
 
+    Suggestion := IsSuggestionEnvelope(EnvelopeJSON);
+    if Suggestion and not FSuggestions then
+    begin
+      BodyJSON := FileWorkerSkippedSuggestionBody;
+      Exit(True);
+    end;
+
     K := FIds.IndexOfName(ReqId);
     if K >= 0 then
       N := StrToIntDef(FIds.ValueFromIndex[K], 0)   { redelivered: same files }
@@ -834,8 +879,22 @@ begin
       Inc(FNext);
       FIds.Add(ReqId + '=' + IntToStr(N));
       WriteFileTextAtomic(PathOf(Format('req-%d.json', [N])), EnvelopeJSON);
-      WriteFileTextAtomic(PathOf(Format('req-%d.delta.md', [N])),
-                          BuildRelayDelta(EnvelopeJSON, N, FPrev));
+      if Suggestion then
+      begin
+        (* A suggestion is a side call with its own short messages: its
+           delta shows them all, and the next turn's delta is still taken
+           against that turn's previous request. *)
+        NoPrev := TStringList.Create;
+        try
+          WriteFileTextAtomic(PathOf(Format('req-%d.delta.md', [N])),
+                              BuildRelayDelta(EnvelopeJSON, N, NoPrev));
+        finally
+          NoPrev.Free;
+        end;
+      end
+      else
+        WriteFileTextAtomic(PathOf(Format('req-%d.delta.md', [N])),
+                            BuildRelayDelta(EnvelopeJSON, N, FPrev));
       WriteFileTextAtomic(PathOf('LATEST'), IntToStr(N) + LF);
     end;
 

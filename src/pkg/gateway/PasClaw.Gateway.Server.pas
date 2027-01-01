@@ -282,6 +282,16 @@ type
     procedure HandleTools(AResp: TIdHTTPResponseInfo);
     procedure HandleContext(ARequest: TIdHTTPRequestInfo;
                             AResp: TIdHTTPResponseInfo);
+    (* POST /v1/suggest: a guess at the user's next message for an empty
+       composer (PasClaw.Agent.Suggest), and POST /v1/suggest/feedback:
+       whether the person took it. *)
+    procedure HandleSuggest(ARequest: TIdHTTPRequestInfo;
+                            AResp: TIdHTTPResponseInfo);
+    procedure HandleSuggestFeedback(ARequest: TIdHTTPRequestInfo;
+                                    AResp: TIdHTTPResponseInfo);
+    { A turn is starting on SessionId: a guess still being made for its
+      previous reply is dropped, the relay's copy included. }
+    procedure NoteTurnStarting(const SessionId: string);
     procedure HandleMCPList(AResp: TIdHTTPResponseInfo);
     { GET /v1/mcp/catalog: the bundled catalog, for the MCP tab's "Add from
       catalog". }
@@ -1129,6 +1139,8 @@ uses
   PasClaw.Agent.Compact,
   PasClaw.Agent.Prune,
   PasClaw.Agent.ContextUsage,  { BuildContextUsage -- /v1/context }
+  PasClaw.Agent.Suggest,       { the next-prompt guess -- /v1/suggest }
+  PasClaw.Providers.Relay,     { IsRelayProvider -- /v1/suggest never sends the session }
   PasClaw.Identity,
   PasClaw.Vault.Client,     { SearchVault / GetVaultEntry -- /v1/vault browse }
   PasClaw.Gateway.ToolView,
@@ -1629,6 +1641,9 @@ begin
       S.Touch;
       S.Save;
       Result := True;
+      { For /v1/suggest's "auto": did this turn read from the provider's
+        cache, and when did it end. In memory only. }
+      SuggestNoteTurnEnded(SessionId, Loop.TotalUsage.CacheReadTokens);
     finally
       S.Free;
     end;
@@ -2866,6 +2881,8 @@ begin
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/status')  then HandleStatus(AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/tools')   then HandleTools(AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/context') then HandleContext(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/suggest') then HandleSuggest(ARequest, AResponse)
+    else if (ARequest.Command = 'POST') and (Doc = '/v1/suggest/feedback') then HandleSuggestFeedback(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/chat')    then HandleChat(ARequest, AResponse)
     else if (ARequest.Command = 'POST') and (Doc = '/v1/steer')   then HandleSteer(ARequest, AResponse)
     else if (ARequest.Command = 'GET')  and (Doc = '/v1/permissions') then HandlePermissionsList(AResponse)
@@ -3467,6 +3484,270 @@ begin
     finally
       Report.Free;
     end;
+  finally
+    Req.Free;
+  end;
+end;
+
+procedure TGatewayServer.NoteTurnStarting(const SessionId: string);
+var
+  Q: TRelayQueue;
+begin
+  if SessionId = '' then Exit;
+  SuggestNoteTurnStarting(SessionId);
+  Q := GetGlobalRelayQueue;
+  if Q <> nil then Q.CancelSuggestions(SessionId);
+end;
+
+function SuggestReplyJSON(const Suggestion, Ctx: string; MsgCount: Integer;
+  const Skipped: string): string;
+(* The one shape /v1/suggest answers with:
+     {"suggestion":"...","context":"recent"|"session"|"","messages":N}
+   plus "skipped":"<reason>" when suggestion is "". context is "" when no
+   model call was made (disabled, no session, not after a reply). *)
+var
+  Root: TJsonObject;
+begin
+  Root := TJsonObject.Create;
+  try
+    Root.PutStr('suggestion', Suggestion);
+    Root.PutStr('context',    Ctx);
+    Root.PutInt('messages',   MsgCount);
+    if Suggestion = '' then Root.PutStr('skipped', Skipped);
+    Result := Root.ToJSON;
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleSuggest(ARequest: TIdHTTPRequestInfo;
+                                       AResp: TIdHTTPResponseInfo);
+(* POST /v1/suggest {"session"?, "context"?: "auto"|"recent"|"session",
+   "model"?, "mode"?} -- a guess at the user's next message, made when a
+   turn's stream ends, for a client to show grey in its empty composer.
+
+   The session is the body's "session", else X-PasClaw-Session. Its stored
+   history must end in an assistant reply. One call to the primary provider
+   on the session's model (the body's "model" wins): no tools run, thinking
+   off, SuggestMaxOutputTokens out. "recent" sends a short system prompt,
+   the last reply and the user's recent prompts; "session" sends the
+   turn's own system prompt, tools and history -- built with the chat
+   route's helpers, as /v1/context does -- and the ask as a last user
+   message, so the provider's prompt cache serves it. "auto" (the default,
+   prompt_suggestions.context) picks (ChooseSuggestContext). Never
+   "session" on the relay.
+
+   Synchronous, and no session lock: a new turn on the session does not
+   wait for it, and makes it answer "superseded" (NoteTurnStarting). The
+   relay drops its copy at once; another provider's call runs out and is
+   thrown away. Nothing is saved to the session. *)
+var
+  Body, Sid, CtxMode, Model, Raw, Suggestion, WorkState, SysPrompt, Moved: string;
+  Req: TJsonObject;
+  S: TSession;
+  Msgs, CallMsgs: TMessageArray;
+  Tools: TToolDefinitionArray;
+  Opts: TChatOptions;
+  Resp: TLLMResponse;
+  Prim: ILLMProvider;
+  FB: TLLMProviderArray;
+  FBModels: TStringArray;
+  DefModel: string;
+  PS: TPromptSuggestionsConfig;
+  Ctx: TSuggestContext;
+  Gen: Int64;
+  T0: TDateTime;
+  ToolsOn, MetaOk: Boolean;
+  Sections: TPromptSectionArray;
+begin
+  Body := ReadRequestBody(ARequest);
+  if Trim(Body) = '' then Body := '{}';
+  Req := TJsonObject.Parse(Body);
+  if Req = nil then
+  begin
+    WriteJSON(AResp, 400,
+      '{"error":{"message":"invalid JSON","type":"invalid_request_error"}}');
+    Exit;
+  end;
+  try
+    FApplyLock.Acquire;
+    try
+      PS := FCfg.PromptSuggestions;
+    finally
+      FApplyLock.Release;
+    end;
+    if not ParseSuggestContextMode(Req.GetStr('context', PS.Context), CtxMode) then
+    begin
+      WriteJSON(AResp, 400,
+        '{"error":{"message":"context must be auto, recent or session",' +
+        '"type":"invalid_request_error"}}');
+      Exit;
+    end;
+    if not PS.Enabled then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', '', 0, SuggestSkipDisabled));
+      Exit;
+    end;
+    Sid := Trim(Req.GetStr('session', ''));
+    if Sid = '' then Sid := ReqSessionId(ARequest);
+    if (Sid = '') or not IsSafeSessionId(Sid) then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', '', 0, SuggestSkipNoSession));
+      Exit;
+    end;
+    { Taken before the history is read: a turn that starts from here on
+      supersedes this guess. }
+    Gen := SuggestGeneration(Sid);
+    S := TSession.Create(Sid);
+    try
+      MetaOk := S.MetaExists;
+      Msgs := Copy(S.Messages, 0, Length(S.Messages));
+      WorkState := SessionCarryBlock(S.Meta);
+      Model := S.Meta.Model;
+    finally
+      S.Free;
+    end;
+    if (not MetaOk) or (Length(Msgs) = 0) then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', '', 0, SuggestSkipNoSession));
+      Exit;
+    end;
+    if not SuggestEligible(Msgs) then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', '', Length(Msgs), SuggestSkipNotAssistant));
+      Exit;
+    end;
+
+    SnapshotRuntime(Prim, FB, FBModels, DefModel);
+    if Prim = nil then
+    begin
+      WriteJSON(AResp, 503,
+        '{"error":{"message":"no provider configured","type":"server_error"}}');
+      Exit;
+    end;
+    if Req.GetStr('model', '') <> '' then Model := Req.GetStr('model', '');
+    if Model = '' then Model := DefModel;
+
+    Ctx := ChooseSuggestContext(CtxMode, SuggestTurnInfo(Sid), Now,
+                                SuggestHistoryTokens(Msgs), PS.MaxSessionTokens,
+                                IsRelayProvider(Prim));
+    Opts := DefaultChatOptions;
+    Opts.MaxTokens     := SuggestMaxOutputTokens;
+    Opts.ThinkingLevel := 'off';
+    Opts.Kind          := SuggestKind;
+    Opts.OwnerSession  := Sid;
+    SetLength(Tools, 0);
+    if Ctx = scRecent then
+    begin
+      Opts.SystemPrompt := SuggestInstruction;
+      CallMsgs := BuildRecentSuggestMessages(Msgs, PS.History);
+    end
+    else
+    begin
+      { The turn's own request, as the chat route builds it, so the
+        provider's cache holds all of it but the last message. }
+      ApplyPromptCacheConfig(Opts, FCfg.PromptCache);
+      ToolsOn := FRegistry <> nil;
+      if ComposeChatSystem(FCfg, AppErrorsSessionNote(Sid) + MCPSignInChatNote,
+                           WorkState, ToolsOn, ParseModeFromBody(Body), Msgs,
+                           Sections, SysPrompt) then
+        Opts.SystemPrompt := SysPrompt;
+      if FCfg.StreamReliability.ToolCallRepairEnabled then
+        RepairOrphanedToolCalls(Msgs);
+      if ToolsOn then Tools := FRegistry.ToProviderDefs;
+      { a call-note provider was sent the prompt without the turn's
+        volatile parts (the tool loop's CallShape) }
+      if ProviderTakesCallNote(Prim) then
+      begin
+        Opts.SystemPrompt := WithoutTurnVolatile(Opts.SystemPrompt, Moved);
+        Opts.CallNote := Moved;
+      end;
+      CallMsgs := HistWithTurnClock(BuildSessionSuggestMessages(Msgs), '');
+    end;
+
+    if SuggestGeneration(Sid) <> Gen then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', SuggestContextName(Ctx), Length(Msgs),
+                        SuggestSkipSuperseded));
+      Exit;
+    end;
+    SuggestCountRequested(Ctx);
+    T0 := Now;
+    try
+      Resp := Prim.Chat(CallMsgs, Tools, Model, Opts);
+    except
+      on E: Exception do
+      begin
+        Resp := Default(TLLMResponse);
+        Resp.StatusCode := -1;
+        Resp.Content := E.Message;
+      end;
+    end;
+    if SuggestGeneration(Sid) <> Gen then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', SuggestContextName(Ctx), Length(Msgs),
+                        SuggestSkipSuperseded));
+      Exit;
+    end;
+    if (Resp.StatusCode <> 0) and ((Resp.StatusCode < 200) or (Resp.StatusCode > 299)) then
+    begin
+      Raw := LowerCase(Resp.Content);
+      if (Pos('timed out', Raw) > 0) or (Pos('timeout', Raw) > 0) or
+         ((Now - T0) * 86400000.0 >= RelaySuggestionWaitMs) then
+        WriteJSON(AResp, 200, SuggestReplyJSON('', SuggestContextName(Ctx), Length(Msgs),
+                          SuggestSkipTimeout))
+      else
+      begin
+        LogDebug('suggest: %s: the provider refused: %s', [Sid, Resp.Content]);
+        WriteJSON(AResp, 200, SuggestReplyJSON('', SuggestContextName(Ctx), Length(Msgs),
+                          SuggestSkipNothing));
+      end;
+      Exit;
+    end;
+    { a reply that wants a tool is not a guess }
+    if Length(Resp.ToolCalls) > 0 then Suggestion := ''
+    else Suggestion := CleanSuggestion(Resp.Content);
+    if Suggestion = '' then
+    begin
+      WriteJSON(AResp, 200, SuggestReplyJSON('', SuggestContextName(Ctx), Length(Msgs),
+                        SuggestSkipNothing));
+      Exit;
+    end;
+    SuggestCountMade(Sid, Ctx);
+    WriteJSON(AResp, 200, SuggestReplyJSON(Suggestion, SuggestContextName(Ctx), Length(Msgs), ''));
+  finally
+    Req.Free;
+  end;
+end;
+
+procedure TGatewayServer.HandleSuggestFeedback(ARequest: TIdHTTPRequestInfo;
+                                               AResp: TIdHTTPResponseInfo);
+(* POST /v1/suggest/feedback {"session"?, "accepted": true|false} -- the
+   person took the session's last guess (Tab), or sent something else.
+   Answers {"ok":true,"counted":true|false}; counted is false when there was
+   no guess waiting for an answer. Counts only, for /v1/stats. *)
+var
+  Body, Sid: string;
+  Req: TJsonObject;
+  Counted: Boolean;
+begin
+  Body := ReadRequestBody(ARequest);
+  if Trim(Body) = '' then Body := '{}';
+  Req := TJsonObject.Parse(Body);
+  if Req = nil then
+  begin
+    WriteJSON(AResp, 400,
+      '{"error":{"message":"invalid JSON","type":"invalid_request_error"}}');
+    Exit;
+  end;
+  try
+    Sid := Trim(Req.GetStr('session', ''));
+    if Sid = '' then Sid := ReqSessionId(ARequest);
+    Counted := (Sid <> '') and SuggestFeedback(Sid, Req.GetBool('accepted', False));
+    if Counted then
+      WriteJSON(AResp, 200, '{"ok":true,"counted":true}')
+    else
+      WriteJSON(AResp, 200, '{"ok":true,"counted":false}');
   finally
     Req.Free;
   end;
@@ -6891,6 +7172,8 @@ begin
         FCfg.Thinking := Live.Thinking;
         FCfg.MaxIterations := Live.MaxIterations;
         FCfg.MaxIterationsWrapUp := Live.MaxIterationsWrapUp;
+        { read by /v1/suggest on every call }
+        FCfg.PromptSuggestions := Live.PromptSuggestions;
       finally
         FApplyLock.Release;
       end;
@@ -7708,6 +7991,20 @@ begin
   end;
 end;
 
+(* Body (the /v1/stats object) with "prompt_suggestions" added: the
+   next-prompt guesses since start (PasClaw.Agent.Suggest). Added on every
+   answer, the cached one too, since these move on their own. *)
+function WithSuggestStats(const Body: string): string;
+var
+  P: Integer;
+begin
+  P := LastDelimiter('}', Body);
+  if P = 0 then Exit(Body);
+  Result := Copy(Body, 1, P - 1);
+  if Trim(Result) <> '{' then Result := Result + ',';
+  Result := Result + '"prompt_suggestions":' + SuggestStatsJSON + '}';
+end;
+
 procedure TGatewayServer.HandleStats(AResp: TIdHTTPResponseInfo);
 { Aggregate per-session stats across every session under
   workspace/sessions/ plus a few rollups (by provider, by model)
@@ -7754,7 +8051,7 @@ begin
     names the cache as it is now, for the store at the end. }
   if StatsCacheGet(CachedBody, CacheGen) then
   begin
-    WriteJSON(AResp, 200, CachedBody);
+    WriteJSON(AResp, 200, WithSuggestStats(CachedBody));
     Exit;
   end;
 
@@ -7843,7 +8140,7 @@ begin
       { Not kept when a reset dropped the cache while the sessions were
         being read: these totals are from before it. }
       StatsCachePut(CacheGen, Body);
-      WriteJSON(AResp, 200, Body);
+      WriteJSON(AResp, 200, WithSuggestStats(Body));
     finally
       Root.Free;
     end;
@@ -7929,6 +8226,8 @@ begin
   { The cached /v1/stats body is from before, and so is any answer a
     request is putting together right now: the page asks again at once. }
   StatsCacheDrop;
+  { and the next-prompt guesses' counts, which only live in memory }
+  SuggestStatsReset;
 
   LogInfo('stats reset: %d session(s) cleared, %d bucket(s) removed, %d skipped',
           [Cleared, Buckets, Skipped]);
@@ -9810,6 +10109,8 @@ var
   Flush: TCompactFlush;
   StatsFlush: TStatsFlush;
 begin
+  { a new turn wins over a guess at what it would be }
+  NoteTurnStarting(ReqSession);
   { Task-difficulty auto-router (opt-in via FCfg.AutoRouter). Applied here so
     EVERY gateway/serve chat path -- the four RunCheckpointedLoop call sites
     (chat, chat/completions streaming + non-streaming, responses) -- routes
@@ -13373,6 +13674,10 @@ begin
        sessions` -- reads as the same line repeated. *)
     SessionTitle := Trim(Req.GetStr('session_title', ''));
     if SessionTitle = '' then SessionTitle := '(gateway: /v1/chat/completions)';
+    { Before any wait on the session's turn lock: a guess being made for
+      the reply this message answers is dropped now (RunCheckpointedLoop
+      says so again when the loop starts). }
+    NoteTurnStarting(ReqSession);
 
     if FDebugIO then
       LogDebug('chat/completions: model=%s stream=%s temperature=%g max_tokens=%d',

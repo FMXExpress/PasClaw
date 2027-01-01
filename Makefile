@@ -1481,6 +1481,27 @@ test-context-usage: | $(BUILDDIR)
 	  trap "rm -rf $$PASCLAW_HOME" EXIT ; \
 	  PASCLAW_HOME=$$PASCLAW_HOME $(BUILDDIR)/context_usage_tests
 
+# The next-prompt guess (PasClaw.Agent.Suggest, POST /v1/suggest) with no
+# provider: the recent and session requests, cleaning the answer, the auto
+# choice, the in-memory counts.
+test-suggest: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/suggest_tests.pas -o$(BUILDDIR)/suggest_tests
+	@$(BUILDDIR)/suggest_tests
+
+# $(BIN): the real gateway against a fake OpenAI-style provider, then a relay
+# gateway with no worker: the route's answers, what each context sends, a
+# new turn superseding a guess, feedback in /v1/stats, the 20 s relay cap.
+test-suggest-e2e: $(BIN)
+	@python3 -I src/tests/suggest_e2e.py $(BIN)
+
+# The web UI's grey guess in the empty composer: shown after a turn, Tab
+# takes it, Enter on an empty box sends nothing, typing hides it, Up still
+# recalls history. Needs node + Playwright.
+test-webui-suggest-e2e: $(BIN)
+	@if command -v node >/dev/null 2>&1; then node src/tests/webui_suggest_e2e.js $(BIN); \
+	else echo "  skip: test-webui-suggest-e2e needs node"; fi
+
 # $(BIN) because it starts the real gateway with the relay provider and a
 # stub MCP server: /v1/context is checked against the request the model
 # actually receives for the same body.
@@ -2746,6 +2767,7 @@ test-mcp-client-e2e: $(BIN)
 # why (error.data.reason). Then the web UI MCP tab's Try draws those results
 # the way a chat's tool card does, and shows the refusal as what to do.
 .PHONY: test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
+.PHONY: test-suggest test-suggest-e2e test-webui-suggest-e2e
 test-mcp-rpc-blocks-e2e: $(BIN)
 	@python3 -I src/tests/mcp_rpc_blocks_e2e.py $(BIN)
 test-webui-mcp-try-e2e: $(BIN)
@@ -3479,6 +3501,7 @@ TEST_TARGETS += test-announced-step
 TEST_TARGETS += test-running-stats-e2e
 TEST_TARGETS += test-relay-usage-history-e2e
 TEST_TARGETS += test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
+TEST_TARGETS += test-suggest test-suggest-e2e test-webui-suggest-e2e
 
 test-all: $(TEST_TARGETS)
 
