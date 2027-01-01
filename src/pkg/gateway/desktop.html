@@ -1619,6 +1619,8 @@ iframe.app { width: 100%; height: 100%; border: 0; background: var(--window); di
   border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
 }
 [data-style="PasClaw"] ::placeholder { color: var(--text-3); opacity: 1; }
+/* the next-prompt guess, grey in an empty composer (composerSuggest) */
+textarea.suggesting::placeholder { font-style: italic; }
 [data-style="PasClaw"] input[type=checkbox],
 [data-style="PasClaw"] input[type=radio] { accent-color: var(--accent-solid); }
 
@@ -5933,9 +5935,10 @@ function openShell() {
   async function control(text) {
     ta.value = "";
     if (turn.running) return;
+    sugg.hide(false);   /* a new turn: the guess for the last reply is done with */
     const body = say("pasclaw", "");
     const signal = turn.begin(body);
-    let acc = "", stopped = false;
+    let acc = "", stopped = false, failed = false;
     /* Markdown + tool cards while the turn streams, throttled to one
        paint per frame -- the same treatment the project chats get. */
     const toolEvents = [];
@@ -6043,6 +6046,7 @@ function openShell() {
         stopped = true;
         paintAssistant(body, (acc ? acc + "\n\n" : "") + "(stopped)", toolEvents);
       } else {
+        failed = true;
         paintAssistant(body, (acc ? acc + "\n\n" : "") + "(" + e.message + ")",
                        toolEvents);
       }
@@ -6063,6 +6067,9 @@ function openShell() {
     paintAssistant(body, ui.blocks.length ? (ui.text.trim() || "On it.") : acc,
                    toolEvents);
     log.scrollTop = log.scrollHeight;
+    /* It answered and was not stopped: ask for a guess at what comes
+       next, grey in the empty box (composerSuggest). */
+    if (!failed && acc.trim()) sugg.fetch(SHELL_SESSION);
     for (const blk of ui.blocks)
       if (blk.ui === "desktop") await runShellActions(blk, t => note(t));
   }
@@ -6133,6 +6140,7 @@ function openShell() {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); steerOrStop(); }
   });
+  const sugg = composerSuggest(ta);
   composerHistory(ta, historyFromLog(log));
   /* The replay has to WIN, not merely start. The transcript now comes
      from the server, so typing early can no longer corrupt it -- but it
@@ -7276,6 +7284,75 @@ function historyFromLog(log) {
   return () => [...log.querySelectorAll(".msg.u")].map(n => n.__hist || "").filter(Boolean);
 }
 
+/* The next-prompt guess for a composer -- the web UI's suggestFetch, so
+   the grey guess behaves the same in every chat. When a turn the person
+   asked for ends well and the box is empty, fetch(sid) asks the gateway
+   (POST /v1/suggest) for a guess at the next message, and the empty box
+   shows it grey, as its placeholder (class "suggesting", the text also in
+   data-suggestion). Tab -- or Right, the box being empty -- puts it in the
+   box to edit or send; nothing sends it by itself (the box is still empty,
+   so Enter sends nothing). Typing or a new turn (hide) hides it and aborts
+   a fetch still running; Up hides it and recalls history as before.
+   Taken or typed over goes back as POST /v1/suggest/feedback. The gateway
+   answers "skipped":"disabled" when prompt_suggestions.enabled is off, so
+   the setting needs nothing here. Register it before composerHistory. */
+function composerSuggest(ta) {
+  const s = { text: "", sid: null, ctl: null, basePh: null };
+  const feedback = (sid, accepted) => {
+    if (!sid) return;
+    api("/v1/suggest/feedback", { method: "POST", headers: { "x-pasclaw-session": sid },
+      body: { session: sid, accepted: !!accepted } }).catch(() => {});
+  };
+  /* ignored: the person typed over a guess that was on show */
+  function hide(ignored) {
+    if (s.ctl) { try { s.ctl.abort(); } catch {} s.ctl = null; }
+    if (s.text && ignored) feedback(s.sid, false);
+    s.text = ""; s.sid = null;
+    if (s.basePh !== null) ta.placeholder = s.basePh;
+    ta.classList.remove("suggesting");
+    ta.removeAttribute("data-suggestion");
+    ta.removeAttribute("aria-description");
+  }
+  async function fetchFor(sid) {
+    hide(false);
+    if (!sid || ta.value !== "" || ta.disabled) return;
+    const ctl = new AbortController();
+    s.ctl = ctl;
+    let j = null;
+    try {
+      j = await api("/v1/suggest", { method: "POST", signal: ctl.signal,
+        headers: { "x-pasclaw-session": sid }, body: { session: sid } });
+    } catch { /* aborted, or the gateway is away: no guess */ }
+    if (s.ctl !== ctl) return;   /* hidden, or another fetch, meanwhile */
+    s.ctl = null;
+    const text = j && typeof j.suggestion === "string" ? j.suggestion.trim() : "";
+    if (!text || ta.value !== "" || ta.disabled) return;
+    if (s.basePh === null) s.basePh = ta.placeholder;
+    s.text = text; s.sid = sid;
+    ta.placeholder = text;
+    ta.classList.add("suggesting");
+    ta.setAttribute("data-suggestion", text);
+    ta.setAttribute("aria-description", "Suggested next message: " + text + ". Press Tab to use it.");
+  }
+  function accept() {
+    const text = s.text, sid = s.sid;
+    hide(false);
+    feedback(sid, true);
+    ta.value = text;
+    ta.setSelectionRange(text.length, text.length);
+    ta.dispatchEvent(new Event("input"));   /* autosize / tray listeners */
+    ta.focus();
+  }
+  ta.addEventListener("input", () => { if (s.text || s.ctl) hide(true); });
+  ta.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (!s.text || ta.value !== "" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (e.key === "Tab" || e.key === "ArrowRight") { e.preventDefault(); accept(); return; }
+    if (e.key === "ArrowUp") hide(false);   /* history's key, not the guess's */
+  });
+  return { fetch: fetchFor, hide, get text() { return s.text; } };
+}
+
 /* ONE conversation per project, for the life of the page.
 
    Not one per window: a project used to be able to have its chat open in
@@ -8119,11 +8196,12 @@ function buildChatUI(project) {
     attach.clear();
     addMsg("you", text, "u");
 
+    sugg.hide(false);   /* a new turn: the guess for the last reply is done with */
     const body = addMsg("pasclaw", "");
     /* Send becomes Stop for the duration -- not disabled, because a turn
        you cannot interrupt is the thing being fixed here. */
     const signal = turn.begin(body);
-    let acc = "", touchedApp = false, stopped = false;
+    let acc = "", touchedApp = false, stopped = false, failed = false;
     const turnStarted = Date.now();
     /* The side-channel events of THIS turn, and the throttle that turns
        them plus the accumulated text into markdown + cards while the
@@ -8262,6 +8340,7 @@ function buildChatUI(project) {
         stopped = true;
         paintAssistant(body, (acc ? acc + "\n\n" : "") + "(stopped)", toolEvents);
       } else {
+        failed = true;
         paintAssistant(body, (acc ? acc + "\n\n" : "") + "(" + e.message + ")",
                        toolEvents);
       }
@@ -8317,6 +8396,10 @@ function buildChatUI(project) {
        model is not told the plan again, it is told to carry out the one
        above. */
     if (mode === "plan") { planPending = true; addApproveBar(); }
+
+    /* It answered and was not stopped: ask for a guess at what comes
+       next, grey in the empty box (composerSuggest). */
+    if (!failed && acc.trim()) sugg.fetch(sessionId);
 
     /* Did this turn leave a runnable app behind? Ask the gateway rather
        than trusting the transcript. */
@@ -8455,6 +8538,7 @@ function buildChatUI(project) {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); steerOrStop(); }
   });
+  const sugg = composerSuggest(ta);
   composerHistory(ta, historyFromLog(log));
   /* The load has to WIN, not merely start.
 
@@ -10008,6 +10092,16 @@ async function openAgentChat(a) {
     let msgs = [], record = [];
     try { msgs = (await api(`/v1/sessions/agent-${a.name}`)).messages || []; } catch {}
     try { record = (await api(`/v1/agents/${a.name}/messages`)).messages || []; } catch {}
+    /* The agent answered what this window sent it: its session (a gateway
+       session, agent-<name>) now ends in a reply after the messages it had
+       then, so a grey guess at the next message is worth asking for. */
+    const last = msgs[msgs.length - 1];
+    if (awaitingReply >= 0 && msgs.length > awaitingReply && last && last.role === "assistant" &&
+        !(last.tool_calls && last.tool_calls.length) && (last.content || "").trim()) {
+      awaitingReply = -1;
+      sugg.fetch("agent-" + a.name);
+    }
+    shownCount = msgs.length;
     /* The agent's work renders the way the other chats render it:
        markdown for what it said, collapsible cards for what it did --
        calls from the assistant turns, results from the tool turns,
@@ -10050,11 +10144,16 @@ async function openAgentChat(a) {
      the session's own user turns are the mailbox's wrapping, not what
      was typed. */
   const sent = [];
+  /* The session's length when this window last sent the agent something,
+     -1 when no reply is awaited (paint, above). */
+  let awaitingReply = -1, shownCount = 0;
   async function submit() {
     const text = ta.value.trim();
     if (!text) return;
     ta.value = "";
     sent.push(text);
+    sugg.hide(false);
+    awaitingReply = shownCount;
     try {
       await api(`/v1/agents/${a.name}/send`,
                 { method: "POST", body: { from: "operator", text } });
@@ -10065,6 +10164,7 @@ async function openAgentChat(a) {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
   });
+  const sugg = composerSuggest(ta);
   composerHistory(ta, () => sent);
   onDesktopEvent("agent", ev => {
     if (ev && ev.name === a.name && WINS.get("agentchat:" + a.name)) paint();

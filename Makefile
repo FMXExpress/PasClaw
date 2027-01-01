@@ -1504,6 +1504,24 @@ test-suggest: | $(BUILDDIR)
 	$(TEST_FPC) src/tests/suggest_tests.pas -o$(BUILDDIR)/suggest_tests
 	@$(BUILDDIR)/suggest_tests
 
+# The guess in the native clients and the terminal, no network: the Studio /
+# FMX desktop composer's rules (PasClaw.Client.Suggest), the terminal's local
+# "recent" request against a fake provider (PasClaw.Agent.SuggestLocal) and
+# its bounded wait, nothing asked of the relay or without a terminal, the
+# line editor's Tab / Right. stdin from /dev/null: never a terminal here.
+test-suggest-clients: | $(BUILDDIR)
+	@mkdir -p $(BUILDDIR)/lib
+	$(TEST_FPC) src/tests/suggest_clients_tests.pas -o$(BUILDDIR)/suggest_clients_tests
+	@$(BUILDDIR)/suggest_clients_tests </dev/null
+
+# $(BIN) in a pseudo-terminal against a fake provider: `pasclaw agent` (and
+# `pasclaw tui`'s line mode) shows the guess dim after a turn, Tab / Right
+# take it, an empty Enter keeps it; piped runs never ask; `--attach` gets it
+# from the gateway's /v1/suggest and the take is counted; off, nothing.
+# Ports 18772-18773.
+test-suggest-terminal-e2e: $(BIN)
+	@python3 -I src/tests/suggest_terminal_e2e.py $(BIN)
+
 # $(BIN): the real gateway against a fake OpenAI-style provider, then a relay
 # gateway with no worker: the route's answers, what each context sends, a
 # new turn superseding a guess, feedback in /v1/stats, the 20 s relay cap.
@@ -1516,6 +1534,14 @@ test-suggest-e2e: $(BIN)
 test-webui-suggest-e2e: $(BIN)
 	@if command -v node >/dev/null 2>&1; then node src/tests/webui_suggest_e2e.js $(BIN); \
 	else echo "  skip: test-webui-suggest-e2e needs node"; fi
+
+# The web desktop's grey guess (composerSuggest): a project's chat, Ask
+# PasClaw and an agent's chat show it after a reply; Tab / Right take it,
+# Enter on an empty box sends nothing, typing or a new turn hides it, Up
+# still recalls history. Ports 18770-18771. Needs node + Playwright.
+test-desktop-suggest-e2e: $(BIN)
+	@if command -v node >/dev/null 2>&1; then node src/tests/desktop_suggest_e2e.js $(BIN); \
+	else echo "  skip: test-desktop-suggest-e2e needs node"; fi
 
 # $(BIN) because it starts the real gateway with the relay provider and a
 # stub MCP server: /v1/context is checked against the request the model
@@ -2782,7 +2808,7 @@ test-mcp-client-e2e: $(BIN)
 # why (error.data.reason). Then the web UI MCP tab's Try draws those results
 # the way a chat's tool card does, and shows the refusal as what to do.
 .PHONY: test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
-.PHONY: test-suggest test-suggest-e2e test-webui-suggest-e2e
+.PHONY: test-suggest test-suggest-clients test-suggest-terminal-e2e test-suggest-e2e test-webui-suggest-e2e test-desktop-suggest-e2e
 test-mcp-rpc-blocks-e2e: $(BIN)
 	@python3 -I src/tests/mcp_rpc_blocks_e2e.py $(BIN)
 test-webui-mcp-try-e2e: $(BIN)
@@ -3516,7 +3542,7 @@ TEST_TARGETS += test-announced-step
 TEST_TARGETS += test-running-stats-e2e
 TEST_TARGETS += test-relay-usage-history-e2e
 TEST_TARGETS += test-mcp-rpc-blocks-e2e test-webui-mcp-try-e2e
-TEST_TARGETS += test-suggest test-suggest-e2e test-webui-suggest-e2e
+TEST_TARGETS += test-suggest test-suggest-clients test-suggest-terminal-e2e test-suggest-e2e test-webui-suggest-e2e test-desktop-suggest-e2e
 
 test-all: $(TEST_TARGETS)
 

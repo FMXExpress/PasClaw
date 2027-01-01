@@ -1958,6 +1958,16 @@ A call that genuinely carries no action is still an error — coercion is for ne
 
 Every chat composer has the web UI's Up-arrow history: a project's chat, Ask PasClaw, an agent's chat and the factory on the web desktop, and the FMX desktop's chat windows. **Up** recalls that chat's messages, newest first (the typed text, without attached files); **Down** walks forward, and past the newest puts back the draft that was in the box. While you are not walking the history only a one-line draft has its Up taken, so editing a multi-line message keeps its arrows; a recalled multi-line message moves the caret inside it and steps only at its first or last line. Any other key ends it, leaving the recalled text to edit. A reopened chat has its history from the record. Studio's composer does the same, after the slash palette, which keeps the arrows while it is open. Covered by `make test-desktop-input-history-e2e` and `make test-lineedit`.
 
+## Next-prompt suggestions
+
+When a chat's turn answers, its empty composer shows a grey guess at your next message, as the web UI's does (`POST /v1/suggest`; see [gateway](gateway.md#v1suggest--the-next-prompt-guess)). **Tab**, or **Right** in the empty box, puts it in the box to send or edit; **Enter** on an empty box still sends nothing; typing hides it (counted as not taken in `/v1/stats`); **Up** hides it and recalls history; a new turn hides it. A stopped or failed turn asks for no guess, and one that lands after you started typing or sent again is dropped. With `prompt_suggestions.enabled` off the gateway answers `skipped: "disabled"` and nothing is shown.
+
+- **Web desktop:** a project's chat, Ask PasClaw and an agent's chat (`agent-<name>`, fetched once the agent's reply is in the record). The guess is the textarea's placeholder, in italics. The factory window asks for none: it has no session of its own, its messages go to the lead's mailbox.
+- **FMX desktop:** each chat window's composer (project chats and the shell), drawn as the memo's `TextPrompt`, which the memo shows only while it is empty; the memo's `Hint`, the name the screen tools know it by, is left alone. Chats with no gateway session (an agent's window, the research window) ask for none.
+- **Studio:** the composer memo's `TextPrompt` the same way, after the turn's reply is drawn; `prompt_suggestions.enabled` from the config Studio loads turns it off there too.
+
+The rules are one unit, `PasClaw.Client.Suggest` (`TComposerSuggest`), shared by Studio and the FMX desktop; the calls are `TPasClawClient.Suggest` / `SuggestFeedback` (the FMX desktop) and Studio's own HTTP helper, both off the UI thread. Covered by `make test-desktop-suggest-e2e` (web desktop) and `make test-suggest-clients` (the shared rules).
+
 ## Steering a running turn
 
 While a turn runs, the composer's button reads **Stop** — and pressing it stops. The Enter key carries the third meaning: **Enter with text in the box steers the running turn** instead of killing it. "Also make the header blue", typed mid-build, used to stop the build it was amending. The note goes to `/v1/steer` with the conversation's session id, the running loop picks it up at its next iteration, and the transcript shows it arrow-marked (`↳ also make the header blue`). Enter on an empty box still stops, so the keyboard-only path to Stop survives.
