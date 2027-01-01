@@ -182,6 +182,7 @@ begin
   Chk(ChooseSuggestContext('auto', T, N, 100, 50000, False) = scRecent,
       'auto with no turn seen: recent');
   T.Known := True; T.CacheRead := 0; T.EndedAt := N - 10 / 86400;
+  T.PromptKnown := True; T.SystemPrompt := 'the turn''s prompt';
   Chk(ChooseSuggestContext('auto', T, N, 100, 50000, False) = scRecent,
       'auto with no cache reads: recent');
   T.CacheRead := 900;
@@ -197,6 +198,12 @@ begin
   T.EndedAt := N - 299 / 86400;
   Chk(ChooseSuggestContext('auto', T, N, 100, 50000, False) = scSession,
       'auto, just under 5 minutes: session');
+  (* Codex review on #826: without the turn's own system prompt the
+     request cannot match its cache, so auto does not pick session. *)
+  T.PromptKnown := False;
+  Chk(ChooseSuggestContext('auto', T, N, 100, 50000, False) = scRecent,
+      'auto without the turn''s own prompt: recent');
+  T.PromptKnown := True;
   T := Default(TSuggestTurn);
   Chk(ChooseSuggestContext('session', T, N, 900000, 50000, False) = scSession,
       'session asked for: session');
@@ -205,6 +212,12 @@ begin
   T.Known := True; T.CacheRead := 5; T.EndedAt := N;
   Chk(ChooseSuggestContext('recent', T, N, 100, 50000, False) = scRecent,
       'recent asked for: recent');
+
+  SuggestNoteTurnPrompt('prompt-test', 'exact prompt of the turn');
+  SuggestNoteTurnEnded('prompt-test', 7);
+  T := SuggestTurnInfo('prompt-test');
+  Chk(T.PromptKnown and (T.SystemPrompt = 'exact prompt of the turn') and (T.CacheRead = 7),
+      'the turn''s prompt is kept with its cache reads');
 
   Chk(ParseSuggestContextMode('', Mode) and (Mode = 'auto'), 'empty is auto');
   Chk(ParseSuggestContextMode(' Session ', Mode) and (Mode = 'session'), 'any case');

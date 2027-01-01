@@ -116,7 +116,18 @@ class Fake(http.server.BaseHTTPRequestHandler):
                                       "type": "invalid_request_error"}})
             return
         usage = {"prompt_tokens": 40, "completion_tokens": 6}
-        if Fake.mode == "cached":
+        if Fake.mode == "edit" and msgs and msgs[-1].get("role") != "tool":
+            # the turn edits a file first: the working state changes after it
+            usage["prompt_tokens_details"] = {"cached_tokens": 30}
+            self.send(200, {"id": "e%d" % n, "object": "chat.completion", "model": "m1",
+                            "choices": [{"index": 0, "finish_reason": "tool_calls",
+                                         "message": {"role": "assistant", "content": None,
+                                                     "tool_calls": [{"id": "w%d" % n, "type": "function",
+                                                                     "function": {"name": "write_file",
+                                                                                  "arguments": json.dumps({"path": "edited.txt", "content": "changed by the turn\n"})}}]}}],
+                            "usage": usage})
+            return
+        if Fake.mode in ("cached", "edit"):
             usage["prompt_tokens_details"] = {"cached_tokens": 30}
         reply = EARLY if "First question" in str(last) else \
             "Reply number %d: the build is green." % n
@@ -293,6 +304,29 @@ def main():
         ssys = [m["content"] for m in rq["messages"] if m["role"] == "system"]
         if not ssys or ssys != tsys:
             fail("session context should send the turn's system prompt")
+        # Codex review on #826: a turn that edits a file changes the working
+        # state the prompt is composed from; the guess must still send the
+        # prompt the turn itself was sent, or the cache misses from byte one.
+        Fake.mode = "edit"
+        he = h + [{"role": "assistant", "content": a3},
+                  {"role": "user", "content": "now write the notes file"}]
+        ne = len(Fake.turn_reqs)
+        gw.turn(sid, he)
+        edit_first = Fake.turn_reqs[ne]
+        if not any(m.get("role") == "tool" for m in Fake.turn_reqs[-1]["messages"]):
+            fail("the edit turn should have run its write_file call")
+        n1 = len(Fake.suggest_reqs)
+        je = gw.suggest({"session": sid})
+        if je.get("context") != "session":
+            fail("after the cached edit turn auto should be session: %r" % je)
+        esys = [m["content"] for m in edit_first["messages"] if m["role"] == "system"]
+        gsys = [m["content"] for m in Fake.suggest_reqs[n1]["messages"] if m["role"] == "system"]
+        if not gsys or gsys != esys:
+            fail("after a turn that edited a file the guess must send that turn's own "
+                 "system prompt (cache prefix), not one composed again")
+        ok("after a turn that edited a file, the guess still sends the turn's own system prompt")
+        Fake.mode = "cached"
+
         body = [m for m in rq["messages"] if m["role"] != "system"]
         if len(body) != j["messages"] + 1:
             fail("session context sends the %d stored messages and the ask, sent %d"

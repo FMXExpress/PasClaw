@@ -69,6 +69,14 @@ type
     Known:     Boolean;
     CacheRead: Int64;       { cache read tokens the turn reported }
     EndedAt:   TDateTime;
+    (* The system prompt the last turn started with, exactly as it went to
+       the tool loop. A "session" guess sends this one rather than one
+       composed again afterwards: the turn's own edits and commands change
+       the working state composing reads, and a prompt that differs from
+       the turn's own misses the provider's cache from its first byte.
+       PromptKnown False (the gateway restarted since) = compose it. *)
+    PromptKnown:  Boolean;
+    SystemPrompt: string;
   end;
 
 { The instruction: the system prompt of a "recent" request, and the text of
@@ -131,6 +139,8 @@ function  SuggestTurnInfo(const SessionId: string): TSuggestTurn;
 { A turn is starting on SessionId: every guess begun before now is
   superseded. }
 procedure SuggestNoteTurnStarting(const SessionId: string);
+{ The system prompt a turn on SessionId is starting with. }
+procedure SuggestNoteTurnPrompt(const SessionId, SystemPrompt: string);
 function  SuggestGeneration(const SessionId: string): Int64;
 
 { Counting for /v1/stats. Requested: a model call was made. Made: it gave a
@@ -222,6 +232,8 @@ begin
   if Mode = 'session' then Exit(scSession);
   if Mode <> 'auto' then Exit;
   if not Turn.Known or (Turn.CacheRead <= 0) then Exit;
+  { without the turn's own prompt the request would not match its cache }
+  if not Turn.PromptKnown then Exit;
   AgeSec := (NowT - Turn.EndedAt) * 86400.0;
   if (AgeSec < 0) or (AgeSec >= SuggestCacheFreshSeconds) then Exit;
   if HistoryTokens >= MaxSessionTokens then Exit;
@@ -508,6 +520,21 @@ begin
       R.Pending := False;
       Inc(GCounts[R.PendingCtx].Ignored);
     end;
+  finally
+    GLock.Release;
+  end;
+end;
+
+procedure SuggestNoteTurnPrompt(const SessionId, SystemPrompt: string);
+var
+  R: TSuggestSessionRec;
+begin
+  if SessionId = '' then Exit;
+  GLock.Acquire;
+  try
+    R := RecLocked(SessionId, True);
+    R.Turn.PromptKnown := True;
+    R.Turn.SystemPrompt := SystemPrompt;
   finally
     GLock.Release;
   end;

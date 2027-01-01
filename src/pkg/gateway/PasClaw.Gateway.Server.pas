@@ -3555,6 +3555,7 @@ var
   DefModel: string;
   PS: TPromptSuggestionsConfig;
   Ctx: TSuggestContext;
+  TurnInfo: TSuggestTurn;
   Gen: Int64;
   T0: TDateTime;
   ToolsOn, MetaOk: Boolean;
@@ -3628,7 +3629,8 @@ begin
     if Req.GetStr('model', '') <> '' then Model := Req.GetStr('model', '');
     if Model = '' then Model := DefModel;
 
-    Ctx := ChooseSuggestContext(CtxMode, SuggestTurnInfo(Sid), Now,
+    TurnInfo := SuggestTurnInfo(Sid);
+    Ctx := ChooseSuggestContext(CtxMode, TurnInfo, Now,
                                 SuggestHistoryTokens(Msgs), PS.MaxSessionTokens,
                                 IsRelayProvider(Prim));
     Opts := DefaultChatOptions;
@@ -3648,7 +3650,12 @@ begin
         provider's cache holds all of it but the last message. }
       ApplyPromptCacheConfig(Opts, FCfg.PromptCache);
       ToolsOn := FRegistry <> nil;
-      if ComposeChatSystem(FCfg, AppErrorsSessionNote(Sid) + MCPSignInChatNote,
+      { The prompt the turn itself started with: composed again now it
+        would carry the working state the turn just changed (Codex review
+        on #826). Composed only when the gateway has not seen a turn here. }
+      if TurnInfo.PromptKnown then
+        Opts.SystemPrompt := TurnInfo.SystemPrompt
+      else if ComposeChatSystem(FCfg, AppErrorsSessionNote(Sid) + MCPSignInChatNote,
                            WorkState, ToolsOn, ParseModeFromBody(Body), Msgs,
                            Sections, SysPrompt) then
         Opts.SystemPrompt := SysPrompt;
@@ -10117,6 +10124,8 @@ begin
     identically. Cfg is const; copy it so the swap (provider/model + primary
     prepended to fallbacks) is local to this turn. No-op unless enabled. }
   LocalCfg := Cfg;
+  { what a "session" guess after this turn sends, to hit its cache }
+  SuggestNoteTurnPrompt(ReqSession, Cfg.Options.SystemPrompt);
   ApplyAutoRoute(LocalCfg, FCfg, Messages, RoutedNm);
   { Held-out verification from config, for every gateway chat path. }
   if LocalCfg.ScenariosDir = '' then
