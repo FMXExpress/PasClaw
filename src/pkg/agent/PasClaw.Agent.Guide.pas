@@ -643,20 +643,20 @@ var
   i, N: Integer;
   C: Char;
   Q: string;      { the open quote: ', ", `, ''' or """ }
-  InLine, InBlock, InBrace: Boolean;
+  InLineCmt, InBlock, InBrace: Boolean;
 begin
   Result := 0;
   StillInString := False;
   N := Length(S);
   Q := '';
-  InLine := False; InBlock := False; InBrace := False;
+  InLineCmt := False; InBlock := False; InBrace := False;
   i := 1;
   while i <= N do
   begin
     C := S[i];
-    if InLine then
+    if InLineCmt then
     begin
-      if C = #10 then InLine := False;
+      if C = #10 then InLineCmt := False;
       Inc(i); Continue;
     end;
     if InBlock then
@@ -693,20 +693,20 @@ begin
     case Lang of
       lkPy, lkShell:
         begin
-          if C = '#' then begin InLine := True; Inc(i); Continue; end;
+          if C = '#' then begin InLineCmt := True; Inc(i); Continue; end;
           if (Lang = lkPy) and ((Copy(S, i, 3) = '"""') or (Copy(S, i, 3) = '''''''')) then
           begin Q := Copy(S, i, 3); Inc(i, 3); Continue; end;
           if (C = '"') or (C = '''') then begin Q := C; Inc(i); Continue; end;
         end;
       lkC:
         begin
-          if (C = '/') and (i < N) and (S[i + 1] = '/') then begin InLine := True; Inc(i, 2); Continue; end;
+          if (C = '/') and (i < N) and (S[i + 1] = '/') then begin InLineCmt := True; Inc(i, 2); Continue; end;
           if (C = '/') and (i < N) and (S[i + 1] = '*') then begin InBlock := True; Inc(i, 2); Continue; end;
           if (C = '"') or (C = '''') or (C = '`') then begin Q := C; Inc(i); Continue; end;
         end;
       lkPas:
         begin
-          if (C = '/') and (i < N) and (S[i + 1] = '/') then begin InLine := True; Inc(i, 2); Continue; end;
+          if (C = '/') and (i < N) and (S[i + 1] = '/') then begin InLineCmt := True; Inc(i, 2); Continue; end;
           if (C = '(') and (i < N) and (S[i + 1] = '*') then begin InBlock := True; Inc(i, 2); Continue; end;
           if C = '{' then begin InBrace := True; Inc(i); Continue; end;
           if C = '''' then begin Q := C; Inc(i); Continue; end;
