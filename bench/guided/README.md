@@ -22,11 +22,47 @@ same in both.
 | `csvstats` | Python | medium | 1: two rows | 7: quoted commas, non-numeric cells skipped, blank lines, short rows, empty input/header only, spaces and floats with a rounded mean, float types |
 | `wordwrap` | Node | medium | 2: wraps at spaces, short text | 9: long word split, long word among others, newlines and empty lines kept, space runs collapse, no edge spaces, exact fit, empty string, bad width → RangeError, bad text → TypeError |
 
-Each task directory holds `task.json` (the brief and the visible test
-command), `repo/` (what the model gets), `hidden/` (the acceptance tests)
-and `solution/` and `naive/` (a reference and a happy-path-only version).
-The naive versions pass every visible test and fail some hidden ones, and
-the solutions pass all of them. The fake answerer uses both.
+### Hard tasks
+
+The easy and medium tasks turned out to be a ceiling: one small file,
+every edge case listed in the brief, so a small model passes them with or
+without the guide. The hard tasks are small existing projects (Python,
+14–15 files, 540–1,250 lines, a package, a passing test suite and a
+README) with a ticket that spans 2–4 files. The brief states the feature
+but not every edge case: some of the requirements are only in the
+project's README or docstrings, or follow from behaviour the change must
+not break. Each has a trap that a hasty change falls into while the
+visible tests still pass.
+
+"Visible" is the project's existing suite plus one new happy-path test
+(which fails on the untouched repo; everything else passes there).
+"naive" is a plausible hasty change: it passes every visible test, and
+its hidden score is in the last column.
+
+| task | level | the ticket | trap | visible | hidden | naive |
+|---|---|---|---|---|---|---|
+| `invoice` | hard | a `bulk` discount type (percent off lines with quantity ≥ `min_qty`) through load, totals, render and dump | **docs only**: the README's half-even per-line rounding, discount order and clamping, `InvoiceError` with the field path for every bad input; **two places**: `render.py`'s describer table and `to_dict` for the round trip | 17 (16 + 1) | 15: half-even rounding, per line not on the sum, threshold inclusive, order with other line discounts, clamp at zero, bad percent, bad `min_qty` (0, bool, str, float), missing/unknown fields with paths, JPY, tax after the discount, render label, percent format in the label, dump round trip, JSON round trip, CLI | 4/15 |
+| `kvstore` | hard | key expiry: `set(..., ttl=)`, `expire`, `ttl`, CLI commands, surviving reopen | **stateful**: an expired key must vanish from `len`/`in`/`keys`/`delete`/`incr`, `set` must clear an old TTL while `incr` keeps it (README "Metadata"); **two places**: the entry record, the strict journal codec and the snapshot must all carry an absolute deadline; old files must still load | 11 (10 + 1) | 12: missing everywhere once expired (deadline `>=`), TTL rounds up, `set` replaces metadata, `incr` keeps the TTL, `incr` on an expired key starts fresh, bad ttl, `expire`, reopen keeps the absolute deadline, reopen after `incr`/`expire`/re-`set`, compact, old files load, CLI | 3/12 |
+| `router` | hard | path parameters `{name}` / `{name:int}`, `request.params`, `url_for` with values | **shared helper**: `Router.resolve` must still return a `Route` (the existing suite and `url_for` rely on it: changing its shape breaks visible tests); **ordering/state**: literal segments beat parameters whatever the order routes were added, route middleware must see the params, the resolve cache must not leak a mutated params dict into later requests | 13 (12 + 1) | 14: literal beats param, first differing segment decides, int converter (ASCII digits only, falls through), route middleware sees params, no leak between requests, 405 with `Allow` on param routes, HEAD, trailing slash and empty segment, per-segment decoding (`%2F`), `url_for` quotes and round-trips, `url_for` errors, `resolve` still returns the `Route`, bad patterns, cache cleared on `add` | 6/14 |
+| `csvpipe` | hard | a `percent` column type through schema, parse, check, export and summaries, plus a bug fix (decimal export writes `1E-7`) | **long file**: `types.py` is 600 lines of near-identical `parse_*`/`check_*`/`export_*` blocks and three registry tables; the bug is a `return str(value)` that also appears in three other exporters; **two places**: `schema.TYPE_OPTIONS`, `CHECKERS`, `stats.NUMERIC_TYPES`; **docs**: plain notation, half-even `places`, no negative zero | 17 (16 + 1) | 13: accepted forms, rejected forms (no `%`, exponent, `%%`, ...), min/max inclusive, `places` half even, plain digits kept, schema options, summaries, CSV round trip, JSON and required, decimal plain notation, float export unchanged, other exports unchanged, CLI summary | 5/13 |
+| `scheduler` | hard | retries with exponential backoff in `jobq` (`max_retries`, `backoff_base`, `backoff_max`, a `retry` event), surviving save/load | **ordering**: a retried job keeps its place in line (re-adding it gives it a new `seq`), a retry must not block other due jobs, priority still rules; **docs**: `fail` then `retry` events, `Postpone` is not an attempt, `PermanentError` never retries, `JobError` for bad settings; **two places**: `Job.to_dict`/`from_dict` for the store | 12 (11 + 1) | 13: backoff doubles and caps, exhausted → exact events, no retries unchanged, keeps place in line, does not block others, priority among due jobs, `PermanentError`, `Postpone`, success on retry, cancel while waiting, bad settings, store mid-retry, old store files | 5/13 |
+
+## Task layout
+
+Each task directory holds `task.json` (the brief, the visible test
+command and the level as `difficulty`), `repo/` (what the model gets),
+`hidden/` (the acceptance tests) and `solution/` and `naive/` (a
+reference and a happy-path-only version). `solution/` and `naive/` hold
+only the files they change, at their paths in `repo/` (for the hard
+tasks, e.g. `invoice/discounts.py`), so each is `repo/` with those files
+laid over it. The naive versions pass every visible test and fail some
+hidden ones, and the solutions pass all of them. The fake answerer uses
+both.
+
+For the Python tasks, the visible tests are every `test_*.py` under the
+workspace except `test_h*` (that name is the hidden tests'); the hidden
+files are copied to the top of a copy of the final workspace and import
+the project from there.
 
 A run passes when every visible and hidden check passes inside the time
 limit. "Hidden checks" counts test methods, so a file whose module fails to
@@ -163,7 +199,7 @@ and `hidden_failed` (the test ids); `visible_passed` and `visible_total`;
 ## A sweep and the summary
 
 ```sh
-for t in slugify duration roman lru csvstats wordwrap; do
+for t in slugify duration roman lru csvstats wordwrap invoice kvstore router csvpipe scheduler; do
   for c in stock guided; do
     for n in 1 2 3; do python3 bench/guided/run.py $t $c $n; done
   done

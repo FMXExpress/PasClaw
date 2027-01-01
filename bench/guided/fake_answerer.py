@@ -36,12 +36,18 @@ def text_of(m):
 
 
 def files_of(task, which):
+    """{workspace-relative path: content} for every file under
+    tasks/TASK/WHICH, subdirectories included (the hard tasks change
+    files such as invoice/discounts.py)."""
     out = {}
     d = os.path.join(HERE, "tasks", task, which)
-    for p in sorted(glob.glob(os.path.join(d, "*"))):
-        with open(p) as f:
-            out[os.path.basename(p)] = f.read()
-    return out
+    for root, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+        for name in sorted(files):
+            p = os.path.join(root, name)
+            with open(p) as f:
+                out[os.path.relpath(p, d).replace(os.sep, "/")] = f.read()
+    return dict(sorted(out.items()))
 
 
 def answer(req, task, meta, review):
@@ -65,7 +71,10 @@ def answer(req, task, meta, review):
     prev_name = prev[-1]["tool_calls"][0]["function"]["name"] if prev else ""
     pending = getattr(answer, "pending", [])
     if last.get("role") == "user":
-        if "[guide]" in lt or "review" in lt.lower() or "no test" in lt:
+        # a guide message (a gate nudge, a repair turn) gets the solution;
+        # the brief itself starts the naive attempt, whatever words it uses
+        is_brief = meta["brief"][:60] in lt
+        if "[guide]" in lt or (not is_brief and ("review" in lt.lower() or "no test" in lt)):
             answer.pending = list(files_of(task, "solution").items())
         else:
             answer.pending = list(files_of(task, "naive").items())

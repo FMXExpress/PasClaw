@@ -1,0 +1,12 @@
+{
+  "name": "invoice",
+  "lang": "python",
+  "difficulty": "hard",
+  "brief": "Ticket INV-142: add a `bulk` discount type to this invoice project. In an invoice's JSON it looks like {\"type\": \"bulk\", \"percent\": \"15\", \"min_qty\": 10} and it takes `percent` off every line whose quantity is at least `min_qty`; other lines are not affected. It has to work everywhere the existing discount types work: loading an invoice, the totals, the rendered invoice (where it reads `Bulk 15% off (10+ units)`) and dumping the invoice back to JSON. Follow the project's conventions in README.md for rounding, the order discounts apply in, and errors. The existing tests must keep passing; tests/test_bulk.py has a first test for the new type. Run the tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "scheduler",
+  "lang": "python",
+  "difficulty": "hard",
+  "brief": "Ticket JQ-77: add retries with exponential backoff to jobq. A Job gets `max_retries` (an int >= 0, default 0): how many failed runs may be run again. Worker takes `backoff_base` (default 1.0) and `backoff_max` (default 300.0), both numbers > 0. When a run fails and the job has retries left, the job is not marked failed; it goes back in the queue to run again backoff_base * 2**(n-1) seconds after its n-th failed run, capped at backoff_max, and the worker records a (\"retry\", job_id, attempt, run_at) event, where attempt is the number of the run to come. When no retries are left the job fails as it does today. Retries must carry on correctly after the queue is saved and loaded with jobq.store. README.md describes how the queue orders jobs, what handlers may raise, the events and the errors: the new behaviour has to fit those rules. The existing tests must keep passing; tests/test_retry.py has a first test. Run the tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}
