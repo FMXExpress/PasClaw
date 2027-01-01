@@ -31,7 +31,7 @@ implementation
 uses
   PasClaw.Workspaces,
   SysUtils, Classes,
-  PasClaw.Config, PasClaw.Utils, PasClaw.CliUI, PasClaw.Logger,
+  PasClaw.Config, PasClaw.Utils, PasClaw.CliUI, PasClaw.LineEdit, PasClaw.Logger,
   PasClaw.Permissions,        { TAskAnswer -- the REPL's permissions asker }
   PasClaw.Memory.AutoDistill,
   PasClaw.Memory.Facts.Embed,
@@ -1890,9 +1890,10 @@ begin
     while True do
     begin
       SkModel := '';
-      Print(Ansi.Bold + '> ' + Ansi.Reset);
-      if EOF then Break;
-      ReadLn(Line);
+      { Edited, with Up/Down history, at a terminal; a plain ReadLn
+        when stdin is a pipe (PasClaw.LineEdit). }
+      if not ReadEditedLine(Ansi.Bold + '> ' + Ansi.Reset,
+                            JoinPath(GetHome, 'input_history'), Line) then Break;
       Line := Trim(Line);
       if (Line = '/quit') or (Line = '/exit') then Break;
       if (Line = '/reset') or (Line = '/new') then

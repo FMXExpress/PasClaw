@@ -46,6 +46,7 @@ uses
   PasClaw.Client.Api,
   PasClaw.Client.Markdown,
   PasClaw.Client.Attach,   { attachments: the message text the web chats write }
+  PasClaw.Client.InputHistory,   { the composer's Up-arrow history, the web UI's rules }
   PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
   PasClaw.Client.LocalCommands,   { what Ask PasClaw runs with no model call }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
@@ -289,6 +290,8 @@ type
     FChatPainted: TObjectDictionary<string, TStringList>;
     FChatInputs: TDictionary<string, TMemo>;
     FChatHistory: TDictionary<string, string>;
+    { Each chat composer's Up / Down through that chat's messages. }
+    FChatRecall: TObjectDictionary<string, TComposerHistory>;
     (* The gateway session each chat window's turns belong to, by chat key.
        The gateway keeps the conversation (session_context); the window is a
        view of it, as on the web desktop. *)
@@ -1130,6 +1133,8 @@ type
     procedure SiblingChoiceClick(Sender: TObject);
     function ApplyThemeId(const Id: string): Boolean;
     procedure ChatInputChanged(Sender: TObject);
+    procedure ChatInputKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: WideChar; Shift: TShiftState);
     { ---- attachments: Attach, a file dropped on the window, the chips ---- }
     procedure ChatAttachClick(Sender: TObject);
     procedure ChatDragOver(Sender: TObject; const Data: TDragObject;
@@ -1945,6 +1950,7 @@ begin
   FChatPainted := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatInputs := TDictionary<string, TMemo>.Create;
   FChatHistory := TDictionary<string, string>.Create;
+  FChatRecall := TObjectDictionary<string, TComposerHistory>.Create([doOwnsValues]);
   FChatSessions := TDictionary<string, string>.Create;
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
@@ -2223,6 +2229,7 @@ begin
   FreeAndNil(FChatRuns);
   FreeAndNil(FChatSessions);
   FreeAndNil(FChatHistory);
+  FreeAndNil(FChatRecall);
   FreeAndNil(FChatInputs);
   FreeAndNil(FChatFlows);
   FreeAndNil(FChatPainted);
@@ -2528,6 +2535,7 @@ begin
       FChatPainted.Remove(Key);
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
+      FChatRecall.Remove(Key);
       FChatSendBtns.Remove(Key);
       FChatBgBtns.Remove(Key);
       { a reading stops with its chat's window }
@@ -3890,6 +3898,7 @@ begin
     FRestoring := WasRestoring;
   end;
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
+  FChatRecall.Clear;
   FChatFlows.Clear; FChatPainted.Clear; FChatTurns.Clear; FChatStatus.Clear;
   FAppWins.Clear;
   FAppBrowsers.Clear;
@@ -6782,6 +6791,7 @@ begin
   Input.Hint := 'Message';
   Input.TagString := Project;
   Input.OnChangeTracking := ChatInputChanged;
+  Input.OnKeyDown := ChatInputKeyDown;
   FChatInputs.AddOrSetValue(Project, Input);
   if Project <> ResearchChatKey then
   begin
@@ -8509,6 +8519,72 @@ end;
 procedure TFormMain.ChatInputChanged(Sender: TObject);
 begin
   if Sender is TMemo then UpdateChatButton(TMemo(Sender).TagString);
+end;
+
+(* Up / Down through this chat's messages, as the web UI's composer does
+   (PasClaw.Client.InputHistory has the rules): a single-line draft's Up
+   recalls the newest, a recalled multi-line entry steps only on its first
+   or last line, Down past the newest puts the draft back, any other key
+   ends it. The entries are the chat's user turns (FChatTurns), typed text
+   only; a steering note's "» " mark is not part of it. *)
+procedure TFormMain.ChatInputKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: WideChar; Shift: TShiftState);
+var
+  Input: TMemo;
+  Hist: TComposerHistory;
+  Turns, Entries: TStringList;
+  I, Tab: Integer;
+  Chat, Line, Entry, NewText: string;
+  Act: TComposerHistoryAction;
+begin
+  if not (Sender is TMemo) or (FChatRecall = nil) then Exit;
+  Input := TMemo(Sender);
+  Chat := Input.TagString;
+  if not FChatRecall.TryGetValue(Chat, Hist) then
+  begin
+    Hist := TComposerHistory.Create;
+    FChatRecall.Add(Chat, Hist);
+  end;
+  if ((Key <> vkUp) and (Key <> vkDown)) or
+     (Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) then
+  begin
+    { a modifier on its own does not end it; anything else does }
+    if (Key <> vkShift) and (Key <> vkControl) and (Key <> vkMenu) and
+       ((Key <> 0) or (KeyChar <> #0)) then
+      Hist.Other;
+    Exit;
+  end;
+  Entries := TStringList.Create;
+  try
+    if (FChatTurns <> nil) and FChatTurns.TryGetValue(Chat, Turns) then
+      for I := 0 to Turns.Count - 1 do
+      begin
+        Line := Turns[I];
+        Tab := Pos(#9, Line);
+        if (Tab = 0) or not SameText(Copy(Line, 1, Tab - 1), 'user') then Continue;
+        Line := Copy(Line, Tab + 1, MaxInt);
+        if Copy(Line, 1, 2) = #$00BB' ' then Line := Copy(Line, 3, MaxInt);
+        Entry := HistoryEntryOf(Line);
+        if Entry <> '' then Entries.Add(Entry);
+      end;
+    { the box changed by something that was not a key here (Send clicked,
+      the composer cleared): start again from the newest }
+    Hist.Sync(Input.Text);
+    if Key = vkUp then
+      Act := Hist.Up(Entries, Input.Text, Input.CaretPosition.Line <= 0, NewText)
+    else
+      Act := Hist.Down(Entries, Input.CaretPosition.Line >= Input.Lines.Count - 1, NewText);
+  finally
+    Entries.Free;
+  end;
+  if Act = chaPass then Exit;
+  if Act = chaSet then
+  begin
+    Input.Text := NewText;
+    Input.GoToTextEnd;
+  end;
+  Key := 0;
+  KeyChar := #0;
 end;
 
 procedure TFormMain.UpdateChatButton(const Key: string);

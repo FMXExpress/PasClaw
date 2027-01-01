@@ -5831,7 +5831,7 @@ function openShell() {
     const m = el("div", "msg " + (cls || ""));
     m.appendChild(el("div", "who", who));
     const b = el("div", "body");
-    if (cls === "u") ChatAttach.fillUserBody(b, text, attachView());
+    if (cls === "u") { ChatAttach.fillUserBody(b, text, attachView()); markHistory(m, text); }
     else b.textContent = text == null ? "" : text;
     m.appendChild(b);
     log.appendChild(m); log.scrollTop = log.scrollHeight;
@@ -6119,7 +6119,7 @@ function openShell() {
       if (!text) return;
       ta.value = "";
       attach.clear();
-      say("you", "\u21b3 " + ChatAttach.summary(text), "u");
+      markHistory(say("you", "\u21b3 " + ChatAttach.summary(text), "u").parentNode, text);
       try {
         await api("/v1/steer", { method: "POST",
           headers: { "x-pasclaw-session": SHELL_SESSION },
@@ -6133,6 +6133,7 @@ function openShell() {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); steerOrStop(); }
   });
+  composerHistory(ta, historyFromLog(log));
   /* The replay has to WIN, not merely start. The transcript now comes
      from the server, so typing early can no longer corrupt it -- but it
      can still show a reply above the question it answered, because the
@@ -7214,6 +7215,67 @@ function attachButton() {
 }
 function attachView() { return { token: () => token(), actClass: "btn" }; }
 
+/* Up-arrow input history for a composer -- the web UI's behaviour, so the
+   keys do the same thing in every chat. entries() is that chat's user
+   turns, oldest first, as typed (no attachment blocks). Up walks back,
+   Down walks forward. While NOT navigating, only a single-line draft has
+   its Up taken, so editing a multi-line draft keeps normal arrows. Once
+   navigating, the arrows move inside a multi-line entry and only step
+   history at its first / last line. Down past the newest puts back the
+   draft that was there before. Any other key ends navigation. */
+function composerHistory(ta, entries) {
+  /* shown: the entry this helper last put in the box. When the box holds
+     anything else, navigation is over -- whatever changed it (a click on
+     Send clearing it, a chat switch, a script) sent no key through here. */
+  let idx = -1, draft = "", shown = null;
+  const firstLine = () => ta.value.lastIndexOf("\n", ta.selectionStart - 1) === -1;
+  const lastLine  = () => ta.value.indexOf("\n", ta.selectionStart) === -1;
+  const put = v => {
+    shown = v;
+    ta.value = v;
+    ta.setSelectionRange(v.length, v.length);
+    ta.dispatchEvent(new Event("input"));   /* autosize / tray listeners */
+  };
+  ta.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (idx !== -1 && ta.value !== shown) idx = -1;
+    if (e.key === "ArrowUp") {
+      const h = entries();
+      if (!h.length) return;
+      if (idx === -1) {
+        if (ta.value.indexOf("\n") >= 0) return;
+        draft = ta.value; idx = h.length - 1;
+        put(h[idx]); e.preventDefault();
+        return;
+      }
+      if (!firstLine()) return;
+      e.preventDefault();
+      if (idx > h.length - 1) idx = h.length;   /* the list shrank under us */
+      if (idx > 0) { idx--; put(h[idx]); }
+      return;
+    }
+    if (e.key === "ArrowDown" && idx !== -1) {
+      if (!lastLine()) return;
+      const h = entries();
+      e.preventDefault();
+      if (idx < h.length - 1) { idx++; put(h[idx]); }
+      else { idx = -1; put(draft); }
+      return;
+    }
+    if (idx !== -1) idx = -1;
+  });
+}
+/* What a person's turn contributes to the input history: the typed text,
+   without the attached files' blocks. Kept on the transcript row so the
+   history follows the transcript -- paging older turns in, replays. */
+function markHistory(row, text) {
+  if (row) row.__hist = ChatAttach.parse(text).text.trim();
+  return row;
+}
+function historyFromLog(log) {
+  return () => [...log.querySelectorAll(".msg.u")].map(n => n.__hist || "").filter(Boolean);
+}
+
 /* ONE conversation per project, for the life of the page.
 
    Not one per window: a project used to be able to have its chat open in
@@ -7796,7 +7858,7 @@ function buildChatUI(project) {
     m.appendChild(el("div", "who", who));
     const b = el("div", "body");
     /* A person's turn: its attached files as cards, never their contents. */
-    if (cls === "u") ChatAttach.fillUserBody(b, text, attachView());
+    if (cls === "u") { ChatAttach.fillUserBody(b, text, attachView()); markHistory(m, text); }
     else b.textContent = text == null ? "" : text;
     m.appendChild(b);
     log.appendChild(m);
@@ -8379,7 +8441,7 @@ function buildChatUI(project) {
       if (!text) return;
       ta.value = "";
       attach.clear();
-      addMsg("you", "\u21b3 " + ChatAttach.summary(text), "u");
+      markHistory(addMsg("you", "\u21b3 " + ChatAttach.summary(text), "u").parentNode, text);
       try {
         await api("/v1/steer", { method: "POST",
           headers: { "x-pasclaw-session": sessionId },
@@ -8393,6 +8455,7 @@ function buildChatUI(project) {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); steerOrStop(); }
   });
+  composerHistory(ta, historyFromLog(log));
   /* The load has to WIN, not merely start.
 
      The stored order is now the server's to keep, so an early Send can
@@ -9983,10 +10046,15 @@ async function openAgentChat(a) {
     log.scrollTop = log.scrollHeight;
   }
 
+  /* What was sent from this window, for the composer's Up-arrow history:
+     the session's own user turns are the mailbox's wrapping, not what
+     was typed. */
+  const sent = [];
   async function submit() {
     const text = ta.value.trim();
     if (!text) return;
     ta.value = "";
+    sent.push(text);
     try {
       await api(`/v1/agents/${a.name}/send`,
                 { method: "POST", body: { from: "operator", text } });
@@ -9997,6 +10065,7 @@ async function openAgentChat(a) {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
   });
+  composerHistory(ta, () => sent);
   onDesktopEvent("agent", ev => {
     if (ev && ev.name === a.name && WINS.get("agentchat:" + a.name)) paint();
   });
@@ -10434,6 +10503,7 @@ async function openFactory(team) {
     feed.scrollTop = feed.scrollHeight;
   });
 
+  const sent = [];   /* this window's Up-arrow history */
   async function submit() {
     const text = ta.value.trim();
     if (!text || !state) return;
@@ -10444,6 +10514,7 @@ async function openFactory(team) {
       await api(`/v1/agents/${encodeURIComponent(lead)}/send`,
                 { method: "POST", body: { from: "operator", text } });
       ta.value = "";
+      sent.push(text);
       await paintAll();
     } catch (e) { alert(e.message); }
     send.disabled = false;
@@ -10452,6 +10523,7 @@ async function openFactory(team) {
   ta.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
   });
+  composerHistory(ta, () => sent);
 
   await paintAll();
   ta.focus();

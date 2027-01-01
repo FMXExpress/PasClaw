@@ -183,6 +183,7 @@
 
         <!-- pkg/cliui -->
         <DCCReference Include="..\pkg\cliui\PasClaw.CliUI.pas"/>
+        <DCCReference Include="..\pkg\cliui\PasClaw.LineEdit.pas"/>
 
         <!-- pkg/utils -->
         <DCCReference Include="..\pkg\utils\PasClaw.Utils.pas"/>
