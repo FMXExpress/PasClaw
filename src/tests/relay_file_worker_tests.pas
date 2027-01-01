@@ -335,6 +335,72 @@ begin
   end;
 end;
 
+
+function SuggEnv(const Id: string): string;
+begin
+  Result := '{"id":"' + Id + '","model":"m","messages":[{"role":"user",' +
+            '"content":"[next-prompt suggestion request] guess"}],"tools":[],' +
+            '"options":{"max_tokens":60,"system_prompt":"Predict","kind":"suggestion"}}';
+end;
+
+(* A next-prompt suggestion (options.kind "suggestion"): without
+   --suggestions (Suggestions off) it is answered empty at once and no file
+   is written; with it, it is written like any request -- and the next
+   turn's delta is still taken against that turn's previous request. *)
+procedure TestSuggestions;
+var
+  Dir, ReqId, Body: string;
+  W: TRelayFileWorker;
+  N: Integer;
+  F: TStringList;
+  SR: TSearchRec;
+  Count: Integer;
+begin
+  Chk(IsSuggestionEnvelope(SuggEnv('s1')), 'a suggestion envelope is one');
+  Chk(not IsSuggestionEnvelope(Env('r1', '{"role":"user","content":"hi"}')),
+      'an ordinary envelope is not');
+  Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'pasclaw-fw-sugg-' +
+         IntToStr(GetProcessID) + '-' + IntToStr(Random(1000000));
+  RemoveTree(Dir);
+  ForceDirectories(Dir);
+  F := TStringList.Create;
+  try
+    W := TRelayFileWorker.Create(Dir);
+    try
+      W.PollMs := 10;
+      W.TimeoutMs := 3000;
+      Chk(W.Handle(SuggEnv('s1'), ReqId, N, Body), 'skipped suggestion handled');
+      Chk(N = 0, 'no number for a skipped suggestion');
+      Chk(Body = FileWorkerSkippedSuggestionBody, 'answered empty: ' + Body);
+      Chk(JsonReadStr(Body, 'content') = '', 'an empty content');
+      Count := 0;
+      if FindFirst(IncludeTrailingPathDelimiter(Dir) + '*', faAnyFile, SR) = 0 then
+      try
+        repeat
+          if (SR.Attr and faDirectory) = 0 then Inc(Count);
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+      Chk(Count = 0, 'nothing written without --suggestions: ' + IntToStr(Count));
+
+      W.Suggestions := True;
+      F.Text := 'run the tests';
+      F.SaveToFile(Dir + PathDelim + 'resp-1.txt');
+      Chk(W.Handle(SuggEnv('s2'), ReqId, N, Body), 'written suggestion answered');
+      Chk(N = 1, 'with --suggestions it is req-1');
+      Chk(FileExists(Dir + PathDelim + 'req-1.json'), 'req-1.json written');
+      Chk(FileExists(Dir + PathDelim + 'req-1.delta.md'), 'req-1.delta.md written');
+      Chk(JsonReadStr(Body, 'content') = 'run the tests', 'its answer: ' + Body);
+    finally
+      W.Free;
+    end;
+  finally
+    F.Free;
+    RemoveTree(Dir);
+  end;
+end;
+
 begin
   Randomize;
   Tools := TStringList.Create;
@@ -348,6 +414,7 @@ begin
     TestJSON;
     TestDelta;
     TestWorkerFiles;
+    TestSuggestions;
   finally
     Tools.Free;
     NoTools.Free;

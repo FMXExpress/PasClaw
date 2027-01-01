@@ -19,6 +19,8 @@ uses
   PasclawProjects in 'PasclawProjects.pas',
   PasclawClipFiles in 'PasclawClipFiles.pas',
   PasClaw.Client.Attach in '..\src\pkg\component\PasClaw.Client.Attach.pas',
+  PasClaw.Client.InputHistory in '..\src\pkg\component\PasClaw.Client.InputHistory.pas',
+  PasClaw.Client.Suggest in '..\src\pkg\component\PasClaw.Client.Suggest.pas',
   PasclawTurns in 'PasclawTurns.pas',
   PasClaw.Utils in '..\src\pkg\utils\PasClaw.Utils.pas',
   PasClaw.TTS.Windows in '..\src\pkg\providers\PasClaw.TTS.Windows.pas',

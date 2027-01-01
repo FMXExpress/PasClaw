@@ -368,6 +368,8 @@ uses
   PasClaw.MCP.Elicit,              { ConsoleElicitationHandler -- MCP forms/URLs on the line REPL }
   DateUtils,
   PasClaw.CliUI,
+  PasClaw.LineEdit,                { ReadEditedLine -- the line-mode REPL's prompt }
+  PasClaw.Agent.SuggestLocal,      { TerminalSuggestion -- its next prompt's grey guess }
   PasClaw.Utils,                   { VisibleLength + PadVisibleRight +
                                      TruncateVisible -- the ANSI-aware
                                      width helpers RenderMsgLines and
@@ -3662,14 +3664,23 @@ begin
       Format('[tokens in=%d out=%d, iters=%d]',
         [Loop.LastResp.Usage.InputTokens, Loop.LastResp.Usage.OutputTokens, Loop.Iterations]) +
       Ansi.Reset);
+  (* The grey guess at the next message, in the empty line the next prompt
+     starts with (PasClaw.Agent.SuggestLocal): this REPL keeps no history
+     between turns, so the guess sees this prompt and its reply. *)
+  SetLength(Msgs, 2);
+  Msgs[0] := MakeMessage(mrUser, Text);
+  Msgs[1] := MakeMessage(mrAssistant, Loop.Content);
+  SetNextLineSuggestion(TerminalSuggestion(RouteConfig.PromptSuggestions.Enabled,
+    FProvider, FModel, Msgs, RouteConfig.PromptSuggestions.History));
 end;
 
 procedure TTUI.Run;
 var
-  Line: string;
+  Line, Prompt: string;
+  LineTyped: Boolean;
   CC: TCheckpointConfig;
   {$IFDEF UNIX}
-  Carried: Boolean;
+  Carried, PromptShown: Boolean;
   CarryText: string;
   {$ENDIF}
 begin
@@ -3702,12 +3713,15 @@ begin
        DrainBackgroundFlash was only called from the Delphi frame loop, so
        the FPC branch of it was dead code. (Codex P2 on #610.) *)
     DrainBackgroundFlash;
-    Print(Ansi.BoldBlue + 'you' + Ansi.Reset + '      > ');
+    Prompt := Ansi.BoldBlue + 'you' + Ansi.Reset + '      > ';
+    LineTyped := False;
     {$IFDEF UNIX}
     (* Waiting for a line, and -- while a subagent this REPL sent to the
        background is out -- for it to be done: then the chat carries on by
        itself, with its result, as it would have had the turn waited. *)
     Carried := False;
+    PromptShown := FBgAway.Count > 0;
+    if PromptShown then Print(Prompt);
     while (FBgAway.Count > 0) and not StdinLineReady(300) do
       if BgCarryOn('fpc-tui-session', CarryText) then
       begin
@@ -3718,9 +3732,19 @@ begin
         Break;
       end;
     if Carried then Continue;
+    (* A line typed while that wait had the terminal in line mode is
+       already on screen and complete: read it as it is. *)
+    LineTyped := PromptShown and (StdinLineReady(0) or not InputIsTerminal);
     {$ENDIF}
-    if EOF then Break;
-    ReadLn(Line);
+    if LineTyped then
+    begin
+      SetNextLineSuggestion('');   { no ghost on a line typed already }
+      if EOF then Break;
+      ReadLn(Line);
+    end
+    { Edited, with Up/Down history shared with `pasclaw agent`, at a
+      terminal; a plain ReadLn when stdin is a pipe (PasClaw.LineEdit). }
+    else if not ReadEditedLine(Prompt, JoinPath(GetHome, 'input_history'), Line) then Break;
     DrainBackgroundFlash;
     Line := Trim(Line);
     if Line = '' then Continue;

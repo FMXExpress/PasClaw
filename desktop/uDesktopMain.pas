@@ -46,6 +46,8 @@ uses
   PasClaw.Client.Api,
   PasClaw.Client.Markdown,
   PasClaw.Client.Attach,   { attachments: the message text the web chats write }
+  PasClaw.Client.InputHistory,   { the composer's Up-arrow history, the web UI's rules }
+  PasClaw.Client.Suggest,        { the composer's grey next-prompt guess, the web UI's rules }
   PasClaw.Client.Screen,   { the screen tools: the control list, find by name }
   PasClaw.Client.LocalCommands,   { what Ask PasClaw runs with no model call }
   PasClaw.Client.Summon,   { the global hotkey's Ask bar and the tray icon }
@@ -289,6 +291,12 @@ type
     FChatPainted: TObjectDictionary<string, TStringList>;
     FChatInputs: TDictionary<string, TMemo>;
     FChatHistory: TDictionary<string, string>;
+    { Each chat composer's Up / Down through that chat's messages. }
+    FChatRecall: TObjectDictionary<string, TComposerHistory>;
+    (* Each chat composer's grey guess at the next message (ChatSuggestFetch),
+       and the TextPrompt the box had before one went on show. *)
+    FChatSuggest: TObjectDictionary<string, TComposerSuggest>;
+    FChatSuggestPrompt: TDictionary<string, string>;
     (* The gateway session each chat window's turns belong to, by chat key.
        The gateway keeps the conversation (session_context); the window is a
        view of it, as on the web desktop. *)
@@ -1130,6 +1138,13 @@ type
     procedure SiblingChoiceClick(Sender: TObject);
     function ApplyThemeId(const Id: string): Boolean;
     procedure ChatInputChanged(Sender: TObject);
+    procedure ChatInputKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: WideChar; Shift: TShiftState);
+    function ChatSuggestFor(const Key: string): TComposerSuggest;
+    procedure ChatSuggestFetch(const Key: string);
+    procedure ChatSuggestHide(const Key: string; Ignored: Boolean);
+    procedure ChatSuggestPaint(const Key: string);
+    procedure ChatSuggestFeedback(const Session: string; Accepted: Boolean);
     { ---- attachments: Attach, a file dropped on the window, the chips ---- }
     procedure ChatAttachClick(Sender: TObject);
     procedure ChatDragOver(Sender: TObject; const Data: TDragObject;
@@ -1945,6 +1960,9 @@ begin
   FChatPainted := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
   FChatInputs := TDictionary<string, TMemo>.Create;
   FChatHistory := TDictionary<string, string>.Create;
+  FChatRecall := TObjectDictionary<string, TComposerHistory>.Create([doOwnsValues]);
+  FChatSuggest := TObjectDictionary<string, TComposerSuggest>.Create([doOwnsValues]);
+  FChatSuggestPrompt := TDictionary<string, string>.Create;
   FChatSessions := TDictionary<string, string>.Create;
   FChatRuns := TDictionary<string, TObject>.Create;
   FChatSendBtns := TDictionary<string, TButton>.Create;
@@ -2223,6 +2241,9 @@ begin
   FreeAndNil(FChatRuns);
   FreeAndNil(FChatSessions);
   FreeAndNil(FChatHistory);
+  FreeAndNil(FChatRecall);
+  FreeAndNil(FChatSuggest);
+  FreeAndNil(FChatSuggestPrompt);
   FreeAndNil(FChatInputs);
   FreeAndNil(FChatFlows);
   FreeAndNil(FChatPainted);
@@ -2528,6 +2549,9 @@ begin
       FChatPainted.Remove(Key);
       FChatTurns.Remove(Key);
       FChatInputs.Remove(Key);
+      FChatRecall.Remove(Key);
+      FChatSuggest.Remove(Key);
+      FChatSuggestPrompt.Remove(Key);
       FChatSendBtns.Remove(Key);
       FChatBgBtns.Remove(Key);
       { a reading stops with its chat's window }
@@ -3890,6 +3914,9 @@ begin
     FRestoring := WasRestoring;
   end;
   FChatWins.Clear; FChatLogs.Clear; FChatInputs.Clear; FChatHistory.Clear;
+  FChatRecall.Clear;
+  FChatSuggest.Clear;
+  FChatSuggestPrompt.Clear;
   FChatFlows.Clear; FChatPainted.Clear; FChatTurns.Clear; FChatStatus.Clear;
   FAppWins.Clear;
   FAppBrowsers.Clear;
@@ -6782,6 +6809,7 @@ begin
   Input.Hint := 'Message';
   Input.TagString := Project;
   Input.OnChangeTracking := ChatInputChanged;
+  Input.OnKeyDown := ChatInputKeyDown;
   FChatInputs.AddOrSetValue(Project, Input);
   if Project <> ResearchChatKey then
   begin
@@ -8507,8 +8535,214 @@ begin
 end;
 
 procedure TFormMain.ChatInputChanged(Sender: TObject);
+var
+  Sg: TComposerSuggest;
+  Fb: string;
 begin
-  if Sender is TMemo then UpdateChatButton(TMemo(Sender).TagString);
+  if not (Sender is TMemo) then Exit;
+  { typing over the grey guess hides it, as not taken }
+  if (FChatSuggest <> nil) and FChatSuggest.TryGetValue(TMemo(Sender).TagString, Sg) and
+     Sg.Changed(TMemo(Sender).Text, Fb) then
+  begin
+    ChatSuggestPaint(TMemo(Sender).TagString);
+    if Fb <> '' then ChatSuggestFeedback(Fb, False);
+  end;
+  UpdateChatButton(TMemo(Sender).TagString);
+end;
+
+function TFormMain.ChatSuggestFor(const Key: string): TComposerSuggest;
+begin
+  Result := nil;
+  if FChatSuggest = nil then Exit;
+  if not FChatSuggest.TryGetValue(Key, Result) then
+  begin
+    Result := TComposerSuggest.Create;
+    FChatSuggest.Add(Key, Result);
+  end;
+end;
+
+(* A turn of chat Key answered: ask the gateway for a guess at the next
+   message (POST /v1/suggest) off the UI thread, and show it grey in the
+   empty composer as its TextPrompt -- a TMemo draws no text over its own,
+   and the prompt shows exactly while the box is empty, as the web UI's
+   placeholder does. Tab or Right takes it (ChatInputKeyDown). Dropped
+   when the window closed, the box has text or a turn runs by the time it
+   lands. The gateway answers "disabled" when prompt_suggestions.enabled
+   is off, so no model call is made then. *)
+procedure TFormMain.ChatSuggestFetch(const Key: string);
+var
+  Sg: TComposerSuggest;
+  Input: TMemo;
+  Sid, Title, Guess: string;
+  Ticket: Integer;
+begin
+  Sg := ChatSuggestFor(Key);
+  if (Sg = nil) or not FChatInputs.TryGetValue(Key, Input) then Exit;
+  ChatSuggestHide(Key, False);
+  if (Key = ResearchChatKey) or (Trim(Input.Text) <> '') or FChatRuns.ContainsKey(Key) then Exit;
+  Sid := ChatSessionFor(Key, Title);
+  if Sid = '' then Exit;
+  Ticket := Sg.Start(Sid);
+  Guess := '';
+  Async('Chat',
+    procedure
+    var
+      Skipped: string;
+    begin
+      Guess := FClient.Suggest(Sid, 0, Skipped);
+    end,
+    procedure
+    var
+      S: TComposerSuggest;
+      Box: TMemo;
+      CurSid, CurTitle: string;
+    begin
+      if (FChatSuggest = nil) or not FChatSuggest.TryGetValue(Key, S) then Exit;
+      if not FChatInputs.TryGetValue(Key, Box) then Exit;
+      { the session the window holds NOW: a window closed and reopened
+        meanwhile may be another conversation (Codex review on #827) }
+      CurSid := ChatSessionFor(Key, CurTitle);
+      if S.Arrive(Ticket, Sid, Guess, CurSid, Trim(Box.Text) = '', FChatRuns.ContainsKey(Key)) then
+        ChatSuggestPaint(Key);
+    end);
+end;
+
+{ Hide chat Key's guess (a new turn); Ignored = typed over. }
+procedure TFormMain.ChatSuggestHide(const Key: string; Ignored: Boolean);
+var
+  Sg: TComposerSuggest;
+  Fb: string;
+begin
+  if (FChatSuggest = nil) or not FChatSuggest.TryGetValue(Key, Sg) then Exit;
+  if not Sg.Showing and not Sg.Fetching then Exit;
+  Sg.Hide(Ignored, Fb);
+  ChatSuggestPaint(Key);
+  if Fb <> '' then ChatSuggestFeedback(Fb, False);
+end;
+
+{ The composer's TextPrompt: the guess while one is on show, else its own.
+  Not its Hint: that is the name the screen tools know the box by. }
+procedure TFormMain.ChatSuggestPaint(const Key: string);
+var
+  Sg: TComposerSuggest;
+  Input: TMemo;
+  Was: string;
+begin
+  if (FChatSuggest = nil) or not FChatSuggest.TryGetValue(Key, Sg) then Exit;
+  if not FChatInputs.TryGetValue(Key, Input) then Exit;
+  if Sg.Showing then
+  begin
+    if not FChatSuggestPrompt.ContainsKey(Key) then
+      FChatSuggestPrompt.Add(Key, Input.TextPrompt);
+    Input.TextPrompt := Sg.Text;
+  end
+  else if FChatSuggestPrompt.TryGetValue(Key, Was) then
+  begin
+    Input.TextPrompt := Was;
+    FChatSuggestPrompt.Remove(Key);
+  end;
+end;
+
+{ POST /v1/suggest/feedback, off the UI thread: the Stats counts. }
+procedure TFormMain.ChatSuggestFeedback(const Session: string; Accepted: Boolean);
+var
+  Sid: string;
+begin
+  Sid := Session;
+  if Sid = '' then Exit;
+  Async('Chat',
+    procedure
+    begin
+      FClient.SuggestFeedback(Sid, Accepted);
+    end,
+    nil);
+end;
+
+(* Up / Down through this chat's messages, as the web UI's composer does
+   (PasClaw.Client.InputHistory has the rules): a single-line draft's Up
+   recalls the newest, a recalled multi-line entry steps only on its first
+   or last line, Down past the newest puts the draft back, any other key
+   ends it. The entries are the chat's user turns (FChatTurns), typed text
+   only; a steering note's "» " mark is not part of it. *)
+procedure TFormMain.ChatInputKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: WideChar; Shift: TShiftState);
+var
+  Input: TMemo;
+  Hist: TComposerHistory;
+  Sg: TComposerSuggest;
+  Turns, Entries: TStringList;
+  I, Tab: Integer;
+  Chat, Line, Entry, NewText, Sid: string;
+  Act: TComposerHistoryAction;
+begin
+  if not (Sender is TMemo) or (FChatRecall = nil) then Exit;
+  Input := TMemo(Sender);
+  Chat := Input.TagString;
+  (* The grey guess in the empty box (PasClaw.Client.Suggest has the rules):
+     Tab, or Right, takes it into the box; Up hides it and goes on to the
+     history below. *)
+  if (FChatSuggest <> nil) and FChatSuggest.TryGetValue(Chat, Sg) and Sg.Showing then
+    case Sg.Key(Key, Input.Text, Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) of
+      skaAccept:
+        begin
+          NewText := Sg.Take(Sid);
+          ChatSuggestPaint(Chat);
+          Input.Text := NewText;
+          Input.GoToTextEnd;
+          UpdateChatButton(Chat);
+          ChatSuggestFeedback(Sid, True);
+          Key := 0;
+          KeyChar := #0;
+          Exit;
+        end;
+      skaHide:
+        ChatSuggestPaint(Chat);
+    end;
+  if not FChatRecall.TryGetValue(Chat, Hist) then
+  begin
+    Hist := TComposerHistory.Create;
+    FChatRecall.Add(Chat, Hist);
+  end;
+  if ((Key <> vkUp) and (Key <> vkDown)) or
+     (Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) then
+  begin
+    { a modifier on its own does not end it; anything else does }
+    if (Key <> vkShift) and (Key <> vkControl) and (Key <> vkMenu) and
+       ((Key <> 0) or (KeyChar <> #0)) then
+      Hist.Other;
+    Exit;
+  end;
+  Entries := TStringList.Create;
+  try
+    if (FChatTurns <> nil) and FChatTurns.TryGetValue(Chat, Turns) then
+      for I := 0 to Turns.Count - 1 do
+      begin
+        Line := Turns[I];
+        Tab := Pos(#9, Line);
+        if (Tab = 0) or not SameText(Copy(Line, 1, Tab - 1), 'user') then Continue;
+        Line := Copy(Line, Tab + 1, MaxInt);
+        if Copy(Line, 1, 2) = #$00BB' ' then Line := Copy(Line, 3, MaxInt);
+        Entry := HistoryEntryOf(Line);
+        if Entry <> '' then Entries.Add(Entry);
+      end;
+    { the box changed by something that was not a key here (Send clicked,
+      the composer cleared): start again from the newest }
+    Hist.Sync(Input.Text);
+    if Key = vkUp then
+      Act := Hist.Up(Entries, Input.Text, Input.CaretPosition.Line <= 0, NewText)
+    else
+      Act := Hist.Down(Entries, Input.CaretPosition.Line >= Input.Lines.Count - 1, NewText);
+  finally
+    Entries.Free;
+  end;
+  if Act = chaPass then Exit;
+  if Act = chaSet then
+  begin
+    Input.Text := NewText;
+    Input.GoToTextEnd;
+  end;
+  Key := 0;
+  KeyChar := #0;
 end;
 
 procedure TFormMain.UpdateChatButton(const Key: string);
@@ -8677,6 +8911,8 @@ begin
     again rather than racing the first on one session. }
   if FChatRuns.ContainsKey(Project) then Exit;
 
+  { a new turn: the guess for the last reply is done with }
+  ChatSuggestHide(Project, False);
   { The turn joins the transcript; the memo is only the live view of the
     reply being streamed, so it starts empty each time. }
   AppendTurn(Project, 'user', Text);
@@ -8741,6 +8977,11 @@ begin
         FinishChatTurn(Project, Reply, Err);
         { the reply sound, Read aloud, or the voice conversation's reading }
         ChatTurnAudio(Project, Reply, Err, Run.Stop);
+        { It answered and was not stopped: a grey guess at the next message
+          in the empty composer, if the window is still open. }
+        if (Err = '') and not Run.Stop and (Trim(Reply) <> '') and
+           FChatInputs.ContainsKey(Project) then
+          ChatSuggestFetch(Project);
       finally
         Run.Free;
       end;

@@ -67,8 +67,45 @@ implementation
 uses
   SysUtils, Classes, DateUtils,
   PasClaw.CliUI,
+  PasClaw.LineEdit,             { ReadEditedLine, the ghost for the next prompt }
+  PasClaw.Agent.SuggestLocal,   { SuggestWithin -- the guess waited for briefly }
   PasClaw.JSON,
+  PasClaw.Utils,                { JoinPath }
   PasClaw.Gateway.RunFile;
+
+type
+  (* The gateway's guess for a session (POST /v1/suggest), made on a
+     client of its own: the wait may give up on it while the REPL's client
+     goes on with the next turn. *)
+  TGatewaySuggestSource = class(TSuggestSource)
+  private
+    FURL, FToken, FSession: string;
+  public
+    constructor Create(const URL, Token, Session: string);
+    function Make: string; override;
+  end;
+
+constructor TGatewaySuggestSource.Create(const URL, Token, Session: string);
+begin
+  inherited Create;
+  FURL := URL;
+  FToken := Token;
+  FSession := Session;
+end;
+
+function TGatewaySuggestSource.Make: string;
+var
+  C: TPasClawClient;
+  Skipped: string;
+begin
+  C := TPasClawClient.Create(FURL);
+  try
+    C.Token := FToken;
+    Result := C.Suggest(FSession, SuggestTerminalWaitMs, Skipped);
+  finally
+    C.Free;
+  end;
+end;
 
 function ResolveAttach(const Cfg: TConfig; Explicit: Boolean;
                        out URL, Reason, Warn: string; out Fail: Boolean): Boolean;
@@ -224,6 +261,7 @@ var
     Hist: TJsonArray;
     M: TJsonObject;
     Reply: string;
+    Answered: Boolean;
   begin
     Hist := TJsonArray.Create;
     try
@@ -244,6 +282,17 @@ var
       if (not Quiet) and Printer.HaveUsage and
          (Printer.Usage.InputTokens + Printer.Usage.OutputTokens > 0) then
         PrintLn(Ansi.Dim + TokenLine(Printer.Usage) + Ansi.Reset);
+      (* It answered: the gateway's grey guess at the next message goes in
+         the empty line the next prompt starts with (Tab or Right takes
+         it). Only at a terminal; the gateway says "disabled" when
+         prompt_suggestions.enabled is off, and never sends the session
+         through the relay for it. *)
+      Answered := (Client.LastError = '') and
+                  (Printer.Printed or (Trim(Reply) <> ''));
+      if Answered and (Message = '') and InputIsTerminal then
+        SetNextLineSuggestion(SuggestWithin(
+          TGatewaySuggestSource.Create(URL, Client.Token, Sid),
+          SuggestTerminalWaitMs, SuggestKeyWaiting));
     finally
       Hist.Free;
     end;
@@ -301,11 +350,15 @@ begin
 
     while True do
     begin
-      Print(Ansi.Bold + '> ' + Ansi.Reset);
-      if EOF then Break;
-      ReadLn(Line);
+      { Edited, with Up/Down history shared with the local REPL, at a
+        terminal; a plain ReadLn when stdin is a pipe (PasClaw.LineEdit). }
+      if not ReadEditedLine(Ansi.Bold + '> ' + Ansi.Reset,
+                            JoinPath(GetHome, 'input_history'), Line) then Break;
       Line := Trim(Line);
       if Line = '' then Continue;
+      { whether the guess on show was taken, for the gateway's counts }
+      if LastLineSuggestion <> '' then
+        Client.SuggestFeedback(Sid, LastLineTookSuggestion);
       if (Line = '/quit') or (Line = '/exit') or (Line = '/q') then Break;
       if Line = '/new' then
       begin
