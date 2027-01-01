@@ -40,7 +40,9 @@ type
   private
     FIdx: Integer;      { -1: not navigating }
     FDraft: string;
+    FShown: string;     { the entry this object last put in the box }
     function GetNavigating: Boolean;
+    function Put(const S: string): string;
   public
     constructor Create;
     procedure Reset;
@@ -52,6 +54,13 @@ type
       out NewText: string): TComposerHistoryAction;
     { Any other key: navigation ends; the text stays as it is. }
     procedure Other;
+    (* Call before Up/Down with what the box holds now. While navigating,
+       a box that no longer holds the entry put there means something
+       else changed it -- Send clicked with the mouse, a new or another
+       chat -- so navigation is over and the next Up starts again from
+       the newest. Line breaks are compared without CRs (a memo may hand
+       back CRLF for the LF it was given). *)
+    procedure Sync(const Current: string);
     property Navigating: Boolean read GetNavigating;
   end;
 
@@ -82,6 +91,21 @@ procedure TComposerHistory.Reset;
 begin
   FIdx := -1;
   FDraft := '';
+  FShown := '';
+end;
+
+function TComposerHistory.Put(const S: string): string;
+begin
+  FShown := S;
+  Result := S;
+end;
+
+procedure TComposerHistory.Sync(const Current: string);
+begin
+  if (FIdx <> -1) and
+     (StringReplace(Current, #13, '', [rfReplaceAll]) <>
+      StringReplace(FShown, #13, '', [rfReplaceAll])) then
+    Reset;
 end;
 
 function TComposerHistory.GetNavigating: Boolean;
@@ -106,7 +130,7 @@ begin
     if (Pos(#10, Current) > 0) or (Pos(#13, Current) > 0) then Exit;
     FDraft := Current;
     FIdx := Entries.Count - 1;
-    NewText := Entries[FIdx];
+    NewText := Put(Entries[FIdx]);
     Exit(chaSet);
   end;
   if not CaretOnFirstLine then Exit;   { move up inside the entry }
@@ -114,7 +138,7 @@ begin
   if FIdx > 0 then
   begin
     Dec(FIdx);
-    NewText := Entries[FIdx];
+    NewText := Put(Entries[FIdx]);
     Exit(chaSet);
   end;
   Result := chaSwallow;                { at the oldest: stay put }
@@ -130,12 +154,12 @@ begin
   if (Entries <> nil) and (FIdx < Entries.Count - 1) then
   begin
     Inc(FIdx);
-    NewText := Entries[FIdx];
+    NewText := Put(Entries[FIdx]);
   end
   else
   begin
     FIdx := -1;
-    NewText := FDraft;
+    NewText := Put(FDraft);
   end;
   Result := chaSet;
 end;

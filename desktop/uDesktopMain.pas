@@ -8567,6 +8567,9 @@ begin
         Entry := HistoryEntryOf(Line);
         if Entry <> '' then Entries.Add(Entry);
       end;
+    { the box changed by something that was not a key here (Send clicked,
+      the composer cleared): start again from the newest }
+    Hist.Sync(Input.Text);
     if Key = vkUp then
       Act := Hist.Up(Entries, Input.Text, Input.CaretPosition.Line <= 0, NewText)
     else

@@ -355,12 +355,61 @@ begin
     Check(not H.Navigating, 'another key ends navigation');
     Check((H.Up(L, 'third!', True, T) = chaSet) and (T = 'third'), 'Up then starts from the newest');
     Check((H.Down(L, True, T) = chaSet) and (T = 'third!'), '...with the edited text as the draft');
+    (* Codex review on #825: the box changed without a key through here
+       (Send clicked, New Chat) -- the next Up starts from the newest. *)
+    H.Reset;
+    Check((H.Up(L, '', True, T) = chaSet) and (T = 'third'), 'recall before a clicked Send');
+    Check((H.Up(L, T, True, T) = chaSet) and (T = 'two'#13#10'lines'), 'one further back');
+    H.Sync('');
+    Check(not H.Navigating, 'a box emptied elsewhere ends navigation');
+    Check((H.Up(L, '', True, T) = chaSet) and (T = 'third'), '...so Up starts from the newest again');
+    H.Sync('third');
+    Check(H.Navigating, 'the entry still in the box keeps navigation');
+    Check((H.Up(L, 'two'#10'lines', True, T) = chaSet), 'step back to the two-line entry');
+    H.Sync('two'#10'lines');
+    Check(H.Navigating, 'a memo handing back LF for CRLF is the same entry');
     Eq(HistoryEntryOf('Attached file: notes.txt'#10'```'#10'body'#10'```'#10#10'  look at this  '),
        'look at this', 'a turn''s attachment blocks are not in its history entry');
     Eq(HistoryEntryOf('plain'), 'plain', 'a plain turn is itself');
   finally
     H.Free;
     L.Free;
+  end;
+end;
+
+(* A line wider than the terminal scrolls on one row instead of wrapping
+   (Codex review on #825: a wrapped line cannot be redrawn from a CR). *)
+procedure TestWideLineScrolls;
+var
+  E: TLineEditor;
+  H: TStringList;
+  R: string;
+  i: Integer;
+begin
+  H := TStringList.Create;
+  E := TLineEditor.Create(H);
+  try
+    E.Start(#27'[1m> '#27'[0m');   { two visible cells: colour takes none }
+    E.Width := 20;                  { 20 - 2 - 1 = 17 cells for the line }
+    TypeStr(E, 'abcdefghijklmnopqrstuvwxyz');
+    R := E.Render;
+    Check(Pos('abcdefghij', R) = 0, 'the start has scrolled out of view');
+    Check(Pos('uvwxyz'#27'[K', R) > 0, 'the end, where the cursor is, is drawn');
+    Check(Length(R) - Length(#13#27'[1m> '#27'[0m'#27'[K') <= 17,
+          'no more than the row holds is written');
+    for i := 1 to 26 do E.Feed(K(lkLeft));
+    R := E.Render;
+    Check(Pos('> '#27'[0mabcdefghijklmnopq'#27'[K', R) > 0,
+          'Home-ward the view scrolls back to the start');
+    E.Feed(K(lkEnd));
+    Check(Pos('uvwxyz', E.Render) > 0, 'End scrolls to the end again');
+    E.Start('> ');
+    E.Width := 0;
+    TypeStr(E, 'abcdefghijklmnopqrstuvwxyz');
+    Check(Pos('abcdefghijklmnopqrstuvwxyz', E.Render) > 0, 'unknown width draws all of it');
+  finally
+    E.Free;
+    H.Free;
   end;
 end;
 
@@ -372,6 +421,7 @@ begin
   TestGhost;
   TestDecoder;
   TestHistoryFile;
+  TestWideLineScrolls;
   if Failures > 0 then
   begin
     WriteLn('lineedit tests: ', Failures, ' failure(s)');

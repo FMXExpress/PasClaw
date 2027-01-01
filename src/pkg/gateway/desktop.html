@@ -7224,16 +7224,21 @@ function attachView() { return { token: () => token(), actClass: "btn" }; }
    history at its first / last line. Down past the newest puts back the
    draft that was there before. Any other key ends navigation. */
 function composerHistory(ta, entries) {
-  let idx = -1, draft = "";
+  /* shown: the entry this helper last put in the box. When the box holds
+     anything else, navigation is over -- whatever changed it (a click on
+     Send clearing it, a chat switch, a script) sent no key through here. */
+  let idx = -1, draft = "", shown = null;
   const firstLine = () => ta.value.lastIndexOf("\n", ta.selectionStart - 1) === -1;
   const lastLine  = () => ta.value.indexOf("\n", ta.selectionStart) === -1;
   const put = v => {
+    shown = v;
     ta.value = v;
     ta.setSelectionRange(v.length, v.length);
     ta.dispatchEvent(new Event("input"));   /* autosize / tray listeners */
   };
   ta.addEventListener("keydown", e => {
     if (e.isComposing) return;
+    if (idx !== -1 && ta.value !== shown) idx = -1;
     if (e.key === "ArrowUp") {
       const h = entries();
       if (!h.length) return;

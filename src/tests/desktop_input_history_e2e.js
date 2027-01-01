@@ -179,6 +179,20 @@ const GPORT = 18750, PPORT = 18751;
       await box.fill("a\nb");
       await key(page, D, "ArrowUp");
       eq(await val(page, D), "a\nb", "a multi-line draft keeps its arrows");
+   
+      /* Codex review on #825: recall, then send with the mouse. The click
+         sends no key through the history, so the next Up must still start
+         from the newest, not carry on from the old position. */
+      await box.fill("");
+      await key(page, D, "ArrowUp");
+      eq(await val(page, D), "third", "recall the newest before a clicked Send");
+      const n = await userCount(page, D);
+      await page.locator(D + " .composer button", { hasText: /^(Send|Go)$/ }).first().click();
+      await until(async () => (await userCount(page, D)) === n + 1, "the clicked send");
+      await sleep(150);
+      await idle(page, D);
+      await key(page, D, "ArrowUp");
+      eq(await val(page, D), "third", "after a clicked Send, Up starts again from the newest");
     });
 
     await part("after a reload", async () => {
@@ -189,6 +203,7 @@ const GPORT = 18750, PPORT = 18751;
       await box.click();
       await key(page, D, "ArrowUp");
       eq(await val(page, D), "third", "the history comes back with the record");
+      await key(page, D, "ArrowUp");   /* the second "third" (the clicked send) */
       await key(page, D, "ArrowUp");
       await key(page, D, "ArrowUp");
       await key(page, D, "ArrowUp");

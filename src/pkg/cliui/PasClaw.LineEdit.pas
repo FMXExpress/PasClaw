@@ -84,6 +84,7 @@ type
     FPrompt: string;
     FSuggestion: string;
     FDone: Boolean;
+    FScroll: Integer;       { first character drawn when the line is wider than the row }
     procedure SetText(const S: string);
     function GetText: string;
     procedure InsertCP(CP: Integer);
@@ -92,6 +93,11 @@ type
     function GetNavigating: Boolean;
   public
     DimOn, DimOff: string;  { around the ghost text; default ESC[2m / ESC[0m }
+    (* The terminal's width in cells; 0 = unknown (draw the whole line).
+       A line wider than the row is never left to wrap -- a wrapped line
+       cannot be redrawn from a carriage return -- it scrolls sideways
+       instead, keeping the cursor in view. *)
+    Width: Integer;
     constructor Create(AHistory: TStrings);
     { Start a new line: empty, not navigating, prompt as given. }
     procedure Start(const APrompt: string);
@@ -303,6 +309,7 @@ begin
   FHistIdx := -1;
   FDraft := '';
   FDone := False;
+  FScroll := 0;
 end;
 
 function TLineEditor.GetNavigating: Boolean;
@@ -438,16 +445,58 @@ begin
   end;
 end;
 
+(* Cells the prompt takes on screen: its ANSI colour sequences take none. *)
+function VisibleCells(const S: string): Integer;
+var
+  A: TCodePoints;
+  i: Integer;
+begin
+  A := StrToCodePoints(S);
+  Result := 0;
+  i := 0;
+  while i < Length(A) do
+  begin
+    if (A[i] = 27) and (i + 1 < Length(A)) and (A[i + 1] = Ord('[')) then
+    begin
+      Inc(i, 2);
+      while (i < Length(A)) and not ((A[i] >= $40) and (A[i] <= $7E)) do Inc(i);
+      Inc(i);
+      Continue;
+    end;
+    Inc(Result, CodePointCellWidth(A[i]));
+    Inc(i);
+  end;
+end;
+
 function TLineEditor.Render: string;
 var
-  Back: Integer;
+  Back, Avail, Last: Integer;
+  G: TCodePoints;
 begin
-  Result := #13 + FPrompt + CodePointsToStr(FBuf, 0, FLen);
-  Back := CellsOf(FBuf, FCursor, FLen - FCursor);
+  Avail := MaxInt;
+  if Width > 0 then
+  begin
+    { one cell spare: writing the last column wraps some terminals }
+    Avail := Width - VisibleCells(FPrompt) - 1;
+    if Avail < 8 then Avail := 8;
+  end;
+  if FScroll > FCursor then FScroll := FCursor;
+  if FScroll < 0 then FScroll := 0;
+  while (FScroll < FCursor) and (CellsOf(FBuf, FScroll, FCursor - FScroll) >= Avail) do
+    Inc(FScroll);
+  if (FScroll > 0) and (CellsOf(FBuf, 0, FLen) < Avail) then FScroll := 0;
+  { the characters after FScroll that fit }
+  Last := FScroll;
+  while (Last < FLen) and (CellsOf(FBuf, FScroll, Last - FScroll + 1) <= Avail) do Inc(Last);
+  Result := #13 + FPrompt + CodePointsToStr(FBuf, FScroll, Last - FScroll);
+  Back := CellsOf(FBuf, FCursor, Last - FCursor);
   if GhostShown then
   begin
-    Result := Result + DimOn + FSuggestion + DimOff;
-    Inc(Back, CellsOf(StrToCodePoints(FSuggestion), 0, MaxInt));
+    G := StrToCodePoints(FSuggestion);
+    Last := 0;
+    while (Last < Length(G)) and (CellsOf(G, 0, Last + 1) <= Avail) do Inc(Last);
+    Result := Result + DimOn + CodePointsToStr(G, 0, Last) + DimOff;
+    Inc(Back, CellsOf(G, 0, Last));
   end;
   Result := Result + #27'[K';
   if Back > 0 then Result := Result + #27'[' + IntToStr(Back) + 'D';
@@ -677,6 +726,14 @@ begin
   Result := IsATTY(0) = 1;
 end;
 
+function TerminalColumns: Integer;
+var
+  WS: TWinSize;
+begin
+  Result := 0;
+  if (fpIOCtl(1, TIOCGWINSZ, @WS) = 0) and (WS.ws_col > 0) then Result := WS.ws_col;
+end;
+
 procedure MakeRaw(var T: TermIOS);
 begin
   T.c_lflag := T.c_lflag and not (ICANON or ECHO or ISIG or IEXTEN);
@@ -704,6 +761,7 @@ begin
     Ed.DimOn := Ansi.Dim;
     Ed.DimOff := Ansi.Reset;
     Ed.Start(Prompt);
+    Ed.Width := TerminalColumns;
     Ed.Suggestion := GNextSuggestion;
     GNextSuggestion := '';
     Dec_.Reset;
@@ -827,6 +885,7 @@ var
   R: TLineEditResult;
   HighS, Rep: Integer;
   Stop: Boolean;
+  SBI: TConsoleScreenBufferInfo;
 begin
   Line := '';
   H := GetStdHandle(STD_INPUT_HANDLE);
@@ -837,6 +896,8 @@ begin
     Ed.DimOn := Ansi.Dim;
     Ed.DimOff := Ansi.Reset;
     Ed.Start(Prompt);
+    if GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), SBI) then
+      Ed.Width := SBI.srWindow.Right - SBI.srWindow.Left + 1;
     Ed.Suggestion := GNextSuggestion;
     GNextSuggestion := '';
     HighS := 0;

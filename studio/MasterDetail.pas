@@ -43528,6 +43528,9 @@ begin
   FTurns.Clear;
   FChatWindowTurns := 0;
   FPromptMemo.Lines.Clear;
+  { Up/Down belong to the chat on screen: not the old one's place or draft }
+  if FPromptHistory <> nil then
+    FPromptHistory.Reset;
   if FAttachments <> nil then
     FAttachments.Clear;
   { the composer starts empty, so a Send waiting for uploads has gone too }
@@ -44406,6 +44409,8 @@ begin
     Inc(FChatGen);
     { a turn running in the chat being left goes on, off screen }
     ChatViewLeave;
+    if FPromptHistory <> nil then
+      FPromptHistory.Reset;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -52122,6 +52127,9 @@ begin
       FPromptHistory.Other;
     Exit;
   end;
+  { the box changed by something that was not a key here (New Chat,
+    another session, Send clicked): start again from the newest }
+  FPromptHistory.Sync(FPromptMemo.Text);
   Entries := TStringList.Create;
   try
     for I := 0 to FTurns.Count - 1 do
