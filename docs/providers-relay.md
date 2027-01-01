@@ -583,6 +583,13 @@ tool; the outside agent only decides what to say and which tools to call.
 4. Send a turn as usual (`pasclaw agent`, the web UI, `/v1/chat/completions`).
    The files appear in `./relay`; answer them as below.
 
+For a long build driven this way, start the gateway with
+`--profile relay-build` (or `"profile": "relay-build"` in config.json): low-token's
+smaller requests, checkpoints, one model (no auto-router, `thinking` off), no
+`web_fetch` or vault, no agent-authored skills or skill distiller, 200 iterations
+per turn and the one-hour relay wait above. Your `config.json` still wins over it.
+See [Configuration → Profiles](./configuration.md#profiles).
+
 ### The files
 
 For each request the worker picks the next number N (one more than the

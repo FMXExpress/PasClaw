@@ -709,6 +709,51 @@ begin
   WriteFileText(CfgPath, '{}');
 end;
 
+(* relay-build: low-token underneath, then the settings a long relay
+   build wants -- one model, checkpoints, no web/vault, nothing the agent
+   was not asked for (no agent-authored skills, no distiller). *)
+procedure TestRelayBuildProfile;
+var
+  CfgPath: string;
+  C: TConfig;
+  Bodies: TProfileBodyArray;
+  Err: string;
+begin
+  AssertTrue(ResolveProfileBodies(Home, 'relay-build', Bodies, Err),
+             'resolve relay-build: ' + Err);
+  AssertEqI(Length(Bodies), 2, 'relay-build inherits low-token');
+  CfgPath := JoinPath(Home, 'config.json');
+  WriteFileText(CfgPath, '{}');
+  C := LoadConfig('relay-build');
+  try
+    AssertTrue(C.ToolOutputCap = 8192, 'output cap from low-token');
+    AssertTrue(C.CondenseReversible, 'condenser from low-token');
+    AssertTrue(C.SelfImprovingSkills.ProgressiveDisclosure,
+               'progressive disclosure from low-token');
+    AssertTrue(not C.AutoRouter.Enabled, 'auto-router off: one model');
+    AssertEqS(C.Thinking, 'off', 'thinking off');
+    AssertEqI(C.MaxIterations, 200, 'long build turns');
+    AssertEqI(C.RelayWaitTimeoutMs, 3600000, 'one-hour relay wait');
+    AssertTrue(C.CheckpointsEnabled, 'checkpoints on');
+    AssertTrue(not C.WebFetchEnabled, 'no web_fetch');
+    AssertTrue(not C.VaultToolsEnabled, 'no vault');
+    AssertTrue(not C.SelfImprovingSkills.SelfManage, 'no agent-authored skills');
+    AssertTrue(not C.SelfImprovingSkills.AutoApprove, 'nothing auto-approved');
+    AssertTrue(not C.SelfImprovingSkills.Distiller.Enabled, 'no skill distiller');
+  finally
+    C.Free;
+  end;
+  { The operator's config.json still wins over the profile. }
+  WriteFileText(CfgPath, '{"max_iterations":40}');
+  C := LoadConfig('relay-build');
+  try
+    AssertEqI(C.MaxIterations, 40, 'config.json overrides relay-build');
+  finally
+    C.Free;
+  end;
+  WriteFileText(CfgPath, '{}');
+end;
+
 begin
   { PASCLAW_HOME is set by the Makefile target before launching --
     fpc doesn't ship fpSetenv on every supported version and setting
@@ -742,6 +787,7 @@ begin
     TestDiffMaterial;
     TestDatabaseSection;
     TestResolvedProfileNameReported;
+    TestRelayBuildProfile;
     WriteLn('ok - config profile tests passed');
   finally
     try RemoveDir(JoinPath(Home, 'profiles')); except end;
