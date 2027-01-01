@@ -1954,6 +1954,10 @@ One exception, deliberately: if an item in an array cannot be read at all — no
 
 A call that genuinely carries no action is still an error — coercion is for near misses, not for guessing. But the error now contains a **worked call** the model can copy, because that text is the whole of what it reads before its retry, and "missing required argument" is not something you can act on.
 
+## Input history
+
+Every chat composer has the web UI's Up-arrow history: a project's chat, Ask PasClaw, an agent's chat and the factory on the web desktop, and the FMX desktop's chat windows. **Up** recalls that chat's messages, newest first (the typed text, without attached files); **Down** walks forward, and past the newest puts back the draft that was in the box. While you are not walking the history only a one-line draft has its Up taken, so editing a multi-line message keeps its arrows; a recalled multi-line message moves the caret inside it and steps only at its first or last line. Any other key ends it, leaving the recalled text to edit. A reopened chat has its history from the record. Studio's composer does the same, after the slash palette, which keeps the arrows while it is open. Covered by `make test-desktop-input-history-e2e` and `make test-lineedit`.
+
 ## Steering a running turn
 
 While a turn runs, the composer's button reads **Stop** — and pressing it stops. The Enter key carries the third meaning: **Enter with text in the box steers the running turn** instead of killing it. "Also make the header blue", typed mid-build, used to stop the build it was amending. The note goes to `/v1/steer` with the conversation's session id, the running loop picks it up at its next iteration, and the transcript shows it arrow-marked (`↳ also make the header blue`). Enter on an empty box still stops, so the keyboard-only path to Stop survives.
