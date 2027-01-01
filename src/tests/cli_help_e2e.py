@@ -106,6 +106,19 @@ def main():
             print("  ok: agent -m --help sends the text as a message")
     finally:
         shutil.rmtree(home, ignore_errors=True)
+    # --brief is a switch, not a flag with a value: the help after it counts
+    # (Codex review on #823).
+    home = tempfile.mkdtemp(prefix="pc-help-")
+    try:
+        for flag in ("--help", "-h"):
+            rc, out = run(binary, home, ["agent", "--brief", flag])
+            if rc != 0 or "Usage: pasclaw agent" not in out:
+                failures += 1
+                print("FAIL: agent --brief %s did not print help (exit %r)" % (flag, rc))
+            else:
+                print("  ok: agent --brief %s prints help" % flag)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     if failures:
         print("cli_help_e2e: %d failure(s)" % failures)
         return 1

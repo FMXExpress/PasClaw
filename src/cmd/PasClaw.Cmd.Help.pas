@@ -34,7 +34,7 @@ const
 function IsTextValueFlag(const A: string): Boolean;
 begin
   Result := (A = '-m') or (A = '--message') or (A = '--system') or
-            (A = '--goal-objective') or (A = '--brief') or (A = '--token') or
+            (A = '--goal-objective') or (A = '--token') or
             (A = '--model') or (A = '--session') or (A = '--profile');
 end;
 
