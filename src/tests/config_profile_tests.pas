@@ -813,6 +813,35 @@ begin
   finally
     C.Free;
   end;
+  (* Codex review on #828: a save must keep config.json's own override.
+     Writing only what differs from the defaults dropped
+     self_review.enabled:false (false IS the default), so the profile
+     turned the review back on at the next load. *)
+  WriteFileText(CfgPath, '{"profile":"guided","guide":{"self_review":{"enabled":false}}}');
+  C := LoadConfig('');
+  try
+    AssertTrue(not C.Guide.SelfReview, 'the file turns the review off');
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  C := LoadConfig('');
+  try
+    AssertTrue(C.Guide.Enabled, 'after a save the profile still applies');
+    AssertTrue(not C.Guide.SelfReview, 'after a save the review stays off');
+  finally
+    C.Free;
+  end;
+  { ...and a save under a profile does not bake the profile into the file }
+  WriteFileText(CfgPath, '{"profile":"guided"}');
+  C := LoadConfig('');
+  try
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  AssertTrue(Pos('"guide"', ReadFileText(CfgPath)) = 0,
+             'the profile''s guide is not written into config.json');
   WriteFileText(CfgPath, '{}');
 end;
 

@@ -33,6 +33,7 @@ uses
   SysUtils, Classes,
   PasClaw.Utils,
   PasClaw.JSON,
+  PasClaw.Hashline,
   PasClaw.Config,
   PasClaw.Config.Guide,
   PasClaw.Providers.Types,
@@ -484,6 +485,43 @@ end;
 
 { ------------------------------------------------------------- the review }
 
+(* Codex review on #828: a patch-only edit_file call names its files in
+   the hashline section headers, and apply_patch can delete files; both
+   must count as the turn's changes. *)
+procedure TestTargetPaths;
+var
+  O: TJsonObject;
+  P: TStringArray;
+begin
+  O := TJsonObject.Create;
+  try
+    O.PutStr('patch', HL_FILE_PREFIX + 'a.py' + HL_FILE_HASH_SEP + 'ab12' + #10 +
+                      '1:x|y' + #10 +
+                      HL_FILE_PREFIX + 'pkg/b.py' + HL_FILE_HASH_SEP + 'cd34' + #10 +
+                      '2:p|q' + #10);
+    P := ToolTargetPaths('edit_file', O.ToJSON);
+  finally
+    O.Free;
+  end;
+  AssertTrue(Length(P) = 2, 'patch-only edit_file: both files, got ' + IntToStr(Length(P)));
+  if Length(P) = 2 then
+  begin
+    AssertEqStr(P[0], 'a.py', 'first section''s file');
+    AssertEqStr(P[1], 'pkg/b.py', 'second section''s file');
+  end;
+  O := TJsonObject.Create;
+  try
+    O.PutStr('patch', '*** Begin Patch' + #10 + '*** Delete File: old.py' + #10 +
+                      '*** Update File: keep.py' + #10 + '@@' + #10 + '-a' + #10 + '+b' + #10 +
+                      '*** End Patch' + #10);
+    P := ToolTargetPaths('apply_patch', O.ToJSON);
+  finally
+    O.Free;
+  end;
+  AssertTrue((Length(P) = 2) and (P[0] = 'old.py'), 'apply_patch counts the deleted file');
+  WriteLn('  ok: target paths (hashline sections, deleted files)');
+end;
+
 (* From a benchmark run: two edits far apart in a 600-line file showed
    as one block repeating everything between them, so the review's diff
    hit its cap and was cut. Only the changed lines and their context. *)
@@ -817,6 +855,7 @@ begin
   ForceDirectories(Ws);
   ConfigureSandbox(Default(TSandboxPolicy), Ws);
   TestConfig;
+  TestTargetPaths;
   TestTruncatedWrite;
   TestEditMismatch;
   TestShellFilePatch;

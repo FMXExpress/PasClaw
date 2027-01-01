@@ -1307,6 +1307,15 @@ type
        present. *)
     DatabaseJSON:          string;
     DatabaseRawJSON:       string;
+    (* The "guide" section as config.json itself has it (Codex review on
+       #828). A profile's guide applies first and the file's on top, so a
+       save that wrote only what differs from the defaults dropped the
+       file's explicit overrides -- self_review.enabled:false under the
+       guided profile came back on at the next load -- and a save under a
+       profile baked the profile's values into the file. ToJSON re-emits
+       this section as it was; GuideConfigToJSON is for a config with no
+       file section and no profile. *)
+    GuideRawJSON:          string;
     (* Byte budget for the always-on "durable facts" block injected into
        the system prompt when MemoryDistillEnabled. Facts are tiny, so the
        whole active set usually fits; past the budget the newest/highest-
@@ -2004,6 +2013,7 @@ begin
   WorkflowsAutoApprove   := False; { agent-saved workflows wait for the operator }
   DatabaseJSON           := '';    { no db_* connections until a "database" section is added. }
   DatabaseRawJSON        := '';    { pre-expansion "database" section, for save. }
+  GuideRawJSON           := '';    { config.json's own "guide" section, for save. }
   MemoryFactsBudget      := 2000;  { ~30 facts injected wholesale when distill on. }
   MemoryCoreBudgetBytes  := 16384; { per always-injected memory file; 0 = uncapped. }
   BackgroundModel        := '';    { empty = fast_model, then the main model. }
@@ -3017,7 +3027,9 @@ begin
 
     { guide: only what differs from the default, so a profile's guide
       still applies over a saved file }
-    if GuideConfigToJSON(Guide) <> '' then
+    if Trim(GuideRawJSON) <> '' then
+      Root.PutRaw('guide', GuideRawJSON)
+    else if (ProfileName = '') and (GuideConfigToJSON(Guide) <> '') then
       Root.PutRaw('guide', GuideConfigToJSON(Guide));
 
     if (Length(DecisionModels.Backends) > 0) or (Length(DecisionModels.Points) > 0)
@@ -4121,16 +4133,17 @@ end;
 
 function LoadConfigLayers(const ProfileOverride: string; ApplyGlobals: Boolean): TConfig;
 var
-  Path, S, ProfileName, PErr, B, RawDb: string;
+  Path, S, ProfileName, PErr, B, RawDb, RawGuide: string;
   Bodies: TProfileBodyArray;
   i: Integer;
   HasConfigFile: Boolean;
-  RawRoot: TJsonObject;
+  RawRoot, RawGuideObj: TJsonObject;
   RawArr: TJsonArray;
 begin
   Result := TConfig.Create;
   Path := GetConfigPath;
   S := '';
+  RawGuide := '';
   RawDb := '';
   HasConfigFile := FileExists(Path);
   try
@@ -4145,6 +4158,13 @@ begin
       try
         RawArr := RawRoot.ChildArray('database');
         if RawArr <> nil then RawDb := RawArr.ToJSON;
+        RawGuideObj := RawRoot.ChildObject('guide');
+        if RawGuideObj <> nil then
+        try
+          RawGuide := RawGuideObj.ToJSON;
+        finally
+          RawGuideObj.Free;
+        end;
       finally
         RawRoot.Free;
       end;
@@ -4236,6 +4256,7 @@ begin
     end;
     { The operator file's pre-expansion database section is the one we persist. }
     Result.DatabaseRawJSON := RawDb;
+    Result.GuideRawJSON := RawGuide;
   finally
     { Propagate config-derived process globals. Centralised in
       ApplyConfigGlobals so code-driven embedders (no LoadConfig) can run

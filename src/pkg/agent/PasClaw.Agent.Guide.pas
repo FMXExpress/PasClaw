@@ -297,6 +297,26 @@ begin
   Result := Trim(Line);
 end;
 
+(* Every file a hashline patch names: each section starts with a line
+   "<prefix>path#hash" (Codex review on #828: a patch-only edit_file call
+   names its files this way, and the guide missed them). *)
+procedure AddUnique(var A: TStringArray; const S: string); forward;
+
+procedure AddPatchPaths(var A: TStringArray; const Patch: string);
+var
+  L: TStringList;
+  i: Integer;
+begin
+  L := SplitLinesOf(Patch);
+  try
+    for i := 0 to L.Count - 1 do
+      if Copy(L[i], 1, Length(HL_FILE_PREFIX)) = HL_FILE_PREFIX then
+        AddUnique(A, PatchFirstPath(L[i]));
+  finally
+    L.Free;
+  end;
+end;
+
 procedure AddUnique(var A: TStringArray; const S: string);
 var
   i: Integer;
@@ -323,13 +343,13 @@ var
 begin
   SetLength(Result, 0);
   if (Name = 'write_file') or (Name = 'append_file') or (Name = 'fs_write') or
-     (Name = 'edit_file') or IsFileReadTool(Name) then
+     IsFileReadTool(Name) then
     AddUnique(Result, JsonArgStr(ArgsJSON, 'path'))
-  else if Name = 'fs_edit_hashline' then
+  else if (Name = 'edit_file') or (Name = 'fs_edit_hashline') then
   begin
     AddUnique(Result, JsonArgStr(ArgsJSON, 'path'));
     if Length(Result) = 0 then
-      AddUnique(Result, PatchFirstPath(JsonArgStr(ArgsJSON, 'patch')));
+      AddPatchPaths(Result, JsonArgStr(ArgsJSON, 'patch'));
   end
   else if Name = 'apply_patch' then
   begin
@@ -341,6 +361,7 @@ begin
         Line := L[i];
         TryPrefix('*** Add File: ');
         TryPrefix('*** Update File: ');
+        TryPrefix('*** Delete File: ');
         TryPrefix('*** Move to: ');
       end;
     finally
