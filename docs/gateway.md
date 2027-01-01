@@ -46,6 +46,8 @@ Default bind: `127.0.0.1:8088`. Override via `gateway.bind_addr` / `gateway.port
 | `/v1/status` | GET | Default provider/model + provider, MCP, cron, skill, tool counts. |
 | `/v1/tools` | GET | Registered tool descriptors. |
 | `/v1/context` | POST | What the next `/v1/chat/completions` turn puts in front of the model, by part — system prompt sections, tool schemas (built-in / MCP), messages — as token estimates. Takes the chat request's body. See [below](#v1context--the-context-breakdown). |
+| `/v1/suggest` | POST | A guess at the user's next message after the chat's last reply, for a client to show grey in its empty composer. One short model call, no tools, nothing saved. See [below](#v1suggest--the-next-prompt-guess). |
+| `/v1/suggest/feedback` | POST | `{"session","accepted"}`: whether the last guess for that chat was taken, for the counts in `/v1/stats`. |
 | `/v1/rerank` | POST | Order `documents` by relevance to `query` (`top_n`, `return_documents`; `texts` is accepted for `documents`). `rerank_backend` picks the reranker: `local` (the ONNX cross-encoder, on-host), `llm` (the chat model), `auto` (local when provisioned, else llm). A decision model replaces it only where a recorded bench showed it does better; the response's `model` says which answered. See [Decision models](./decision-models.md). |
 | `/v1/mcp` | GET | The MCP servers in `config.json` as saved (`name`, `cmd`, `args`, `enabled`; never `env`), and for each one this gateway started, its connection: `state` (`connecting`, `ready` or `failed`), `protocol_version`, `negotiation`, `server_name`, `server_version`, and `error` when it failed; `needs_auth: true` when it failed for want of a sign-in, and `sign_in` (`pending`, `done`, `failed`, with `sign_in_error`) once one was started. `apply` marks an entry the running gateway has not taken up -- enabled but never started here, started with another command, arguments, environment or code mode, or turned off while it runs; a server removed from `config.json` that still runs is listed last with `removed: true` -- as `"pending"` (it applies when no turn runs, or at `POST /v1/mcp/apply`), or `"restart"` under `--no-mcp`. `live_apply` says whether MCP changes apply while the gateway runs (true unless it runs with `--no-mcp`): a server added or turned on connects, one changed starts again, one turned off or removed stops, tools and all. |
 | `/v1/mcp/apply` | POST | Take up the MCP servers in `config.json` as it is on disk: what `pasclaw mcp add`/`remove` send after writing it, and the MCP tab's Refresh, for a hand edit. Applied at once when no turn runs (`applied: true`, with `connected` and `stopped`), else when the running turns end (`pending: true`). 409 under `--no-mcp`. |
@@ -144,7 +146,7 @@ The web UI's `pasclaw onboard`, a step at a time. It opens by itself when no pro
 
 1. **Provider** — the catalog's providers; the key (a saved one is kept when the field is left empty) or, for a local server (Ollama, LM Studio, vLLM), its URL. Saved as the default provider; it works at once.
 2. **Model** — the provider's own list (`/v1/providers/<name>/models`), or any id typed; and an optional cheaper second model, of the same provider or another, for simple turns (the auto-router) and as the fallback when the main one is rate-limited. The second model is picked from a list too: the same provider's (a smaller tier of the family picked first -- a flash-lite, mini, haiku), or a different provider's when it is set up already; a provider whose key is typed on this step has no list yet, so its id is typed, prefilled with its default. **Another model…** types one in either list. Skipped for a relay, whose worker says the model.
-3. **Profile** — the profiles from `/v1/profiles`: **stock** first, marked Recommended (PasClaw's defaults, the ones its benchmark runs settled on; the same as no profile), then `baseline`, `low-token`, `security`, `max-build`, `all-on` and your own, each with what it sets; or **Customize each setting**, which takes the profile out and adds a step for the loop-shaping and tool switches. `config.json` wins over a profile, so when it sets one of the picked profile's settings its own way the step says which, and clears them so the profile's apply (on by default).
+3. **Profile** — the profiles from `/v1/profiles`: **stock** first, marked Recommended (PasClaw's defaults, the ones its benchmark runs settled on; the same as no profile), then `baseline`, `low-token`, `security`, `max-build`, `all-on`, `relay-build` and your own, each with what it sets; or **Customize each setting**, which takes the profile out and adds a step for the loop-shaping and tool switches. `config.json` wins over a profile, so when it sets one of the picked profile's settings its own way the step says which, and clears them so the profile's apply (on by default).
 4. **MCP servers** — the pasclaw.dev directory's servers, to add; one with a key reads it from a `${VAR}` named in the summary, one that signs in does so from the MCP tab. Whether MCP tools wait behind `tool_search`.
 5. **Memory** — semantic memory search and reranking (`/v1/memory/provision`, which starts the model downloads), distilling facts, and documents to upload to the knowledge base.
 6. **Voice** — reading replies aloud: the engine (automatic, which is the Darian voice built in, or one chosen: Replicate, Gemini, OpenAI, a downloaded voice, a Wyoming server, Windows voices, beeps, off), a Replicate API key, the voice, and **Save and test the voice**, which plays a sentence. And dictation: the speech-to-text engine (automatic, Whisper on this machine, Replicate, off) and the Whisper model, with **Download this model**. See [Reading aloud](#reading-aloud) and [Dictation](#dictation).
@@ -592,6 +594,41 @@ Either way the result is discarded. 409 when the job has already ended, 404 for 
 **A background script's tool calls.** An `execute_code` script that was sent to the background goes on calling tools (see [tools](tools.md)). Its job carries `tools_on` (true while its calls are served, false for a script whose calls are refused), `tool_call_count`, and on `GET /v1/background/<handle>` `tool_calls`: the last 200 as `{at, name, args, outcome}`, `args` cut to 300 characters, `outcome` one of `ok: N chars`, `refused: …`, `error: …`. A call that needs asking arrives on `/v1/desktop/events` as `permission_request` whose `ask` has `job` (the handle) besides the usual fields, is listed by `GET /v1/permissions` with `job`, and is answered with `POST /v1/permissions/<id>` like any other; `permission_resolved` follows (`nobody` when it timed out or the job stopped). Any reader of the event feed counts as someone to ask, passive ones included; with none, the call is refused at once. `DELETE /v1/sessions/<id>` stops that chat's background scripts.
 
 All six are token-gated like the rest of `/v1/*`. `/tasks` in `pasclaw agent` and the TUI lists the same jobs for that process.
+
+## `/v1/suggest` — the next-prompt guess
+
+When a turn ends, a client can ask for a guess at what the user will type next and show it grey in the empty composer, as Claude Code does; the web UI does (Tab, or Right in the empty box, takes it). The guess is never sent by itself.
+
+```sh
+curl -s -X POST http://127.0.0.1:8088/v1/suggest \
+  -H 'content-type: application/json' -d '{"session":"<chat id>"}'
+# {"suggestion":"run the tests again","context":"recent","messages":1}
+```
+
+Body (all optional but the session): `session` (or the `X-PasClaw-Session` header), `context` — `auto` (default: the config's `prompt_suggestions.context`), `recent` or `session` —, `model` (default: the chat's own model, else the default model) and `mode` (as for a chat turn; used by `session` context). It reads the chat as saved, so ask after the turn's stream has ended.
+
+The answer is always 200 with `{"suggestion": string, "context": "recent"|"session"|"", "messages": N}`; `messages` is how many messages the model was sent and `context` what it saw ("" when no model call was made). When `suggestion` is `""` the answer also has `"skipped"`, one of:
+
+| `skipped` | Why |
+|---|---|
+| `disabled` | `prompt_suggestions.enabled` is false. |
+| `no session` | No session, an unsafe id, or a chat that is not saved or is empty. |
+| `last message not an assistant reply` | The chat ends in a user message, a tool call or a reply with no text. |
+| `model gave nothing` | The provider failed, called a tool, or answered nothing usable. |
+| `timeout` | The provider timed out (on the relay: no worker answered in 20 s). |
+| `superseded` | A new turn started on the chat while the guess was being made. |
+
+400 for a body that is not JSON or an unknown `context`; 503 with no provider.
+
+**What the model sees.** `recent`: a fixed instruction as the system prompt, then one user message with the user's last `prompt_suggestions.history` messages (each on one line, at most 300 characters) and the last reply (tool lines stripped, its last 3000 characters). `session`: the chat's own request -- the system prompt the last turn started with (kept in memory as the turn begins, not composed again afterwards: the turn's own edits and commands change the working state that composing reads, and a prompt that differs from the turn's misses the cache from its first byte), the same tools, history and turn clocks a turn would send, with the prompt-cache settings -- plus a final user message marked `[next-prompt suggestion request: not part of the conversation]` with the instruction; so a provider's prompt cache serves everything but that last message, and the model sees the whole chat. Either way thinking is off, at most 60 tokens come back, and no tool runs. The answer is cut to its first line, surrounding quotes and a leading `User:`/`You:` come off, it is capped at 160 characters, and an answer with no letter or digit is no guess.
+
+**Auto** picks `session` only when all of these hold: the chat's last turn read from the provider's prompt cache (cache-read tokens above 0), it ended under 5 minutes ago, this gateway holds the system prompt that turn started with (not after a restart), the chat is under `prompt_suggestions.max_session_tokens` (estimated, 4 characters a token) and the provider is not the relay. Otherwise `recent`. An explicit `session` on the relay is also `recent`: a relay worker's model would read the whole chat again.
+
+**No lock.** A guess never holds the chat's turn lock, so a message sent meanwhile runs at once; its turn marks the guess superseded (and drops a relay request for it, queued or taken). A provider call that is already out runs on, and its answer is thrown away.
+
+**Feedback and counts.** `POST /v1/suggest/feedback` with `{"session": id, "accepted": bool}` says whether the chat's last guess was taken; it answers `{"ok":true,"counted":bool}` (`false` when there was no guess waiting, or it was already counted). A new turn with a guess still waiting counts it as not taken. `/v1/stats` carries `prompt_suggestions`: `{"requested","made","accepted","ignored","by_context":{"recent":{…},"session":{…}}}`, the same four counts for each context, since the gateway started or the last `/v1/stats/reset`.
+
+Tests: `make test-suggest` (building the requests, cleaning, the auto choice), `make test-suggest-e2e` (the route against a fake provider and a relay gateway) and `make test-webui-suggest-e2e` (the web UI's ghost text).
 
 ## `/v1/context` — the context breakdown
 

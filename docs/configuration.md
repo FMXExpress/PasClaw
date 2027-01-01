@@ -4,7 +4,7 @@ PasClaw stores configuration as a single JSON file at `$PASCLAW_HOME/config.json
 
 ## Profiles
 
-A **profile** is a small JSON patch that gets merged into `TConfig` *before* your `config.json` is applied. Five built-ins ship; operators can drop more at `$PASCLAW_HOME/profiles/<name>.json`.
+A **profile** is a small JSON patch that gets merged into `TConfig` *before* your `config.json` is applied. Seven built-ins ship; operators can drop more at `$PASCLAW_HOME/profiles/<name>.json`.
 
 | Profile | What it flips |
 |---|---|
@@ -14,6 +14,7 @@ A **profile** is a small JSON patch that gets merged into `TConfig` *before* you
 | `security` | Workspace restriction + shell deny + private-network block, promptware scan, no `web_fetch`, no vault, agent-authored skills stage for approval. |
 | `max-build` | `_inherits: ["low-token"]` plus `web_fetch`, vault, vector search, checkpoints, stats, 16 KB cap, 1 h prompt cache, all four self-improving skill switches. |
 | `all-on` | `_inherits: ["max-build"]`. Every boolean knob flipped on. Surface-area testing only. |
+| `relay-build` | `_inherits: ["low-token"]` plus checkpoints, stats, one model (auto-router off, `thinking` off), no `web_fetch` or vault, no agent-authored skills or distiller, `max_iterations` 200, `relay_wait_timeout_ms` one hour. For long builds through the [relay provider](./providers-relay.md), where an outside agent or a person answers as the model. |
 
 ### Onboarding
 
@@ -221,6 +222,10 @@ There is no escape sequence for a literal `${UPPER}` string in a config value. W
 | `prompt_cache.enabled` | `true` | Anthropic+OpenAI prompt caching. See [Providers](./providers.md). |
 | `prompt_cache.ttl` | `"5m"` | Extended-TTL hint (Anthropic). Set `"1h"` for the long bucket. |
 | `prompt_cache.warm` | `false` | Keep-alive for short TTLs: after four idle minutes the gateway sends one minimal request (same system block and tools, `max_tokens` 1) every four minutes until thirty minutes after the last real turn, so the cached prefix survives a pause. Each ping is a billed request; the count is in `/v1/stats` as `prompt_cache_warm_pings`. Gateway and serve only. |
+| `prompt_suggestions.enabled` | `true` | When a turn ends, clients may ask [`/v1/suggest`](./gateway.md#v1suggest--the-next-prompt-guess) for a guess at the next message and show it grey in the empty composer (the web UI does; Tab takes it). Live. |
+| `prompt_suggestions.context` | `"auto"` | What the guess sees: `recent` (the last reply and recent user messages, short), `session` (the chat's own request, which the prompt cache makes cheap) or `auto` (`session` right after a turn that read from the cache, under 5 minutes ago, under `max_session_tokens`, and never on the relay; else `recent`). Live. |
+| `prompt_suggestions.history` | `10` | How many of the user's earlier messages `recent` includes (0..50). Live. |
+| `prompt_suggestions.max_session_tokens` | `50000` | `auto` sends the whole chat only under this many tokens (estimated). Live. |
 | `instructions` | `[]` | Extra project-rules sources appended after AGENTS.md: files and globs relative to the workspace (`"docs/style.md"`, `"rules/*.md"`) and `http(s)` URLs (fetched through the SSRF guard, cached 24 h under `<home>/cache/instructions`; the download stops at 128 KB however large the response, and one the server cuts short is not cached — the previous copy, if there is one, is served instead). Each body is capped like AGENTS.md (64 KB). Missing files are skipped. |
 | `vector_search_enabled` | `true` | Hybrid FTS5+vector backend for `memory_search`. |
 | `web_fetch_enabled` | `true` | Registers the `web_fetch` tool. On by default since PR #289 — onboarding asks (default Y). |

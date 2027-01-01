@@ -35,6 +35,8 @@ uses
   PasClaw.Client.SettingsLists, PasclawSettingsLists,
   PasclawComputer,   { "Let PasClaw use this computer": the strip, the ask, Esc Esc }
   PasClaw.Client.Asks, PasclawAskCards,   { a tool's "ask before": Allow / Deny cards }
+  PasClaw.Client.InputHistory,   { the composer's Up-arrow history, the web UI's rules }
+  PasClaw.Client.Suggest,        { the composer's grey next-prompt guess, the web UI's rules }
   { a model run on this computer and served to the gateway: docs/local-models.md }
   PasClaw.Client.LocalModel, PasClaw.Client.LocalModel.Host,
   PasClaw.Client.LocalModel.Files, PasClaw.Client.LocalModel.Worker,
@@ -1093,6 +1095,14 @@ type
     FSlashList: TListBox;
     FSlashPopup: TPopup;
     FTurns: TList<TChatTurn>;
+    FPromptHistory: TComposerHistory;   { Up / Down through this chat's messages }
+    (* The grey guess at the next message (SuggestFetch): the composer's
+       TextPrompt while it is on show, FSuggestPrompt the one it had
+       before. FSuggestEnabled: prompt_suggestions.enabled, from the
+       gateway's config (LoadSandboxStatus). *)
+    FSuggest: TComposerSuggest;
+    FSuggestPrompt: string;
+    FSuggestEnabled: Boolean;
     FMaxTokensLabel: TLabel;
     FMemoryBackendCombo: TComboBox;
     FMemoryBrowseStatusLabel: TLabel;
@@ -1816,6 +1826,12 @@ type
     procedure PromptChange(Sender: TObject);
     procedure PromptKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char;
       Shift: TShiftState);
+    function PromptHistoryKey(var Key: Word; var KeyChar: Char; Shift: TShiftState): Boolean;
+    function PromptSuggestKey(var Key: Word; var KeyChar: Char; Shift: TShiftState): Boolean;
+    procedure SuggestFetch(const SessionId: string);
+    procedure SuggestHide(Ignored: Boolean);
+    procedure SuggestPaint;
+    procedure SuggestFeedback(const SessionId: string; Accepted: Boolean);
     procedure PromptPresetChange(Sender: TObject);
     procedure ProviderCatalogClick(Sender: TObject);
     procedure ProviderComboChange(Sender: TObject);
@@ -4068,6 +4084,9 @@ begin
   FNavButtons := TDictionary<string, TButton>.Create;
   FSessionCache := TList<TPasClawSession>.Create;
   FTurns := TList<TChatTurn>.Create;
+  FPromptHistory := TComposerHistory.Create;
+  FSuggest := TComposerSuggest.Create;
+  FSuggestEnabled := True;
   FRuns := TChatRuns.Create(FTurns);
   FLiveSaves := TLiveSaves.Create;
   FWorkflowNodePositions := TDictionary<string, TPointF>.Create;
@@ -4228,6 +4247,8 @@ begin
   FAttachments.Free;
   FThinkNoModels.Free;
   FTurns.Free;
+  FPromptHistory.Free;
+  FSuggest.Free;
   FSessionCache.Free;
   FWorkflowNodePositions.Free;
   FWorkflowNodeAwait.Free;
@@ -29254,6 +29275,10 @@ begin
             Exit;
           end;
           UpdateSandboxLabelFromConfig(ResponseText);
+          { the grey next-prompt guess: on unless the config turns it off }
+          FSuggestEnabled := SuggestEnabledInConfig(ResponseText);
+          if not FSuggestEnabled then
+            SuggestHide(False);
         end);
     end);
 end;
@@ -43523,6 +43548,9 @@ begin
   FTurns.Clear;
   FChatWindowTurns := 0;
   FPromptMemo.Lines.Clear;
+  { Up/Down belong to the chat on screen: not the old one's place or draft }
+  if FPromptHistory <> nil then
+    FPromptHistory.Reset;
   if FAttachments <> nil then
     FAttachments.Clear;
   { the composer starts empty, so a Send waiting for uploads has gone too }
@@ -44401,6 +44429,8 @@ begin
     Inc(FChatGen);
     { a turn running in the chat being left goes on, off screen }
     ChatViewLeave;
+    if FPromptHistory <> nil then
+      FPromptHistory.Reset;
   end;
   Base := GatewayBaseUrl;
   Token := FTokenEdit.Text;
@@ -45214,6 +45244,9 @@ var
   StatusColor: TAlphaColor;
   StatusText: string;
 begin
+  { a turn running: the guess was for the reply before it }
+  if FSending then
+    SuggestHide(False);
   PromptText := '';
   if FPromptMemo <> nil then
     PromptText := Trim(FPromptMemo.Lines.Text);
@@ -48361,7 +48394,17 @@ begin
 end;
 
 procedure TMasterDetailForm.PromptChange(Sender: TObject);
+var
+  Fb: string;
 begin
+  { typing over the grey guess hides it, as not taken }
+  if (FSuggest <> nil) and (FPromptMemo <> nil) and
+     FSuggest.Changed(FPromptMemo.Lines.Text, Fb) then
+  begin
+    SuggestPaint;
+    if Fb <> '' then
+      SuggestFeedback(Fb, False);
+  end;
   UpdateSlashPalette;
   UpdateComposerState;
 end;
@@ -51487,6 +51530,8 @@ procedure TMasterDetailForm.ChatViewLeave;
    of the chat; its clocks here stop, and an answer about what it waits on
    that is still on its way is dropped. *)
 begin
+  { the grey guess was the open chat's }
+  SuggestHide(False);
   if not FSending then
     Exit;
   FRuns.Leave;
@@ -51888,6 +51933,7 @@ var
   ReplyText, Tools: string;
   I: Integer;
   NewerTurn: Boolean;
+  Answered: Boolean;
   NextPrompt: string;
   Rest: TArray<string>;
   Send: TArray<TChatTurn>;
@@ -51977,6 +52023,8 @@ begin
   { voice conversation, Read aloud and Sounds: before a queued message
     goes out, which would make this reply old news }
   NewerTurn := Run.Queue.Count > 0;
+  Answered := E.Shown and (ErrorText = '') and not WasAborted and not Run.Abort and
+    (Trim(AssistantText) <> '');
   if ErrorText <> '' then
     ChatTurnDone('', True, WasAborted, E.Shown, NewerTurn, AsksOpen > 0)
   else
@@ -52010,6 +52058,10 @@ begin
   begin
     FRuns.Release(Run);
     RenderQueue;
+    (* The open chat's turn answered, and nothing goes next: a grey guess
+       at the next message in its empty composer (SuggestFetch). *)
+    if Answered then
+      SuggestFetch(FActiveSessionId);
   end;
   { A subagent this turn sent to the background may be done already, its
     result not folded into the turn: the chat carries on with it. Not
@@ -52067,6 +52119,12 @@ begin
     end;
   end;
 
+  if PromptSuggestKey(Key, KeyChar, Shift) then
+    Exit;
+
+  if PromptHistoryKey(Key, KeyChar, Shift) then
+    Exit;
+
   if (Key = vkReturn) and (ssCtrl in Shift) then
   begin
     Key := 0;
@@ -52086,6 +52144,244 @@ begin
     Key := 0;
     KeyChar := #0;
   end;
+end;
+
+(* Up / Down through this chat's messages, as the web UI's composer does
+   (PasClaw.Client.InputHistory has the rules): a single-line draft's Up
+   recalls the newest, a recalled multi-line entry steps only on its first
+   or last line, Down past the newest puts the draft back, any other key
+   ends it. True when the key was taken. After the slash palette, which
+   owns the arrows while it is open. *)
+function TMasterDetailForm.PromptHistoryKey(var Key: Word; var KeyChar: Char;
+  Shift: TShiftState): Boolean;
+var
+  Entries: TStringList;
+  I: Integer;
+  Entry, NewText: string;
+  Act: TComposerHistoryAction;
+begin
+  Result := False;
+  if (FPromptMemo = nil) or (FPromptHistory = nil) then
+    Exit;
+  if ((Key <> vkUp) and (Key <> vkDown)) or
+     (Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) then
+  begin
+    { a modifier on its own does not end it; anything else does }
+    if (Key <> vkShift) and (Key <> vkControl) and (Key <> vkMenu) and
+       ((Key <> 0) or (KeyChar <> #0)) then
+      FPromptHistory.Other;
+    Exit;
+  end;
+  { the box changed by something that was not a key here (New Chat,
+    another session, Send clicked): start again from the newest }
+  FPromptHistory.Sync(FPromptMemo.Text);
+  Entries := TStringList.Create;
+  try
+    for I := 0 to FTurns.Count - 1 do
+      if SameText(FTurns[I].Role, 'user') then
+      begin
+        Entry := HistoryEntryOf(FTurns[I].Text);
+        if Entry <> '' then
+          Entries.Add(Entry);
+      end;
+    if Key = vkUp then
+      Act := FPromptHistory.Up(Entries, FPromptMemo.Text,
+        FPromptMemo.CaretPosition.Line <= 0, NewText)
+    else
+      Act := FPromptHistory.Down(Entries,
+        FPromptMemo.CaretPosition.Line >= FPromptMemo.Lines.Count - 1, NewText);
+  finally
+    Entries.Free;
+  end;
+  if Act = chaPass then
+    Exit;
+  if Act = chaSet then
+  begin
+    { not through PromptChange: a recalled "/..." would open the slash
+      palette, which then takes the next Up }
+    FPromptMemo.OnChange := nil;
+    FPromptMemo.OnChangeTracking := nil;
+    try
+      FPromptMemo.Text := NewText;
+    finally
+      FPromptMemo.OnChange := PromptChange;
+      FPromptMemo.OnChangeTracking := PromptChange;
+    end;
+    FPromptMemo.GoToTextEnd;
+    UpdateComposerState;
+  end;
+  Key := 0;
+  KeyChar := #0;
+  Result := True;
+end;
+
+(* The grey guess in the empty composer (PasClaw.Client.Suggest has the
+   rules): Tab, or Right, takes it into the box to edit or send; Up hides
+   it and goes on to the history. True when the key was taken. After the
+   slash palette, before the history. *)
+function TMasterDetailForm.PromptSuggestKey(var Key: Word; var KeyChar: Char;
+  Shift: TShiftState): Boolean;
+var
+  Sid, Text: string;
+begin
+  Result := False;
+  if (FPromptMemo = nil) or (FSuggest = nil) or not FSuggest.Showing then
+    Exit;
+  case FSuggest.Key(Key, FPromptMemo.Lines.Text,
+    Shift * [ssShift, ssCtrl, ssAlt, ssCommand] <> []) of
+    skaAccept:
+      begin
+        Text := FSuggest.Take(Sid);
+        SuggestPaint;
+        { not through PromptChange: that would count it typed over }
+        FPromptMemo.OnChange := nil;
+        FPromptMemo.OnChangeTracking := nil;
+        try
+          FPromptMemo.Text := Text;
+        finally
+          FPromptMemo.OnChange := PromptChange;
+          FPromptMemo.OnChangeTracking := PromptChange;
+        end;
+        FPromptMemo.GoToTextEnd;
+        UpdateComposerState;
+        SuggestFeedback(Sid, True);
+        Key := 0;
+        KeyChar := #0;
+        Result := True;
+      end;
+    skaHide:
+      SuggestPaint;
+  end;
+end;
+
+(* A turn of the open chat answered: ask the gateway for a guess at the
+   next message (POST /v1/suggest), off the UI thread, and show it grey in
+   the empty composer as its TextPrompt -- a TMemo draws no text over its
+   own, and the prompt shows exactly while the box is empty, as the web
+   UI's placeholder does. Dropped when the chat changed, the box has text
+   or a turn runs by the time it lands. The gateway answers "disabled"
+   when prompt_suggestions.enabled is off; the config Studio loaded says
+   so first. *)
+procedure TMasterDetailForm.SuggestFetch(const SessionId: string);
+var
+  Base, Body, Sid, Token: string;
+  Obj: TJSONObject;
+  Ticket: Integer;
+begin
+  Sid := SessionId;
+  if (FSuggest = nil) or (FPromptMemo = nil) then
+    Exit;
+  SuggestHide(False);
+  if (SessionId = '') or not FSuggestEnabled or FSending or
+     (Trim(FPromptMemo.Lines.Text) <> '') then
+    Exit;
+  Ticket := FSuggest.Start(SessionId);
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('session', SessionId);
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+      Text: string;
+    begin
+      Text := '';
+      try
+        Text := HttpText(Base, Token, Sid, 'POST', '/v1/suggest', Body,
+          'application/json', 'application/json', Status);
+        if not IsHttpOk(Status) then
+          Text := '';
+      except
+        Text := '';
+      end;
+      TThread.Queue(nil,
+        procedure
+        var
+          Guess, Skipped: string;
+        begin
+          if (FSuggest = nil) or (FPromptMemo = nil) then
+            Exit;
+          Guess := ParseSuggestReply(Text, Skipped);
+          if FSuggest.Arrive(Ticket, Sid, Guess, FActiveSessionId,
+            Trim(FPromptMemo.Lines.Text) = '', FSending) then
+            SuggestPaint;
+        end);
+    end);
+end;
+
+{ Hide the guess (a new turn, another chat); Ignored = typed over. }
+procedure TMasterDetailForm.SuggestHide(Ignored: Boolean);
+var
+  Fb: string;
+begin
+  if FSuggest = nil then
+    Exit;
+  if not FSuggest.Showing and not FSuggest.Fetching then
+    Exit;
+  FSuggest.Hide(Ignored, Fb);
+  SuggestPaint;
+  if Fb <> '' then
+    SuggestFeedback(Fb, False);
+end;
+
+{ The composer's TextPrompt: the guess while one is on show, else its own. }
+procedure TMasterDetailForm.SuggestPaint;
+begin
+  if (FPromptMemo = nil) or (FSuggest = nil) then
+    Exit;
+  if FSuggest.Showing then
+  begin
+    if FSuggestPrompt = '' then
+      FSuggestPrompt := FPromptMemo.TextPrompt;
+    FPromptMemo.TextPrompt := FSuggest.Text;
+    FPromptMemo.Hint := 'Suggested next message: ' + FSuggest.Text +
+      '. Tab or Right puts it in the box.';
+  end
+  else if FSuggestPrompt <> '' then
+  begin
+    FPromptMemo.TextPrompt := FSuggestPrompt;
+    FPromptMemo.Hint := '';
+    FSuggestPrompt := '';
+  end;
+end;
+
+{ POST /v1/suggest/feedback, off the UI thread: the Stats counts. }
+procedure TMasterDetailForm.SuggestFeedback(const SessionId: string; Accepted: Boolean);
+var
+  Base, Body, Sid, Token: string;
+  Obj: TJSONObject;
+begin
+  Sid := SessionId;
+  if Sid = '' then
+    Exit;
+  Base := GatewayBaseUrl;
+  Token := FTokenEdit.Text;
+  Obj := TJSONObject.Create;
+  try
+    Obj.AddPair('session', SessionId);
+    Obj.AddPair('accepted', TJSONBool.Create(Accepted));
+    Body := Obj.ToJSON;
+  finally
+    Obj.Free;
+  end;
+  TTask.Run(
+    procedure
+    var
+      Status: Integer;
+    begin
+      try
+        HttpText(Base, Token, Sid, 'POST', '/v1/suggest/feedback', Body,
+          'application/json', 'application/json', Status);
+      except
+        { the counts are a convenience }
+      end;
+    end);
 end;
 
 procedure TMasterDetailForm.EndpointRunClick(Sender: TObject);

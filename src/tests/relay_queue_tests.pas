@@ -34,6 +34,7 @@ uses
                                     first method call AVs. }
   SysUtils, Classes, SyncObjs,
   PasClaw.Providers.Types,
+  PasClaw.Providers.Intf,     { ILLMProvider -- IsRelayProvider }
   PasClaw.Providers.Relay,
   PasClaw.Gateway.RelayQueue,
   PasClaw.Cmd.Relay;          { BuildRelayWorkerResponseJSON -- worker-side
@@ -922,6 +923,225 @@ begin
   WriteLn('  ok: provider_signature round-trips through the response envelope');
 end;
 
+
+function Suggestion(const Id, Model, Session: string): TRelayRequest;
+begin
+  Result := TRelayRequest.Create(Id, Model, '{}', Session);
+  Result.Suggestion := True;
+  Result.OwnerSession := Session;
+end;
+
+procedure TestOrdinaryGoesBeforeSuggestion;
+var
+  Q: TRelayQueue;
+  S, O, O2, Got: TRelayRequest;
+begin
+  (* A next-prompt suggestion yields to every ordinary request the worker
+     could take, even one enqueued after it. *)
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w', Caps(['m']));
+    S := Suggestion('req_sugg', 'm', 'sess-a');
+    O := TRelayRequest.Create('req_turn', 'm', '{}', 'sess-a');
+    try
+      Q.Enqueue(S);
+      Q.Enqueue(O);
+      Got := Q.DequeueForWorker('w', 1000);
+      AssertTrue(Got = O, 'the ordinary request enqueued later goes first');
+      Got := Q.DequeueForWorker('w', 1000);
+      AssertTrue(Got = S, 'then the suggestion');
+      Q.Cancel(O.Id); Q.Cancel(S.Id);
+    finally
+      O.Free; S.Free;
+    end;
+    { an ordinary request this worker cannot serve does not hold it back }
+    S := Suggestion('req_sugg2', 'm', 'sess-b');
+    O2 := TRelayRequest.Create('req_other_model', 'other', '{}');
+    try
+      Q.Enqueue(O2);
+      Q.Enqueue(S);
+      Got := Q.DequeueForWorker('w', 1000);
+      AssertTrue(Got = S, 'a suggestion is served when no ordinary request fits the worker');
+      Q.Cancel(O2.Id); Q.Cancel(S.Id);
+    finally
+      O2.Free; S.Free;
+    end;
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: an ordinary request goes before a suggestion, even enqueued later');
+end;
+
+procedure TestSuggestionDoesNotPinSession;
+var
+  Q: TRelayQueue;
+  S, O, Got: TRelayRequest;
+begin
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w1', Caps(['m']));
+    Q.RegisterWorker('w2', Caps(['m']));
+    S := Suggestion('req_s', 'm', 'sess-p');
+    Q.Enqueue(S);
+    Got := Q.DequeueForWorker('w2', 1000);
+    AssertTrue(Got = S, 'w2 takes the suggestion');
+    { the session is not stuck to w2: w1 may take its next turn }
+    O := TRelayRequest.Create('req_o', 'm', '{}', 'sess-p');
+    try
+      Q.Enqueue(O);
+      Got := Q.DequeueForWorker('w1', 1000);
+      AssertTrue(Got = O, 'a suggestion does not pin its session to a worker');
+      Q.Cancel(O.Id); Q.Cancel(S.Id);
+    finally
+      O.Free; S.Free;
+    end;
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: a suggestion does not pin its session to the worker that served it');
+end;
+
+procedure TestCancelSuggestionsOnNewTurn;
+var
+  Q: TRelayQueue;
+  SP, SI, SOther, O: TRelayRequest;
+begin
+  Q := TRelayQueue.Create;
+  try
+    Q.RegisterWorker('w', Caps(['m']));
+    SI := Suggestion('req_si', 'm', 'sess-1');
+    Q.Enqueue(SI);
+    AssertTrue(Q.DequeueForWorker('w', 1000) = SI, 'the suggestion is in flight');
+    SP := Suggestion('req_sp', 'm', 'sess-1');
+    SOther := Suggestion('req_so', 'm', 'sess-2');
+    O := TRelayRequest.Create('req_o1', 'm', '{}', 'sess-1');
+    try
+      Q.Enqueue(SP); Q.Enqueue(SOther); Q.Enqueue(O);
+      AssertEqI(Q.CancelSuggestions('sess-1'), 2,
+                'a new turn drops the session''s suggestions, pending and in flight');
+      AssertTrue(SP.Done.WaitFor(0) = wrSignaled, 'the pending one''s waiter wakes');
+      AssertTrue(SI.Done.WaitFor(0) = wrSignaled, 'the in-flight one''s waiter wakes');
+      AssertTrue(SP.ResponseValid and (Pos('superseded', SP.Response.ErrMsg) > 0),
+                 'it answers superseded');
+      AssertTrue(SOther.Done.WaitFor(0) <> wrSignaled, 'another session''s suggestion stays');
+      AssertTrue(O.Done.WaitFor(0) <> wrSignaled, 'the turn''s own request stays');
+      AssertEqI(Q.GetStatus.PendingRequests, 2, 'two left pending');
+      AssertEqI(Q.GetStatus.InflightRequests, 0, 'none in flight');
+      AssertTrue(not Q.Cancel(SP.Id), 'the dropped one is no longer queued');
+      AssertEqI(Q.CancelSuggestions(''), 0, 'no session: nothing');
+      Q.Cancel(SOther.Id); Q.Cancel(O.Id);
+    finally
+      SP.Free; SI.Free; SOther.Free; O.Free;
+    end;
+  finally
+    Q.Free;
+  end;
+  WriteLn('  ok: CancelSuggestions drops a session''s suggestions, pending and in flight');
+end;
+
+type
+  TChatThread = class(TThread)
+  public
+    P: TRelayProvider;
+    Opts: TChatOptions;
+    Resp: TLLMResponse;
+    Took: Double;
+    procedure Execute; override;
+  end;
+
+procedure TChatThread.Execute;
+var
+  M: array of TMessage;
+  T: array of TToolDefinition;
+  T0: TDateTime;
+begin
+  SetLength(M, 1);
+  M[0] := MakeMessage(mrUser, 'guess');
+  SetLength(T, 0);
+  T0 := Now;
+  Resp := P.Chat(M, T, 'm', Opts);
+  Took := (Now - T0) * 86400.0;
+end;
+
+procedure TestSuggestionWaitCap;
+var
+  Q: TRelayQueue;
+  P: TRelayProvider;
+  PI: ILLMProvider;
+  Th: TChatThread;
+  O: TChatOptions;
+begin
+  O := DefaultChatOptions;
+  AssertEqI(RelayEffectiveWaitMs(O, 300000), 300000, 'an ordinary call waits as configured');
+  AssertEqI(RelayEffectiveWaitMs(O, 0), RelayDefaultWaitTimeoutMs, '0 is the default');
+  O.Kind := 'suggestion';
+  AssertEqI(RelayEffectiveWaitMs(O, 300000), 20000, 'a suggestion waits at most 20 s');
+  AssertEqI(RelayEffectiveWaitMs(O, 0), 20000, 'also with the default');
+  AssertEqI(RelayEffectiveWaitMs(O, 5000), 5000, 'a shorter setting still holds');
+
+  { Through Chat: no worker, relay_wait_timeout_ms of two minutes, the
+    suggestion gives up at 20 s. }
+  Q := TRelayQueue.Create;
+  SetGlobalRelayQueue(Q);
+  P := TRelayProvider.Create('m', 'relay', 120000);
+  PI := P;
+  AssertTrue(IsRelayProvider(PI), 'the relay says it is one');
+  Th := TChatThread.Create(True);
+  try
+    Th.P := P;
+    Th.Opts := O;
+    Th.Opts.OwnerSession := 'sess-t';
+    Th.Start;
+    Th.WaitFor;
+    AssertTrue(Pos('timed out after 20000 ms', Th.Resp.Content) > 0,
+               'the suggestion timed out at 20 s: ' + Th.Resp.Content);
+    AssertTrue((Th.Took >= 19) and (Th.Took < 30),
+               'and took about 20 s (' + FloatToStr(Th.Took) + ')');
+  finally
+    Th.Free;
+  end;
+
+  { and a new turn on its session wakes it at once }
+  Th := TChatThread.Create(True);
+  try
+    Th.P := P;
+    Th.Opts := O;
+    Th.Opts.OwnerSession := 'sess-t';
+    Th.Start;
+    while Q.GetStatus.PendingRequests = 0 do Sleep(10);
+    AssertEqI(Q.CancelSuggestions('sess-t'), 1, 'the waiting suggestion is dropped');
+    Th.WaitFor;
+    AssertTrue(Th.Took < 5, 'Chat returns at once');
+    AssertTrue((Th.Resp.StatusCode = -1) and (Pos('superseded', Th.Resp.Content) > 0),
+               'as a superseded error: ' + Th.Resp.Content);
+  finally
+    Th.Free;
+  end;
+  PI := nil;
+  SetGlobalRelayQueue(nil);
+  Q.Free;
+  WriteLn('  ok: a suggestion waits at most 20 s for a worker, and a new turn drops it at once');
+end;
+
+procedure TestRequestBodyEmitsKind;
+var
+  M: array of TMessage;
+  T: array of TToolDefinition;
+  O: TChatOptions;
+  B: string;
+begin
+  SetLength(M, 1);
+  M[0] := MakeMessage(mrUser, 'x');
+  SetLength(T, 0);
+  O := DefaultChatOptions;
+  B := BuildRelayRequestBody(M, T, 'm', O, 'req_k');
+  AssertTrue(Pos('"kind"', B) = 0, 'an ordinary envelope has no kind');
+  O.Kind := 'suggestion';
+  B := BuildRelayRequestBody(M, T, 'm', O, 'req_k');
+  AssertContains(B, '"kind" : "suggestion"', 'a suggestion is marked in the options');
+  WriteLn('  ok: the envelope marks a suggestion "kind":"suggestion"');
+end;
+
 procedure TestGlobalQueueAccessor;
 var
   Q: TRelayQueue;
@@ -966,5 +1186,10 @@ begin
   TestWorkerResponseSurfacesNon2xxAsError;
   TestWorkerResponseEmitsProviderSignature;
   TestGlobalQueueAccessor;
+  TestOrdinaryGoesBeforeSuggestion;
+  TestSuggestionDoesNotPinSession;
+  TestCancelSuggestionsOnNewTurn;
+  TestRequestBodyEmitsKind;
+  TestSuggestionWaitCap;
   WriteLn('ok - relay queue tests passed');
 end.

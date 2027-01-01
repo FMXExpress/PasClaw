@@ -93,6 +93,10 @@ pasclaw agent --attach                                      # client of the runn
 pasclaw agent --attach --session <id> -m "..."              # one turn on a gateway session
 ```
 
+At a terminal the prompt is a line editor: **Left/Right**, **Home/End** (Ctrl-A / Ctrl-E), **Backspace/Delete**, **Ctrl-U** / **Ctrl-K** (delete to the start / end), **Ctrl-W** (the word before the cursor), **Up/Down** through what you typed before (Down past the newest puts back what you were typing), **Enter** sends, **Ctrl-D** on an empty line quits, **Ctrl-C** does what it always did. The input history is `$PASCLAW_HOME/input_history` — the last 500 lines, shared with `pasclaw tui`. With stdin a pipe or a file, lines are read as they are and no history is kept.
+
+After a turn answers, the next prompt shows a dim guess at what you will type, as the web UI's composer does: **Tab**, or **Right** at the end of the empty line, takes it; **Enter** on the empty line sends nothing and keeps the guess for the next prompt; typing replaces it. In the local REPL (and `pasclaw tui` line mode) it is one short call to the chat's own provider with the `recent` context only (the last reply and your last messages, `prompt_suggestions.history` of them), thinking off, at most 60 tokens, no tools, nothing saved. Attached (`--attach`), it is `POST /v1/suggest` on the gateway session, and whether you took it goes back as `/v1/suggest/feedback`. The prompt waits for it at most 8 seconds, and not at all once you press a key; a guess that comes later is dropped. None is asked for when `prompt_suggestions.enabled` is off, the provider is the relay, the call fails, or stdin is not a terminal. `--attach` now reads its prompt with the same line editor, so it has the Up/Down history too.
+
 Persists conversation history to `$PASCLAW_HOME/workspace/sessions/<id>.json` after every turn by default. Interactive slash commands: `/help`, `/status`, `/new`, `/reset`, `/compact`, `/think`, `/tools`, `/mode [plan|build]`, `/steer <msg>`, `/advisor [off|on|[provider:]model]`, `/quit`, plus every installed prompt skill as `/<name> <args>` (see [Skills → Arguments and slash commands](./skills.md#arguments-and-slash-commands)). See [Sessions](./sessions.md).
 
 ### `--attach`: the terminal as a gateway client
@@ -142,6 +146,8 @@ pasclaw tui --advisor gemini:gemini-3-pro    # or --no-advisor; /advisor in the 
 ```
 
 Full-screen terminal UI. **Delphi build**: positioned two-pane (`MVCFramework.Console`-backed) — session list on the left, chat history + input on the right. **Tab** swaps focus; in the session pane **Up/Down** navigates, **Enter** loads, **N** new session, **D** then **Y** deletes, **R** refreshes. Background-thread turn runs (UI keeps redrawing). `/theme`, `/model`, `/stats` modals. **FPC build** stays on the original line-based ANSI renderer (no session list pane yet).
+
+The FPC build's line-mode REPL reads its prompt with the same line editor and input history as `pasclaw agent` (see [agent](#agent)).
 
 While a turn waits on a subagent (a `spawn` call), the footer says so and **Ctrl-G** sends it to the background; in the FPC build the REPL prints the hint once and takes `/bg`, typed while the turn runs. The turn carries on without it, and when the job is done and no turn is running the TUI carries on the chat with its result. With `--attach` the turn runs on the gateway, so use the web UI, the desktop, Studio or `POST /v1/background/detach` there. See [Tools → spawn](./tools.md#spawnagent-prompt-synchronous).
 

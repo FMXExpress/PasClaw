@@ -62,8 +62,10 @@ const
     'auto_router', 'anthropic_server_tools', 'openai_server_tools', 'gemini_server_tools',
     'relay_wait_timeout_ms');
   { read per request or per tool call, or applied by HandleConfigWrite itself }
-  LiveKeys: array[0..12] of string = (
+  LiveKeys: array[0..13] of string = (
     'tts', 'stt', 'sounds', 'permissions_ask_before', 'execute_code.default_lang',
+    { the next-prompt guess: /v1/suggest reads it on every call }
+    'prompt_suggestions',
     'computer_use.enabled', 'computer_use.control',
     { the thinking level: read where each turn's options are made }
     'thinking',

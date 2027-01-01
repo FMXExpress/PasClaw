@@ -159,6 +159,10 @@ start. On macOS and Linux the group is disabled and says "not supported on
 this platform yet". Exercised under Wine, not on Windows; see the
 2026-12-18 changelog entry.
 
+## Next-prompt suggestion in the composer
+
+When a turn answers, the empty composer shows the web UI's grey guess at the next message (`POST /v1/suggest`, off the UI thread). It is drawn as the memo's `TextPrompt` (the original prompt is put back when it goes), not an overlay label: the memo shows its prompt exactly while it is empty, which is when a guess may be on show. **Tab**, or **Right** in the empty box, takes it; typing hides it (feedback: not taken); **Up** hides it and goes on to the input history; leaving the chat or a new turn hides it. `prompt_suggestions.enabled` in the config Studio loads turns it off. The key rules are `PasClaw.Client.Suggest`, shared with the FMX desktop ([desktop](desktop.md#next-prompt-suggestions)).
+
 ## Voice in the composer
 
 The message box's bar is the web UI's, in its order: **Build**, **Attach**,

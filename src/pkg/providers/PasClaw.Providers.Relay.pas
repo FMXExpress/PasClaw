@@ -85,7 +85,14 @@ uses
   PasClaw.Gateway.RelayQueue;
 
 type
-  TRelayProvider = class(TProviderBase, ILLMProvider, IImageInput)
+  (* Marks the relay provider, so a caller holding only an ILLMProvider can
+     tell (IsRelayProvider): the next-prompt suggestion never sends the
+     whole session through the relay. No methods. *)
+  IRelayProvider = interface
+    ['{6C1E0B5A-3F7D-4E2B-9A44-5D2B8E71C0F3}']
+  end;
+
+  TRelayProvider = class(TProviderBase, ILLMProvider, IImageInput, IRelayProvider)
   private
     FDefaultModel:  string;
     FDisplayName:   string;
@@ -130,6 +137,13 @@ function BuildRelayRequestBody(const Messages: array of TMessage;
                                const Options:  TChatOptions;
                                const RequestId: string): string;
 
+{ P is the relay provider; False for nil. }
+function IsRelayProvider(const P: ILLMProvider): Boolean;
+
+{ How long Chat waits for a worker: Configured (0 = the default), but a
+  suggestion (Options.Kind = 'suggestion') at most RelaySuggestionWaitMs. }
+function RelayEffectiveWaitMs(const Options: TChatOptions; Configured: Integer): Integer;
+
 implementation
 
 uses
@@ -139,6 +153,21 @@ uses
   PasClaw.Tokenizer,             { EstimateTokens -- usage a worker didn't send }
   PasClaw.Agent.Compact,         { CompactMeasure -- the same input estimate as the trigger }
   PasClaw.Logger;
+
+function IsRelayProvider(const P: ILLMProvider): Boolean;
+var
+  R: IRelayProvider;
+begin
+  Result := (P <> nil) and Supports(P, IRelayProvider, R);
+end;
+
+function RelayEffectiveWaitMs(const Options: TChatOptions; Configured: Integer): Integer;
+begin
+  Result := Configured;
+  if Result <= 0 then Result := RelayDefaultWaitTimeoutMs;
+  if (Options.Kind <> '') and (Result > RelaySuggestionWaitMs) then
+    Result := RelaySuggestionWaitMs;
+end;
 
 function BuildRelayRequestBody(const Messages: array of TMessage;
                                const Tools:    array of TToolDefinition;
@@ -292,6 +321,12 @@ begin
       own provider to map. Absent with the default level, as before. }
     if NormalizeThinkingLevel(Options.ThinkingLevel) <> '' then
       OptsObj.PutStr('thinking_level', NormalizeThinkingLevel(Options.ThinkingLevel));
+    (* kind -- "suggestion" for a guess at the user's next message
+       (POST /v1/suggest): a short side call, no tools, that a worker may
+       answer with an empty content (`pasclaw relay --dir` does unless
+       started with --suggestions). Absent for an ordinary request. *)
+    if Options.Kind <> '' then
+      OptsObj.PutStr('kind', Options.Kind);
     Root.PutObject('options', OptsObj);
 
     (* Utf8Scrub: a tool result cut through a character (or a file read
@@ -406,6 +441,7 @@ var
   Body:    string;
   EffMod:  string;
   Sig:     TWaitResult;
+  WaitMs:  Integer;
 begin
   FillChar(Result, SizeOf(Result), 0);
   (* The relay protocol carries text: a worker (a browser tab, a local
@@ -444,11 +480,16 @@ begin
     so workers that can do their own KV cache reuse have a key to
     work with. }
   Req := TRelayRequest.Create(ReqId, EffMod, Body, Options.CacheKey);
+  { A suggestion yields to every ordinary request and is dropped when a
+    new turn starts on its session (TRelayQueue.CancelSuggestions). }
+  Req.Suggestion   := Options.Kind <> '';
+  Req.OwnerSession := Options.OwnerSession;
+  WaitMs := RelayEffectiveWaitMs(Options, FWaitTimeoutMs);
   Q.Enqueue(Req);
   LogInfo('relay: enqueued %s (model=%s, %d messages, %d tools)',
           [ReqId, EffMod, Length(Messages), Length(Tools)]);
   try
-    Sig := Req.Done.WaitFor(Cardinal(FWaitTimeoutMs));
+    Sig := Req.Done.WaitFor(Cardinal(WaitMs));
     case Sig of
       wrSignaled:
         if Req.ResponseValid then
@@ -471,8 +512,8 @@ begin
           Result.StatusCode := -1;
           Result.Content    := Format('[relay error: timed out after %d ms waiting for a worker. ' +
                                        'Check /v1/relay/status for connected workers and their ' +
-                                       'capabilities.]', [FWaitTimeoutMs]);
-          LogWarn('relay: %s timed out after %d ms', [ReqId, FWaitTimeoutMs]);
+                                       'capabilities.]', [WaitMs]);
+          LogWarn('relay: %s timed out after %d ms', [ReqId, WaitMs]);
         end;
     else
       Result.StatusCode := -1;
