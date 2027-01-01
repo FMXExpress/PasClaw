@@ -1387,14 +1387,45 @@ begin
   Result := Utf8SafeTruncate(Result, GuideMaxBriefChars);
 end;
 
+(* A unified diff of one file, as the review reads it: the changed lines
+   with 3 lines of context, in separate hunks, so two edits far apart do
+   not show as one block that repeats everything between them. The lines
+   common to both sides come from a longest-common-subsequence table over
+   the part between the shared top and bottom; a file too big for that
+   table (over 4M cells) falls back to one block for that part. At most
+   MaxChanged changed lines are shown per file. *)
 function SimpleFileDiff(const Display, Before, After: string;
                         BeforeExisted, AfterExists: Boolean): string;
 const
-  MaxSide = 200;
-  Ctx = 2;
+  MaxChanged = 400;
+  Ctx = 3;
+  MaxCells = 4000000;
+type
+  TOp = record
+    Kind: Char;          { ' ', '-', '+' }
+    Text: string;
+    ALine, BLine: Integer;   { 1-based line before / after this op }
+  end;
 var
   A, B: TStringList;
-  Pre, Suf, i, Lo, AHi, BHi, N: Integer;
+  Ops: array of TOp;
+  NOps: Integer;
+  Pre, Suf, n, m, i, j, k, W, Shown, GStart, GEnd, Lo, Hi, ACnt, BCnt: Integer;
+  L: array of Integer;
+  Changed: array of Integer;
+  NCh: Integer;
+  Hunk: string;
+
+  procedure Add(Kind: Char; const Text: string; AL, BL: Integer);
+  begin
+    if NOps >= Length(Ops) then SetLength(Ops, Length(Ops) * 2 + 16);
+    Ops[NOps].Kind := Kind;
+    Ops[NOps].Text := Text;
+    Ops[NOps].ALine := AL;
+    Ops[NOps].BLine := BL;
+    Inc(NOps);
+  end;
+
 begin
   Result := '';
   if (Before = After) and (BeforeExisted = AfterExists) then Exit;
@@ -1408,42 +1439,101 @@ begin
     Suf := 0;
     while (Suf < A.Count - Pre) and (Suf < B.Count - Pre) and
           (A[A.Count - 1 - Suf] = B[B.Count - 1 - Suf]) do Inc(Suf);
+    n := A.Count - Pre - Suf;
+    m := B.Count - Pre - Suf;
+    NOps := 0;
+    SetLength(Ops, 0);
+    for i := 0 to Pre - 1 do Add(' ', A[i], i + 1, i + 1);
+    if (Int64(n + 1) * Int64(m + 1) <= MaxCells) and (n > 0) and (m > 0) then
+    begin
+      { L[i*W+j] = LCS length of A-middle[i..] and B-middle[j..] }
+      W := m + 1;
+      SetLength(L, (n + 1) * W);
+      for i := n downto 0 do
+        for j := m downto 0 do
+          if (i = n) or (j = m) then L[i * W + j] := 0
+          else if A[Pre + i] = B[Pre + j] then
+            L[i * W + j] := L[(i + 1) * W + j + 1] + 1
+          else if L[(i + 1) * W + j] >= L[i * W + j + 1] then
+            L[i * W + j] := L[(i + 1) * W + j]
+          else
+            L[i * W + j] := L[i * W + j + 1];
+      i := 0;
+      j := 0;
+      while (i < n) or (j < m) do
+        if (i < n) and (j < m) and (A[Pre + i] = B[Pre + j]) then
+        begin
+          Add(' ', A[Pre + i], Pre + i + 1, Pre + j + 1);
+          Inc(i); Inc(j);
+        end
+        else if (j >= m) or ((i < n) and (L[(i + 1) * W + j] >= L[i * W + j + 1])) then
+        begin
+          Add('-', A[Pre + i], Pre + i + 1, Pre + j + 1);
+          Inc(i);
+        end
+        else
+        begin
+          Add('+', B[Pre + j], Pre + i + 1, Pre + j + 1);
+          Inc(j);
+        end;
+      SetLength(L, 0);
+    end
+    else
+    begin
+      for i := 0 to n - 1 do Add('-', A[Pre + i], Pre + i + 1, Pre + 1);
+      for j := 0 to m - 1 do Add('+', B[Pre + j], Pre + n + 1, Pre + j + 1);
+    end;
+    for i := 0 to Suf - 1 do
+      Add(' ', A[Pre + n + i], Pre + n + i + 1, Pre + m + i + 1);
+
     if BeforeExisted then Result := '--- a/' + Display + #10
     else Result := '--- /dev/null' + #10;
     if AfterExists then Result := Result + '+++ b/' + Display + #10
     else Result := Result + '+++ /dev/null' + #10;
-    Lo := Pre - Ctx;
-    if Lo < 0 then Lo := 0;
-    AHi := A.Count - Suf - 1;
-    BHi := B.Count - Suf - 1;
-    Result := Result + Format('@@ -%d,%d +%d,%d @@',
-      [Lo + 1, AHi - Lo + 1 + Ctx, Lo + 1, BHi - Lo + 1 + Ctx]) + #10;
-    for i := Lo to Pre - 1 do
-      Result := Result + ' ' + A[i] + #10;
-    N := 0;
-    for i := Pre to AHi do
+
+    NCh := 0;
+    SetLength(Changed, NOps);
+    for k := 0 to NOps - 1 do
+      if Ops[k].Kind <> ' ' then begin Changed[NCh] := k; Inc(NCh); end;
+    Shown := 0;
+    k := 0;
+    while k < NCh do
     begin
-      Inc(N);
-      if N > MaxSide then
+      GStart := Changed[k];
+      GEnd := Changed[k];
+      while (k + 1 < NCh) and (Changed[k + 1] - GEnd <= 2 * Ctx + 1) do
       begin
-        Result := Result + Format('-... (%d more removed lines)', [AHi - i + 1]) + #10;
+        Inc(k);
+        GEnd := Changed[k];
+      end;
+      Lo := GStart - Ctx;
+      if Lo < 0 then Lo := 0;
+      Hi := GEnd + Ctx;
+      if Hi > NOps - 1 then Hi := NOps - 1;
+      ACnt := 0;
+      BCnt := 0;
+      Hunk := '';
+      for i := Lo to Hi do
+      begin
+        if Ops[i].Kind <> '+' then Inc(ACnt);
+        if Ops[i].Kind <> '-' then Inc(BCnt);
+        if Ops[i].Kind <> ' ' then
+        begin
+          Inc(Shown);
+          if Shown > MaxChanged then Continue;
+        end;
+        Hunk := Hunk + Ops[i].Kind + Ops[i].Text + #10;
+      end;
+      Result := Result + Format('@@ -%d,%d +%d,%d @@',
+        [Ops[Lo].ALine, ACnt, Ops[Lo].BLine, BCnt]) + #10 + Hunk;
+      if Shown > MaxChanged then
+      begin
+        Result := Result + Format('... (%d more changed lines not shown)',
+          [NCh - MaxChanged]) + #10;
         Break;
       end;
-      Result := Result + '-' + A[i] + #10;
+      Inc(k);
     end;
-    N := 0;
-    for i := Pre to BHi do
-    begin
-      Inc(N);
-      if N > MaxSide then
-      begin
-        Result := Result + Format('+... (%d more added lines)', [BHi - i + 1]) + #10;
-        Break;
-      end;
-      Result := Result + '+' + B[i] + #10;
-    end;
-    for i := AHi + 1 to AHi + Ctx do
-      if (i >= 0) and (i < A.Count) then Result := Result + ' ' + A[i] + #10;
   finally
     A.Free;
     B.Free;

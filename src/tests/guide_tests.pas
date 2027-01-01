@@ -484,6 +484,44 @@ end;
 
 { ------------------------------------------------------------- the review }
 
+(* From a benchmark run: two edits far apart in a 600-line file showed
+   as one block repeating everything between them, so the review's diff
+   hit its cap and was cut. Only the changed lines and their context. *)
+procedure TestDiffFarApartEdits;
+var
+  Before, After, D: string;
+  i, Minus, Plus: Integer;
+  L: TStringList;
+begin
+  Before := '';
+  After := '';
+  for i := 1 to 600 do
+  begin
+    Before := Before + 'line ' + IntToStr(i) + #10;
+    if i = 10 then After := After + 'line 10 changed' + #10
+    else if i = 500 then After := After + 'line 500' + #10 + 'inserted' + #10
+    else After := After + 'line ' + IntToStr(i) + #10;
+  end;
+  D := SimpleFileDiff('big.py', Before, After, True, True);
+  L := TStringList.Create;
+  try
+    L.Text := D;
+    Minus := 0;
+    Plus := 0;
+    for i := 0 to L.Count - 1 do
+      if (Copy(L[i], 1, 1) = '-') and (Copy(L[i], 1, 3) <> '---') then Inc(Minus)
+      else if (Copy(L[i], 1, 1) = '+') and (Copy(L[i], 1, 3) <> '+++') then Inc(Plus);
+  finally
+    L.Free;
+  end;
+  AssertTrue(Minus = 1, 'far-apart edits: one removed line, got ' + IntToStr(Minus));
+  AssertTrue(Plus = 2, 'far-apart edits: two added lines, got ' + IntToStr(Plus));
+  AssertContains(D, '@@ -7,7 +7,7 @@', 'first hunk where the first edit is');
+  AssertContains(D, '@@ -498,6 +498,7 @@', 'second hunk where the second edit is');
+  AssertTrue(Pos('line 250', D) = 0, 'the untouched middle is not in the diff');
+  AssertTrue(Length(D) < 600, 'the diff stays small: ' + IntToStr(Length(D)) + ' chars');
+end;
+
 procedure TestReviewParts;
 var
   Issues, D: string;
@@ -509,6 +547,7 @@ begin
   AssertContains(D, '--- /dev/null', 'a new file');
   AssertContains(D, '+x = 1', 'its lines');
   AssertEqStr(SimpleFileDiff('a.py', 'same', 'same', True, True), '', 'no change, no diff');
+  TestDiffFarApartEdits;
   WriteLn('  ok: verdict, review messages, diff');
 end;
 
