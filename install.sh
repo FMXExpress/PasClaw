@@ -35,6 +35,14 @@ DOWNLOAD_URL="${PASCLAW_DOWNLOAD_URL:-https://github.com}"
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+# "/opt/pc//" -> "/opt/pc"; "/" stays "/".
+strip_slashes() {
+  p="$1"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s\n' "$p"
+}
+# The absolute path of a folder that exists (realpath is not everywhere).
+abs_dir() { (CDPATH='' cd -- "$1" && pwd); }
 
 # ---- what to fetch with ----------------------------------------------------
 if command -v curl >/dev/null 2>&1; then
@@ -138,8 +146,25 @@ SRC="$TMP/x/pasclaw-$VER-linux-$ARCH"
 # ---- install ----------------------------------------------------------------
 # Unpack beside the target, then swap, so a failed copy leaves the old
 # install as it was.
+# Both folders as absolute paths without a trailing slash: "$INSTALL_DIR.new"
+# must be a sibling, not a child, and the link must not point at a path that
+# is only right relative to the directory the installer ran from.
+INSTALL_DIR="$(strip_slashes "$INSTALL_DIR")"
+BIN_DIR="$(strip_slashes "$BIN_DIR")"
+case "$INSTALL_DIR" in
+  /|.|..|*/.|*/..) die "PASCLAW_INSTALL_DIR must name a folder of its own, not $INSTALL_DIR" ;;
+esac
 mkdir -p "$(dirname "$INSTALL_DIR")" "$BIN_DIR" ||
   die "cannot create $(dirname "$INSTALL_DIR") or $BIN_DIR (run as root, or set PASCLAW_INSTALL_DIR / PASCLAW_BIN_DIR)"
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) PARENT="$(abs_dir "$(dirname "$INSTALL_DIR")")" || die "cannot enter $(dirname "$INSTALL_DIR")"
+     INSTALL_DIR="${PARENT%/}/$(basename "$INSTALL_DIR")" ;;
+esac
+case "$BIN_DIR" in
+  /*) ;;
+  *) BIN_DIR="$(abs_dir "$BIN_DIR")" || die "cannot enter $BIN_DIR" ;;
+esac
 rm -rf "$INSTALL_DIR.new"
 cp -R "$SRC" "$INSTALL_DIR.new" || die "cannot write $INSTALL_DIR.new"
 rm -rf "$INSTALL_DIR.old"
