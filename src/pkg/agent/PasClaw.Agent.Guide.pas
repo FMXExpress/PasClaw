@@ -21,6 +21,15 @@
     green_unread_diff  tests pass after edits, but a changed file was not
                        read again since it was changed
     repeat_failure     the same failing command (or tool call) 3 times
+    repeat_call        the same call with the same arguments 3 times with
+                       no file changed in between, whatever it returned
+    no_changes         the turn ends without changing a file although the
+                       brief asks for a change
+    tool_search_miss   tool_search found nothing: the everyday tools are
+                       already loaded and are called directly
+
+  The last three are for small local models, which loop on one call or
+  stop and ask instead of writing the file.
 
   TGuideTurn holds one turn's state. The loop calls BeforeCall (a refuse
   rule can cancel the call), AfterResult (the notes to add to the result),
@@ -83,9 +92,16 @@ type
     CallNo:   Integer;
   end;
 
+  TGuideCallFact = record
+    Key:    string;    { GuideCallKey }
+    CallNo: Integer;
+  end;
+
   TGuideFacts = record
     Files:     array of TGuideFileFact;
     Runs:      array of TGuideRunFact;
+    Calls:     array of TGuideCallFact;   { every call that ran }
+    Brief:     string;
     LastEdit:  Integer;
     EditCount: Integer;
   end;
@@ -155,6 +171,12 @@ function IsFileReadTool(const Name: string): Boolean;
 function ToolTargetPaths(const Name, ArgsJSON: string): TStringArray;
 function JsonArgStr(const ArgsJSON, Key: string): string;
 function ExtractBrief(const Messages: array of TMessage): string;
+(* 'sh:' + the normalized command for shell_exec, else
+   'tool:' + name + ':' + args. *)
+function GuideCallKey(const Name, Args, Command: string): string;
+{ Whether the brief asks for a change (a verb such as "implement" or
+  "fix", or a source file named); Files gets the source files it names. }
+function BriefAsksForChange(const Brief: string; out Files: string): Boolean;
 function SimpleFileDiff(const Display, Before, After: string;
                         BeforeExisted, AfterExists: Boolean): string;
 
@@ -165,6 +187,9 @@ function DetectShellFilePatch(const Ev: TGuideToolEvent; out Msg: string): Boole
 function DetectTestsRegressed(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
 function DetectGreenUnreadDiff(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
 function DetectRepeatFailure(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectRepeatCall(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectNoChanges(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectToolSearchMiss(const Ev: TGuideToolEvent; out Msg: string): Boolean;
 function RunDetector(D: TGuideDetector; const Ev: TGuideToolEvent; const F: TGuideFacts;
                      out Msg: string): Boolean;
 (* Fold one event into the facts. Edits count only when Landed. Reads are
@@ -1163,6 +1188,136 @@ begin
   Result := True;
 end;
 
+{ ==================================================================== }
+{ repeat_call / no_changes / tool_search_miss                           }
+{ ==================================================================== }
+
+function GuideCallKey(const Name, Args, Command: string): string;
+begin
+  if Command <> '' then Result := 'sh:' + NormalizeCommandKey(Command)
+  else Result := 'tool:' + Name + ':' + Args;
+end;
+
+function DetectRepeatCall(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+var
+  i, N: Integer;
+  Key, Shown: string;
+begin
+  Result := False;
+  Msg := '';
+  if Ev.Phase <> gpResult then Exit;
+  { a failing repeat is repeat_failure's }
+  if Ev.Command <> '' then
+  begin
+    if Ev.ExitCode > 0 then Exit;
+    Shown := OneLine(Ev.Command, 120);
+  end
+  else
+  begin
+    if Ev.Err <> '' then Exit;
+    Shown := Ev.Name + ' ' + OneLine(Ev.Args, 100);
+  end;
+  Key := GuideCallKey(Ev.Name, Ev.Args, Ev.Command);
+  N := 1;
+  for i := 0 to High(F.Calls) do
+    if (F.Calls[i].Key = Key) and (F.Calls[i].CallNo > F.LastEdit) then Inc(N);
+  if (N < 3) or (N mod 3 <> 0) then Exit;
+  Msg := Format('You have made the same call (`%s`) %d times, and nothing changed in ' +
+                'between, so it will keep giving the same answer. Do not call it again: ' +
+                'use what it returned and take the next step -- for a code task that is ' +
+                'usually writing the file with write_file or edit_file.', [Shown, N]);
+  Result := True;
+end;
+
+function BriefAsksForChange(const Brief: string; out Files: string): Boolean;
+const
+  Verbs: array[0..13] of string = ('implement', 'fix', 'write', 'add', 'create',
+    'build', 'change', 'update', 'refactor', 'make', 'rename', 'remove', 'edit', 'port');
+var
+  L, W: string;
+  i, N: Integer;
+  Words: TStringList;
+
+  function Strip(const S: string): string;
+  var
+    a, b: Integer;
+  begin
+    a := 1;
+    b := Length(S);
+    while (a <= b) and CharInSet(S[a], ['`', '''', '"', '(', '[', '<', '*']) do Inc(a);
+    while (b >= a) and CharInSet(S[b], ['`', '''', '"', ')', ']', '>', ',', ';', ':',
+                                        '.', '!', '?', '*']) do Dec(b);
+    Result := Copy(S, a, b - a + 1);
+  end;
+
+begin
+  Files := '';
+  Result := False;
+  L := StringReplace(StringReplace(Brief, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  L := StringReplace(L, #9, ' ', [rfReplaceAll]);
+  Words := SplitToList(L, ' ');
+  try
+    N := 0;
+    for i := 0 to Words.Count - 1 do
+    begin
+      W := Strip(Words[i]);
+      if W = '' then Continue;
+      if (Pos('.', W) > 1) and IsSourceExt(LowerExt(W)) and (Pos('://', W) = 0) then
+      begin
+        Result := True;
+        if (N < 4) and (Pos(W, Files) = 0) then
+        begin
+          if Files <> '' then Files := Files + ', ';
+          Files := Files + W;
+          Inc(N);
+        end;
+      end;
+    end;
+    if Result then Exit;
+    for i := 0 to Words.Count - 1 do
+    begin
+      W := LowerCase(Strip(Words[i]));
+      for N := Low(Verbs) to High(Verbs) do
+        if W = Verbs[N] then Exit(True);
+    end;
+  finally
+    Words.Free;
+  end;
+end;
+
+function DetectNoChanges(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+var
+  Files: string;
+begin
+  Result := False;
+  Msg := '';
+  if Ev.Phase <> gpFinish then Exit;
+  if F.EditCount > 0 then Exit;
+  if not BriefAsksForChange(F.Brief, Files) then Exit;
+  if Files <> '' then
+    Msg := Format('You are finishing without changing any file, but the task asks for a ' +
+                  'change (%s). The brief already says what to build, so do not ask for ' +
+                  'it: write the code now with write_file (a new file) or edit_file (an ' +
+                  'existing one), then run the tests.', [Files])
+  else
+    Msg := 'You are finishing without changing any file, but the task asks for a change. ' +
+           'The brief already says what to do, so do not ask for it: make the change ' +
+           'now with write_file or edit_file, then run the tests.';
+  Result := True;
+end;
+
+function DetectToolSearchMiss(const Ev: TGuideToolEvent; out Msg: string): Boolean;
+begin
+  Result := False;
+  Msg := '';
+  if (Ev.Phase <> gpResult) or (Ev.Name <> 'tool_search') then Exit;
+  if Pos('no deferred tools matched', LowerCase(Ev.ResultText + ' ' + Ev.Err)) = 0 then Exit;
+  Msg := 'tool_search only finds extra tools that are not loaded yet. The tools for ' +
+         'files and commands are already loaded: call read_file, list_dir, write_file, ' +
+         'edit_file and shell_exec directly, without searching for them.';
+  Result := True;
+end;
+
 function RunDetector(D: TGuideDetector; const Ev: TGuideToolEvent; const F: TGuideFacts;
                      out Msg: string): Boolean;
 begin
@@ -1173,6 +1328,9 @@ begin
     gdtTestsRegressed:  Result := DetectTestsRegressed(Ev, F, Msg);
     gdtGreenUnreadDiff: Result := DetectGreenUnreadDiff(Ev, F, Msg);
     gdtRepeatFailure:   Result := DetectRepeatFailure(Ev, F, Msg);
+    gdtRepeatCall:      Result := DetectRepeatCall(Ev, F, Msg);
+    gdtNoChanges:       Result := DetectNoChanges(Ev, F, Msg);
+    gdtToolSearchMiss:  Result := DetectToolSearchMiss(Ev, Msg);
   else
     begin
       Msg := '';
@@ -1224,6 +1382,9 @@ begin
       end;
   end;
   if Ev.Cancelled then Exit;
+  SetLength(F.Calls, Length(F.Calls) + 1);
+  F.Calls[High(F.Calls)].Key := GuideCallKey(Ev.Name, Ev.Args, Ev.Command);
+  F.Calls[High(F.Calls)].CallNo := Ev.CallNo;
   if Ev.Command <> '' then
   begin
     R.Key := NormalizeCommandKey(Ev.Command);
@@ -1571,6 +1732,7 @@ begin
   FCfg := Cfg;
   FWorkspace := Workspace;
   FBrief := Brief;
+  FFacts.Brief := Brief;
   { the class's fields start zeroed }
   FStats.Active := True;
   FCallNo := 0;

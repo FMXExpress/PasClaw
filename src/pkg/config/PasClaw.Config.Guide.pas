@@ -48,7 +48,8 @@ type
   TGuideOn = (goToolResult, goToolCall, goFinish);
   TGuideDo = (gdTell, gdRefuse, gdReview);
   TGuideDetector = (gdtTruncatedWrite, gdtEditMismatch, gdtShellFilePatch,
-                    gdtTestsRegressed, gdtGreenUnreadDiff, gdtRepeatFailure);
+                    gdtTestsRegressed, gdtGreenUnreadDiff, gdtRepeatFailure,
+                    gdtRepeatCall, gdtNoChanges, gdtToolSearchMiss);
 
   TGuideRule = record
     Id:       string;
@@ -141,7 +142,8 @@ const
   OnNames: array[TGuideOn] of string = ('tool_result', 'tool_call', 'finish');
   DoNames: array[TGuideDo] of string = ('tell', 'refuse', 'review');
   DetNames: array[TGuideDetector] of string = ('truncated_write', 'edit_mismatch',
-    'shell_file_patch', 'tests_regressed', 'green_unread_diff', 'repeat_failure');
+    'shell_file_patch', 'tests_regressed', 'green_unread_diff', 'repeat_failure',
+    'repeat_call', 'no_changes', 'tool_search_miss');
   GateNames: array[TGuideFinishGate] of string = ('off', 'evidence', 'requirements');
 
 function DefaultGuideConfig: TGuideConfig;
@@ -228,6 +230,9 @@ begin
     gdtTestsRegressed:  Result := OnEvent in [goToolResult, goFinish];
     gdtGreenUnreadDiff: Result := OnEvent in [goToolResult, goFinish];
     gdtRepeatFailure:   Result := OnEvent = goToolResult;
+    gdtRepeatCall:      Result := OnEvent = goToolResult;
+    gdtNoChanges:       Result := OnEvent = goFinish;
+    gdtToolSearchMiss:  Result := OnEvent = goToolResult;
   else
     Result := False;
   end;

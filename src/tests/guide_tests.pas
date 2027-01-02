@@ -10,7 +10,8 @@ program guide_tests;
       TConfig reads and writes it
     - each detector, matching and not matching: truncated_write,
       edit_mismatch (with the closest lines), shell_file_patch,
-      tests_regressed, green_unread_diff, repeat_failure; the command
+      tests_regressed, green_unread_diff, repeat_failure, and the three
+      for small models: repeat_call, no_changes, tool_search_miss; the command
       classifier and the command key they share
     - the finish gate: evidence, its cap, requirements, no changes, off
     - the verdict parser and the diff the review is given
@@ -438,6 +439,126 @@ end;
 
 { --------------------------------------------------------------- the gate }
 
+procedure TestSmallModelDetectors;
+var
+  F: TGuideFacts;
+  E: TGuideToolEvent;
+  M, Files: string;
+  K, D: TStringArray;
+  G: TGuideConfig;
+  W: TStringList;
+  T: TGuideTurn;
+  C: TToolCall;
+  Note, Nudge: string;
+  i: Integer;
+begin
+  { repeat_call: the same call, whatever it returned, 3 times with no edit }
+  F := Default(TGuideFacts);
+  E := Ev(gpResult, 'tool_search', '{"query":"ascii"}', 'No deferred tools matched "ascii".', '');
+  E.CallNo := 1; AssertTrue(not DetectRepeatCall(E, F, M), 'first call');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 2; AssertTrue(not DetectRepeatCall(E, F, M), 'second call');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 3; AssertTrue(DetectRepeatCall(E, F, M), 'third identical call');
+  AssertContains(M, '3 times', 'counts');
+  AssertContains(M, 'tool_search', 'names the call');
+  E := Ev(gpResult, 'tool_search', '{"query":"other"}', 'No deferred tools matched.', '');
+  E.CallNo := 4; AssertTrue(not DetectRepeatCall(E, F, M), 'other arguments');
+  { a failing repeat is repeat_failure's, not this one's }
+  E := Ev(gpResult, 'edit_file', EditArgs('a.py', 'q', 'r'), '', 'old_text not found');
+  E.CallNo := 5; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 6; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 7; AssertTrue(not DetectRepeatCall(E, F, M), 'a failing call');
+  { an edit in between starts the count again: tests after each change are fine }
+  F := Default(TGuideFacts);
+  E := Ev(gpResult, 'shell_exec', ShellArgs('python3 -m pytest -q'), 'exit=1' + #10, '');
+  E.ExitCode := 0; E.ResultText := 'exit=0' + #10;
+  E.CallNo := 1; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 2; NoteGuideEvent(F, E, nil, nil, True);
+  SetLength(K, 1); SetLength(D, 1); K[0] := '/w/a.py'; D[0] := 'a.py';
+  E := Ev(gpResult, 'write_file', WriteArgs('a.py', 'x = 1' + #10), 'ok', '');
+  E.CallNo := 3; NoteGuideEvent(F, E, K, D, True);
+  E := Ev(gpResult, 'shell_exec', ShellArgs('python3 -m pytest -q'), 'exit=0' + #10, '');
+  E.CallNo := 4; AssertTrue(not DetectRepeatCall(E, F, M), 'an edit in between');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 5; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 6; AssertTrue(DetectRepeatCall(E, F, M), 'three runs since the edit');
+  WriteLn('  ok: repeat_call');
+
+  { no_changes }
+  AssertTrue(BriefAsksForChange('Implement slugify(text) in `slug.py`.', Files), 'brief with a file');
+  AssertEqStr(Files, 'slug.py', 'the file it names');
+  AssertTrue(BriefAsksForChange('Please fix the off-by-one.', Files), 'brief with a verb');
+  AssertEqStr(Files, '', 'no file named');
+  AssertTrue(not BriefAsksForChange('What does this project do?', Files), 'a question');
+  AssertTrue(not BriefAsksForChange('See https://example.com/a.py for it', Files), 'a URL is not a file');
+  F := Default(TGuideFacts);
+  F.Brief := 'Implement slugify(text) in slug.py so the tests pass.';
+  E := Default(TGuideToolEvent); E.Phase := gpFinish; E.ExitCode := -1;
+  AssertTrue(DetectNoChanges(E, F, M), 'finish with nothing changed');
+  AssertContains(M, 'slug.py', 'names the file');
+  AssertContains(M, 'write_file', 'names the tool');
+  F.EditCount := 1;
+  AssertTrue(not DetectNoChanges(E, F, M), 'something changed');
+  F.EditCount := 0; F.Brief := 'Which tests are slow?';
+  AssertTrue(not DetectNoChanges(E, F, M), 'the brief asks for no change');
+  WriteLn('  ok: no_changes');
+
+  { tool_search_miss }
+  E := Ev(gpResult, 'tool_search', '{"query":"write"}', 'No deferred tools matched "write".', '');
+  AssertTrue(DetectToolSearchMiss(E, M), 'a miss');
+  AssertContains(M, 'write_file', 'names the loaded tools');
+  E := Ev(gpResult, 'tool_search', '{"query":"pdf"}', 'Loaded: pdf_read', '');
+  AssertTrue(not DetectToolSearchMiss(E, M), 'a hit');
+  E := Ev(gpResult, 'read_file', '{"path":"x"}', 'No deferred tools matched', '');
+  AssertTrue(not DetectToolSearchMiss(E, M), 'another tool');
+  WriteLn('  ok: tool_search_miss');
+
+  { the three through a turn, with their caps }
+  G := DefaultGuideConfig;
+  W := TStringList.Create;
+  try
+    AssertTrue(ApplyGuideText(G, '{"enabled":true,"rules":[' +
+      '{"id":"repeat-call","when":"repeat_call","max_fires":3},' +
+      '{"id":"no-changes","on":"finish","when":"no_changes","max_fires":2},' +
+      '{"id":"tool-search-miss","when":"tool_search_miss","max_fires":1}]}', W), 'parses');
+    AssertEqInt(W.Count, 0, 'no warnings: ' + W.Text);
+  finally
+    W.Free;
+  end;
+  T := TGuideTurn.Create(G, Ws, 'Implement slugify in slug.py.');
+  try
+    C := Default(TToolCall);
+    C.Func.Name := 'tool_search';
+    C.Func.Arguments := '{"query":"plain ASCII letter"}';
+    for i := 1 to 9 do
+    begin
+      C.Id := 'c' + IntToStr(i);
+      Note := T.AfterResult(C, 'No deferred tools matched "plain ASCII letter".', '', False, True);
+      case i of
+        1: begin
+             AssertContains(Note, '[guide] tool_search only finds', 'first miss: the hint');
+             AssertLacks(Note, 'same call', 'first miss: no repeat note');
+           end;
+        2: AssertEqStr(Note, '', 'second: nothing (the hint fired once)');
+        3, 6, 9: AssertContains(Note, 'same call', 'repeat note at ' + IntToStr(i));
+      else
+        AssertEqStr(Note, '', 'nothing at ' + IntToStr(i));
+      end;
+    end;
+    AssertTrue(T.OnFinish(Nudge), 'finish with no changes: nudged');
+    AssertContains(Nudge, 'slug.py', 'nudge names the file');
+    AssertTrue(T.OnFinish(Nudge), 'second finish: nudged again');
+    AssertTrue(not T.OnFinish(Nudge), 'third finish: the cap');
+    AssertEqInt(GuideFireCount(T.Stats, 'repeat-call'), 3, 'repeat-call fires');
+    AssertEqInt(GuideFireCount(T.Stats, 'no-changes'), 2, 'no-changes fires');
+    AssertEqInt(GuideFireCount(T.Stats, 'tool-search-miss'), 1, 'tool-search-miss fires');
+  finally
+    T.Free;
+  end;
+  WriteLn('  ok: small-model rules through a turn, with their caps');
+end;
+
 procedure TestGate;
 var
   G: TGuideConfig;
@@ -861,6 +982,7 @@ begin
   TestShellFilePatch;
   TestClassifier;
   TestStateDetectors;
+  TestSmallModelDetectors;
   TestGate;
   TestReviewParts;
   TestLoop;

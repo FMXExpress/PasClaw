@@ -326,7 +326,13 @@ const
         '{"id":"green-unread-diff","on":"tool_result","when":"green_unread_diff",' +
           '"do":"tell","max_fires":1},' +
         '{"id":"repeat-failure","on":"tool_result","when":"repeat_failure",' +
-          '"do":"tell","max_fires":2}' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"repeat-call","on":"tool_result","when":"repeat_call",' +
+          '"do":"tell","max_fires":3},' +
+        '{"id":"no-changes","on":"finish","when":"no_changes",' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"tool-search-miss","on":"tool_result","when":"tool_search_miss",' +
+          '"do":"tell","max_fires":1}' +
       ']' +
     '}' +
     '}';
