@@ -30,6 +30,9 @@
                     unused_skill_days; pairs whose name+description
                     overlap enough to be the same skill twice. Reported,
                     never deleted.
+       Guided    -- per model, over the same 30 days: what the guide did
+                    (PasClaw.Agent.Guide's turn log), and the models where
+                    it never did anything, with how to leave them unguided.
     5. Review    -- optional: one call to the background model with the
                     numbers, the failure samples and the recurring
                     patterns, asking for a short
@@ -139,6 +142,11 @@ type
     SkillsTotal, SkillsCallable: Integer;
     UnusedSkills:  TArray<string>;
     OverlapPairs:  TArray<string>;
+    { Guided runs per model over LearnDays (PasClaw.Agent.Guide's turn
+      log): one line each; GuideIdle counts the models it never helped. }
+    GuideLines:    TArray<string>;
+    GuideIdle:     Integer;
+    GuideTrimmed:  Integer;
     ReviewText:    string;
     BackupPath:    string;
     BackupPruned:  Integer;
@@ -208,6 +216,7 @@ uses
   PasClaw.Session.Store,
   PasClaw.Session.Subagents,   { SweepSubagentConvs -- their retention }
   PasClaw.Learn,
+  PasClaw.Agent.Guide,         { the per-model guide log }
   PasClaw.Backup;
 
 { ------------------------------------------------------------- pure }
@@ -434,6 +443,14 @@ begin
     end;
     L.Add('');
 
+    if Length(R.GuideLines) > 0 then
+    begin
+      L.Add(Format('## Guided runs (last %s)', [Plural(O.LearnDays, 'day', 'days')]));
+      L.Add('');
+      for i := 0 to High(R.GuideLines) do L.Add('- ' + R.GuideLines[i]);
+      L.Add('');
+    end;
+
     if R.ReviewText <> '' then
     begin
       L.Add('## Review');
@@ -587,6 +604,8 @@ var
   InLearn, InSkills, InStats, Failed, Misused, SampleBare, WriteIt: Boolean;
   Sample: string;
   ScarsFile: string;
+  GuideUse: TGuideModelUsageArray;
+  GuideIdleOne: Boolean;
 begin
   Result := False;
   Err := '';
@@ -808,6 +827,19 @@ begin
       if Used.IndexOf(Skills[i].Name) < 0 then AddStr(R.UnusedSkills, Skills[i].Name);
     end;
     R.OverlapPairs := SkillOverlapPairs(Skills, SkillOverlapThreshold);
+
+    { 4c. Guided runs, per model. }
+    if O.LearnDays > 0 then
+    begin
+      GuideUse := GuideUsageByModel(GuideTurnLogPath(WsDir), SinceLearn);
+      for i := 0 to High(GuideUse) do
+      begin
+        AddStr(R.GuideLines, GuideUsageLine(GuideUse[i], GuideIdleOne));
+        if GuideIdleOne then Inc(R.GuideIdle);
+      end;
+      if not O.DryRun then
+        R.GuideTrimmed := GuideLogTrim(GuideTurnLogPath(WsDir), SinceLearn);
+    end;
   finally
     FreePatterns(Patterns);
     Miner.Free;

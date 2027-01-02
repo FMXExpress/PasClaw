@@ -30,6 +30,7 @@ implementation
 
 uses
   PasClaw.Workspaces,
+  PasClaw.Agent.Guide,     { GuideTurnLogPath -- the per-model guide log }
   SysUtils, Classes,
   PasClaw.Config, PasClaw.Utils, PasClaw.CliUI, PasClaw.LineEdit, PasClaw.Logger,
   PasClaw.Permissions,        { TAskAnswer -- the REPL's permissions asker }
@@ -764,6 +765,8 @@ begin
   Result.VerifyMaxRounds := Cfg.Verification.MaxRounds;
   { Guided runs: config's "guide" block (the `guided` profile sets it). }
   Result.Guide := Cfg.Guide;
+  if Cfg.Guide.Enabled then
+    Result.GuideLog := GuideTurnLogPath(JoinPath(GetHome, ActiveWorkspaceName));
   { Permissions "ask" rules: the REPL asks at the keyboard; one-shot and
     piped runs (Handlers.Interactive = False) answer deny inside
     AskPermission, so the rule never quietly becomes allow. }
@@ -947,6 +950,7 @@ var
   Handlers: TLoopHandlers;
   Loop: TToolLoopResult;
   LoopCfg: TToolLoopConfig;
+  GuideModel, GuideWhy: string;
   Model: string;
   MCPClients: TMCPClientList;
   Spawn: TSpawnTool;
@@ -1133,7 +1137,18 @@ begin
         if A.Quiet then
           PrintErr('guide: ' + GuideTurnStatsJSON(Loop.Guide) + sLineBreak)
         else
-          PrintLn(Ansi.Dim + 'guide: ' + GuideTurnStatsJSON(Loop.Guide) + Ansi.Reset);
+          PrintLn(Ansi.Dim + 'guide: ' + GuideTurnStatsJSON(Loop.Guide) + Ansi.Reset)
+      { on, but "auto" or "models" left this turn out: say why }
+      else if LoopCfg.Guide.Enabled and (LoopCfg.Provider <> nil) then
+      begin
+        GuideModel := LoopCfg.Model;
+        if GuideModel = '' then GuideModel := LoopCfg.Provider.GetDefaultModel;
+        if not GuideWantedFor(LoopCfg.Guide, LoopCfg.Provider.GetName, GuideModel, GuideWhy) then
+          if A.Quiet then
+            PrintErr('guide: off for this turn (' + GuideWhy + ')' + sLineBreak)
+          else
+            PrintLn(Ansi.Dim + 'guide: off for this turn (' + GuideWhy + ')' + Ansi.Reset);
+      end;
       if Loop.HitMaxIterations then
         if A.Quiet then
           PrintErr(FormatMaxIterNotice(Loop, Loop.Iterations, AgentRaiseLimitHint, A.Session <> '') + sLineBreak)

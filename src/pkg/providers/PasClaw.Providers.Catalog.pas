@@ -78,6 +78,11 @@ type
   (case-insensitive). Returns False otherwise. }
 function LookupProvider(const Kind: string; out Spec: TProviderSpec): Boolean;
 
+(* A provider that runs a model on the operator's own machine: a catalog
+   entry with no auth (ollama, lmstudio, vllm). The relay is not one: its
+   workers can serve any model. What the guide's "enabled": "auto" picks. *)
+function IsLocalProviderKind(const Kind: string): Boolean;
+
 { Returns a copy of every catalog entry, ordered by DisplayName, suitable
   for menus. The list is small (~19 entries) and rebuilt on each call --
   callers are not expected to call this in a hot loop. }
@@ -442,6 +447,14 @@ begin
     Result := Spec.DefaultBase
   else
     Result := '';
+end;
+
+function IsLocalProviderKind(const Kind: string): Boolean;
+var
+  Spec: TProviderSpec;
+begin
+  Result := LookupProvider(Kind, Spec) and (Spec.Auth.Kind = asNone) and
+            (Spec.Family <> pfRelay);
 end;
 
 end.

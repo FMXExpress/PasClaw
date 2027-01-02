@@ -318,8 +318,12 @@ type
        each result (a firing rule adds a note to it), and when the model
        answers without a tool call (finish rules, the finish gate and the
        self-review may send it back to work, a bounded number of times).
-       The Default is off; subagent loops leave it off. *)
+       The Default is off; subagent loops leave it off. "enabled":
+       "auto" and "models" pick the turns (GuideWantedFor). *)
     Guide:           TGuideConfig;
+    (* Where each guided turn is logged for `pasclaw maintain`
+       (GuideTurnLogPath of the workspace); '' logs nothing. *)
+    GuideLog:        string;
     (* Who answers when a permission rule says "ask". Called on the
        dispatching thread and expected to block until a human answers
        (TUI footer, CLI prompt, gateway permission_request event, the
@@ -3584,6 +3588,7 @@ var
   TurnSpan, ChatSpan, ToolSpan: TOtelSpan;
   Turn: TDispatchTurn;       { what this turn's tools may read: CurrentDispatchHistory }
   Guide: TGuideTurn;         { guided runs; nil when Cfg.Guide is off }
+  GuideModel, GuideWhy: string;   { whether this turn is guided ("auto", "models") }
   GuideNote, GuideText: string;
   RevMsgs: TMessageArray;    { the self-review's own, fresh conversation }
   RevSys, RevModel: string;
@@ -3680,8 +3685,15 @@ begin
   SetLength(Landed, 0);
   TruncRetries := 0;
   AnnounceNudges := 0;
-  if Cfg.Guide.Enabled then
-    Guide := TGuideTurn.Create(Cfg.Guide, Cfg.Workspace, ExtractBrief(Messages));
+  if Cfg.Guide.Enabled and (Cfg.Provider <> nil) then
+  begin
+    GuideModel := Cfg.Model;
+    if GuideModel = '' then GuideModel := Cfg.Provider.GetDefaultModel;
+    if GuideWantedFor(Cfg.Guide, Cfg.Provider.GetName, GuideModel, GuideWhy) then
+      Guide := TGuideTurn.Create(Cfg.Guide, Cfg.Workspace, ExtractBrief(Messages))
+    else
+      LogInfo('guide: off for this turn (%s)', [GuideWhy]);
+  end;
   VerifyRound := 0;
   VerifyMax := Cfg.VerifyMaxRounds;
   if VerifyMax <= 0 then VerifyMax := DefaultVerifyMaxRounds;
@@ -5036,6 +5048,8 @@ begin
     begin
       Loop.Guide := Guide.Stats;
       GuideStatsAccumulate(Loop.Guide);
+      GuideLogTurn(Cfg.GuideLog, DateTimeToUnix(Now, False), Cfg.Provider.GetName,
+                   GuideModel, Loop.Guide);
       FreeAndNil(Guide);
     end;
     { Every batch has joined by now (a parallel batch waits for all its

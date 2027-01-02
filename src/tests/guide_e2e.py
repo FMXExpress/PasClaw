@@ -18,11 +18,18 @@ and says "done" without running anything. With `"profile": "guided"`:
   - /v1/chat's reply and /v1/stats carry the rule firing, the gate and the
     review (with its tokens).
 
+The guided runs set "guide": {"enabled": true} on top of the profile, as
+the profile alone is "enabled": "auto" and the fake is a hosted provider.
+The gateway's turn lands in <workspace>/guide/turns.jsonl.
+
 Then the same through `pasclaw agent -q -m` (local loop): the guide's
-stats line on stderr. And stock (no profile): none of it happens.
+stats line on stderr. The profile alone on an ollama provider pointed at
+the fake: guided. The profile alone on the hosted one: none of it, and the
+log says why. And stock (no profile): none of it happens.
 
 usage: guide_e2e.py <pasclaw-binary>
 """
+import glob
 import http.server
 import json
 import os
@@ -144,15 +151,16 @@ def reset():
     Fake.other.clear()
 
 
-def make_home(pport, profile):
+def make_home(pport, profile, guide=None, kind="openai"):
     home = os.path.realpath(tempfile.mkdtemp(prefix="pasclaw-guide-e2e-"))
     ws = os.path.join(home, "ws")
     os.makedirs(ws)
     with open(os.path.join(ws, "test_calc.py"), "w") as f:
         f.write("from calc import divide\nassert divide(6, 3) == 2\nprint('ok')\n")
     cfg = {
-        "providers": [{"name": "fake", "kind": "openai",
-                       "api_base": "http://127.0.0.1:%d/v1" % pport,
+        "providers": [{"name": "fake", "kind": kind,
+                       "api_base": ("http://127.0.0.1:%d" if kind == "ollama"
+                                    else "http://127.0.0.1:%d/v1") % pport,
                        "api_key": "sk-test", "model": "cheap-model"}],
         "default_provider": "fake", "default_model": "cheap-model",
         "sandbox": {"workspace": ws},
@@ -161,6 +169,8 @@ def make_home(pport, profile):
     }
     if profile:
         cfg["profile"] = profile
+    if guide is not None:
+        cfg["guide"] = guide
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(cfg, f)
     return home, ws
@@ -223,7 +233,7 @@ def check_guided_flow(ws):
 
 def gateway_run(binary, pport):
     reset()
-    home, ws = make_home(pport, "guided")
+    home, ws = make_home(pport, "guided", {"enabled": True})
     gport = port_in_range()
     base = "http://127.0.0.1:%d" % gport
     env = dict(os.environ, PASCLAW_HOME=home)
@@ -271,6 +281,16 @@ def gateway_run(binary, pport):
         if st.get("input_tokens", 0) < 321:
             fail("/v1/stats input_tokens leave out the review: %r" % st.get("input_tokens"))
         ok("/v1/stats has the guide totals and counts the review's tokens")
+        logs = glob.glob(os.path.join(home, "*", "guide", "turns.jsonl"))
+        if len(logs) != 1:
+            fail("no per-model guide log under %s: %r" % (home, logs))
+        with open(logs[0]) as f:
+            rows = [json.loads(l) for l in f if l.strip()]
+        if len(rows) != 1 or rows[0].get("model") != "cheap-model" \
+                or rows[0].get("provider") != "openai" or rows[0].get("review") != "fail" \
+                or rows[0].get("fires") != 2 or rows[0].get("gate_nudges") != 1:
+            fail("guide turn log: %r" % rows)
+        ok("the turn is in the per-model guide log: %s" % json.dumps(rows[0]))
     finally:
         gw.terminate()
         try:
@@ -280,9 +300,9 @@ def gateway_run(binary, pport):
     return home
 
 
-def agent_run(binary, pport, profile):
+def agent_run(binary, pport, profile, guide=None, kind="openai"):
     reset()
-    home, ws = make_home(pport, profile)
+    home, ws = make_home(pport, profile, guide, kind)
     log = os.path.join(home, "agent.err")
     LOGS.append(log)
     env = dict(os.environ, PASCLAW_HOME=home)
@@ -310,7 +330,7 @@ def main():
         homes.append(gateway_run(binary, pport))
 
         print("pasclaw agent -q, profile guided")
-        home, ws, code, err = agent_run(binary, pport, "guided")
+        home, ws, code, err = agent_run(binary, pport, "guided", {"enabled": True})
         homes.append(home)
         if code != 0:
             fail("pasclaw agent exited %d" % code)
@@ -322,6 +342,27 @@ def main():
         if g.get("repair_turns") != 1 or g.get("gate_nudges") != 1:
             fail("agent guide line: %r" % g)
         ok("the local loop prints the turn's guide stats on stderr")
+
+        print("pasclaw agent -q, profile guided alone (\"auto\"), a local provider (ollama)")
+        home, ws, code, err = agent_run(binary, pport, "guided", None, "ollama")
+        homes.append(home)
+        if code != 0:
+            fail("pasclaw agent (auto, ollama) exited %d:\n%s" % (code, err[-1500:]))
+        check_guided_flow(ws)
+        ok("\"auto\" guides a turn on a local provider")
+
+        print("pasclaw agent -q, profile guided alone (\"auto\"), a hosted provider")
+        home, ws, code, err = agent_run(binary, pport, "guided")
+        homes.append(home)
+        if code != 0:
+            fail("pasclaw agent (auto, hosted) exited %d" % code)
+        if Fake.reviews or any("[guide]" in json.dumps(r) for r in Fake.main):
+            fail("auto on a hosted provider ran guide parts")
+        if "guide: {" in err:
+            fail("auto on a hosted provider printed a guide line")
+        if "guide: off for this turn" not in err or "openai is not a local provider" not in err:
+            fail("auto on a hosted provider does not say why the guide is off:\n" + err[-1500:])
+        ok("\"auto\" leaves a hosted model unguided, and says why")
 
         print("pasclaw agent -q, stock (no profile)")
         home, ws, code, err = agent_run(binary, pport, "")

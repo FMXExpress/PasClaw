@@ -59,6 +59,13 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Config.Guide;
 
+(* Whether the guide runs on a turn with this provider kind (GetName) and
+   model: off when not Enabled; with neither "auto" nor "models", every
+   turn; otherwise when "auto" and the provider is local, or the model
+   matches one of the "models" globs (case ignored). Why is for the log. *)
+function GuideWantedFor(const G: TGuideConfig; const ProviderKind, Model: string;
+                        out Why: string): Boolean;
+
 type
   TGuidePhase = (gpCall, gpResult, gpFinish);
   TGuideCheckKind = (gckNone, gckTest, gckBuild);
@@ -214,6 +221,42 @@ procedure GuideStatsAccumulate(const S: TGuideTurnStats);
 function GuideStatsJSON: string;
 procedure GuideStatsReset;
 
+(* ---- the per-model turn log, for `pasclaw maintain` ----
+
+   One JSON line per guided turn in <workspace>/guide/turns.jsonl: when,
+   the provider and model, and what the guide did. Maintenance reads it
+   back per model, says where the guide acts and where it never does
+   (on a strong model every review passes and no rule fires: it only
+   costs the review's tokens), and drops lines past its window. *)
+type
+  TGuideModelUsage = record
+    Provider, Model: string;
+    Turns:        Integer;
+    ActedTurns:   Integer;   { a rule fired, the gate nudged, or the review failed }
+    Fires:        Integer;
+    GateNudges:   Integer;
+    ReviewRuns:   Integer;
+    ReviewFails:  Integer;
+    ReviewTokens: Int64;     { input + output }
+  end;
+  TGuideModelUsageArray = array of TGuideModelUsage;
+
+const
+  { a model needs this many guided turns before maintenance judges it }
+  GuideIdleMinTurns = 10;
+
+function GuideTurnLogPath(const WsDir: string): string;
+{ Append this turn (S.Active only). Errors are logged, never raised. }
+procedure GuideLogTurn(const Path: string; NowUnix: Int64;
+                       const Provider, Model: string; const S: TGuideTurnStats);
+{ The turns at or after SinceUnix, per provider + model, most turns first. }
+function GuideUsageByModel(const Path: string; SinceUnix: Int64): TGuideModelUsageArray;
+{ Rewrite the log without lines before SinceUnix; the number dropped. }
+function GuideLogTrim(const Path: string; SinceUnix: Int64): Integer;
+(* One report line for a model; Idle says the guide never acted in
+   GuideIdleMinTurns or more turns (then the line says how to stop it). *)
+function GuideUsageLine(const U: TGuideModelUsage; out Idle: Boolean): string;
+
 const
   GuideNotePrefix = '[guide] ';
   GuideReviewMarker = 'VERDICT: pass';
@@ -227,7 +270,41 @@ uses
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Hashline,
-  PasClaw.Tools.Sandbox;
+  PasClaw.Tools.Sandbox,
+  PasClaw.Permissions,          { GlobMatch }
+  PasClaw.Providers.Catalog;    { IsLocalProviderKind }
+
+function GuideWantedFor(const G: TGuideConfig; const ProviderKind, Model: string;
+                        out Why: string): Boolean;
+var
+  i: Integer;
+begin
+  Why := '';
+  Result := False;
+  if not G.Enabled then begin Why := 'off'; Exit; end;
+  if (not G.Auto) and (Length(G.Models) = 0) then begin Why := 'on'; Exit(True); end;
+  for i := 0 to High(G.Models) do
+    if GlobMatch(G.Models[i], Model) then   { case ignored }
+    begin
+      Why := Format('model "%s" matches "%s"', [Model, G.Models[i]]);
+      Exit(True);
+    end;
+  if G.Auto and IsLocalProviderKind(ProviderKind) then
+  begin
+    Why := Format('"auto": %s is a local provider', [ProviderKind]);
+    Exit(True);
+  end;
+  if G.Auto then
+    Why := Format('"auto": %s is not a local provider', [ProviderKind])
+  else
+    Why := '';
+  if Length(G.Models) > 0 then
+  begin
+    if Why <> '' then Why := Why + ', and ';
+    Why := Why + Format('model "%s" matches no "models" entry', [Model]);
+  end;
+end;
+
 
 { ==================================================================== }
 { small string helpers                                                 }
@@ -2112,6 +2189,213 @@ begin
   end;
 end;
 
+{ ==================================================================== }
+{ the per-model turn log                                                }
+{ ==================================================================== }
+
+var
+  GLogLock: TCriticalSection;
+
+function GuideTurnLogPath(const WsDir: string): string;
+begin
+  Result := JoinPath(JoinPath(WsDir, 'guide'), 'turns.jsonl');
+end;
+
+procedure GuideLogTurn(const Path: string; NowUnix: Int64;
+                       const Provider, Model: string; const S: TGuideTurnStats);
+var
+  O: TJsonObject;
+  i, N: Integer;
+  Line: UTF8String;
+  St: TFileStream;
+begin
+  if (Path = '') or not S.Active then Exit;
+  N := 0;
+  for i := 0 to High(S.Fires) do Inc(N, S.Fires[i].Count);
+  O := TJsonObject.Create;
+  try
+    O.PutInt('t', NowUnix);
+    O.PutStr('provider', Provider);
+    O.PutStr('model', Model);
+    O.PutInt('fires', N);
+    O.PutInt('gate_nudges', S.GateNudges);
+    O.PutInt('review_runs', S.ReviewRuns);
+    O.PutStr('review', S.ReviewVerdict);
+    O.PutInt('review_tokens', S.ReviewInputTokens + S.ReviewOutputTokens);
+    Line := UTF8String(O.ToJSON + #10);
+  finally
+    O.Free;
+  end;
+  GLogLock.Enter;
+  try
+    try
+      ForceDirectories(ExtractFileDir(Path));
+      if FileExists(Path) then
+      begin
+        St := TFileStream.Create(Path, fmOpenWrite or fmShareDenyWrite);
+        St.Seek(0, soEnd);
+      end
+      else
+        St := TFileStream.Create(Path, fmCreate);
+      try
+        St.WriteBuffer(Line[1], Length(Line));
+      finally
+        St.Free;
+      end;
+    except
+      on E: Exception do
+        LogWarn('guide: could not write the turn log %s: %s', [Path, E.Message]);
+    end;
+  finally
+    GLogLock.Leave;
+  end;
+end;
+
+function GuideUsageByModel(const Path: string; SinceUnix: Int64): TGuideModelUsageArray;
+var
+  L: TStringList;
+  i, j, k: Integer;
+  O: TJsonObject;
+  Prov, Model: string;
+  Fires, Nudges: Integer;
+  Tmp: TGuideModelUsage;
+begin
+  SetLength(Result, 0);
+  if not FileExists(Path) then Exit;
+  L := TStringList.Create;
+  try
+    GLogLock.Enter;
+    try
+      try
+        L.Text := ReadFileText(Path);
+      except
+        Exit;
+      end;
+    finally
+      GLogLock.Leave;
+    end;
+    for i := 0 to L.Count - 1 do
+    begin
+      if Trim(L[i]) = '' then Continue;
+      O := TJsonObject.Parse(L[i]);
+      if O = nil then Continue;
+      try
+        if O.GetInt('t', 0) < SinceUnix then Continue;
+        Prov := O.GetStr('provider', '');
+        Model := O.GetStr('model', '');
+        k := -1;
+        for j := 0 to High(Result) do
+          if (Result[j].Provider = Prov) and (Result[j].Model = Model) then
+          begin
+            k := j;
+            Break;
+          end;
+        if k < 0 then
+        begin
+          SetLength(Result, Length(Result) + 1);
+          k := High(Result);
+          Result[k] := Default(TGuideModelUsage);
+          Result[k].Provider := Prov;
+          Result[k].Model := Model;
+        end;
+        Fires := O.GetInt('fires', 0);
+        Nudges := O.GetInt('gate_nudges', 0);
+        Inc(Result[k].Turns);
+        Inc(Result[k].Fires, Fires);
+        Inc(Result[k].GateNudges, Nudges);
+        Inc(Result[k].ReviewRuns, O.GetInt('review_runs', 0));
+        Inc(Result[k].ReviewTokens, O.GetInt('review_tokens', 0));
+        if O.GetStr('review', '') = 'fail' then Inc(Result[k].ReviewFails);
+        if (Fires > 0) or (Nudges > 0) or (O.GetStr('review', '') = 'fail') then
+          Inc(Result[k].ActedTurns);
+      finally
+        O.Free;
+      end;
+    end;
+  finally
+    L.Free;
+  end;
+  { most turns first }
+  for i := 1 to High(Result) do
+  begin
+    Tmp := Result[i];
+    j := i - 1;
+    while (j >= 0) and (Result[j].Turns < Tmp.Turns) do
+    begin
+      Result[j + 1] := Result[j];
+      Dec(j);
+    end;
+    Result[j + 1] := Tmp;
+  end;
+end;
+
+function GuideLogTrim(const Path: string; SinceUnix: Int64): Integer;
+var
+  L, Keep: TStringList;
+  i: Integer;
+  O: TJsonObject;
+begin
+  Result := 0;
+  if not FileExists(Path) then Exit;
+  L := TStringList.Create;
+  Keep := TStringList.Create;
+  GLogLock.Enter;
+  try
+    try
+      L.Text := ReadFileText(Path);
+      for i := 0 to L.Count - 1 do
+      begin
+        if Trim(L[i]) = '' then Continue;
+        O := TJsonObject.Parse(L[i]);
+        if O = nil then begin Inc(Result); Continue; end;
+        try
+          if O.GetInt('t', 0) < SinceUnix then Inc(Result)
+          else Keep.Add(L[i]);
+        finally
+          O.Free;
+        end;
+      end;
+      if Result > 0 then
+      begin
+        Keep.LineBreak := #10;
+        WriteFileTextAtomic(Path, Keep.Text);
+      end;
+    except
+      on E: Exception do
+      begin
+        LogWarn('guide: could not trim the turn log %s: %s', [Path, E.Message]);
+        Result := 0;
+      end;
+    end;
+  finally
+    GLogLock.Leave;
+    Keep.Free;
+    L.Free;
+  end;
+end;
+
+function GuideUsageLine(const U: TGuideModelUsage; out Idle: Boolean): string;
+var
+  Name: string;
+begin
+  Name := U.Model;
+  if Name = '' then Name := '(default model)';
+  if U.Provider <> '' then Name := Name + ' (' + U.Provider + ')';
+  Idle := (U.Turns >= GuideIdleMinTurns) and (U.ActedTurns = 0);
+  if Idle then
+    Result := Format('%s: %d guided turns and the guide did nothing in any of them ' +
+                     '(no rule fired, the gate never sent it back, none of its %d reviews failed). ' +
+                     'It only cost %d review tokens here. To leave this model unguided: ' +
+                     '"guide": {"enabled": "auto"} (local providers only), or list the ' +
+                     'models it helps in "guide": {"models": [...]}.',
+                     [Name, U.Turns, U.ReviewRuns, U.ReviewTokens])
+  else
+    Result := Format('%s: %d guided turns, the guide acted in %d (%d rule fires, ' +
+                     '%d gate nudges, %d failed reviews); %d review tokens.',
+                     [Name, U.Turns, U.ActedTurns, U.Fires, U.GateNudges,
+                      U.ReviewFails, U.ReviewTokens]);
+end;
+
 procedure GuideStatsReset;
 begin
   GLock.Enter;
@@ -2131,8 +2415,10 @@ end;
 
 initialization
   GLock := TCriticalSection.Create;
+  GLogLock := TCriticalSection.Create;
 
 finalization
   FreeAndNil(GLock);
+  FreeAndNil(GLogLock);
 
 end.

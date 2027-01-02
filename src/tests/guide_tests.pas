@@ -44,6 +44,7 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Tools.FS,
   PasClaw.Tools.ToolLoop,
+  PasClaw.Providers.Catalog,
   PasClaw.Agent.Guide;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
@@ -559,6 +560,106 @@ begin
   WriteLn('  ok: small-model rules through a turn, with their caps');
 end;
 
+procedure TestSelection;
+var
+  G: TGuideConfig;
+  W: TStringList;
+  Why, Path, Line: string;
+  U: TGuideModelUsageArray;
+  i: Integer;
+  S: TGuideTurnStats;
+  Idle: Boolean;
+begin
+  W := TStringList.Create;
+  try
+    { "enabled": "auto" and "models" }
+    G := DefaultGuideConfig;
+    AssertTrue(ApplyGuideText(G, '{"enabled":"auto","models":["qwen*"," llama3* "]}', W), 'parses');
+    AssertEqInt(W.Count, 0, 'no warnings: ' + W.Text);
+    AssertTrue(G.Enabled and G.Auto, 'auto');
+    AssertEqInt(Length(G.Models), 2, 'two models');
+    AssertEqStr(G.Models[1], 'llama3*', 'trimmed');
+    AssertContains(NoSpace(GuideConfigToJSON(G)), '"enabled":"auto"', 'written as "auto"');
+    AssertContains(NoSpace(GuideConfigToJSON(G)), '"models":["qwen*","llama3*"]', 'models written');
+    ApplyGuideText(G, '{"enabled":true}', W);
+    AssertTrue(G.Enabled and not G.Auto, 'a later true clears auto');
+    AssertEqInt(Length(G.Models), 2, 'models kept when not given');
+    ApplyGuideText(G, '{"enabled":"sometimes","models":"qwen"}', W);
+    AssertEqInt(W.Count, 2, 'two warnings: ' + W.Text);
+    AssertContains(W.Text, '"auto"', 'says what enabled takes');
+    AssertTrue(G.Enabled and not G.Auto, 'a bad value keeps the old one');
+    W.Clear;
+    ApplyGuideText(G, '{"models":["ok",3,{"a":1}]}', W);
+    AssertEqInt(Length(G.Models), 1, 'only names are kept');
+    AssertEqInt(W.Count, 2, 'two skipped: ' + W.Text);
+  finally
+    W.Free;
+  end;
+
+  { which turns }
+  AssertTrue(IsLocalProviderKind('ollama') and IsLocalProviderKind('LMStudio') and
+             IsLocalProviderKind('vllm'), 'local kinds');
+  AssertTrue(not IsLocalProviderKind('anthropic') and not IsLocalProviderKind('openai') and
+             not IsLocalProviderKind('relay') and not IsLocalProviderKind('nope'), 'hosted kinds');
+  G := DefaultGuideConfig;
+  AssertTrue(not GuideWantedFor(G, 'ollama', 'qwen', Why), 'off');
+  G.Enabled := True;
+  AssertTrue(GuideWantedFor(G, 'anthropic', 'claude-haiku-4-5', Why), 'on: every turn');
+  G.Auto := True;
+  AssertTrue(GuideWantedFor(G, 'ollama', 'qwen2.5:1.5b', Why), 'auto: local');
+  AssertContains(Why, 'local', 'why');
+  AssertTrue(not GuideWantedFor(G, 'anthropic', 'claude-haiku-4-5', Why), 'auto: hosted');
+  AssertContains(Why, 'anthropic is not a local provider', 'why not');
+  AssertTrue(not GuideWantedFor(G, 'relay', 'x', Why), 'auto: the relay is not local');
+  SetLength(G.Models, 1);
+  G.Models[0] := 'claude-haiku*';
+  AssertTrue(GuideWantedFor(G, 'anthropic', 'Claude-Haiku-4-5', Why), 'models: glob, case ignored');
+  G.Auto := False;
+  AssertTrue(not GuideWantedFor(G, 'ollama', 'qwen', Why), 'models only: not listed');
+  AssertContains(Why, 'matches no', 'why not');
+  WriteLn('  ok: "enabled": "auto", "models", which turns are guided');
+
+  { the turn log and what maintenance says }
+  Path := GuideTurnLogPath(JoinPath(Root, 'logtest'));
+  S := Default(TGuideTurnStats);
+  S.Active := True;
+  S.ReviewRuns := 1;
+  S.ReviewVerdict := 'pass';
+  S.ReviewInputTokens := 900;
+  S.ReviewOutputTokens := 100;
+  for i := 1 to 12 do GuideLogTurn(Path, 2000 + i, 'anthropic', 'haiku', S);
+  GuideLogTurn(Path, 1000, 'anthropic', 'haiku', S);           { before the window }
+  S.ReviewVerdict := 'fail';
+  GuideBumpFire(S, 'repeat-call');
+  for i := 1 to 3 do GuideLogTurn(Path, 3000 + i, 'ollama', 'qwen', S);
+  S.Active := False;
+  GuideLogTurn(Path, 4000, 'ollama', 'qwen', S);               { inactive: not logged }
+  U := GuideUsageByModel(Path, 2000);
+  AssertEqInt(Length(U), 2, 'two models');
+  AssertEqStr(U[0].Model, 'haiku', 'most turns first');
+  AssertEqInt(U[0].Turns, 12, 'the window');
+  AssertEqInt(U[0].ActedTurns, 0, 'never acted');
+  AssertEqInt(U[0].ReviewTokens, 12000, 'review tokens');
+  Line := GuideUsageLine(U[0], Idle);
+  AssertTrue(Idle, 'idle');
+  AssertContains(Line, '"enabled": "auto"', 'says how to stop it');
+  AssertEqInt(U[1].ActedTurns, 3, 'qwen: acted');
+  AssertEqInt(U[1].ReviewFails, 3, 'qwen: failed reviews');
+  Line := GuideUsageLine(U[1], Idle);
+  AssertTrue(not Idle, 'not idle (and too few turns anyway)');
+  AssertContains(Line, 'acted in 3', 'the count');
+  U[0].Turns := GuideIdleMinTurns - 1;
+  GuideUsageLine(U[0], Idle);
+  AssertTrue(not Idle, 'too few turns to judge');
+  AssertEqInt(GuideLogTrim(Path, 2000), 1, 'trim drops the old line');
+  AssertEqInt(GuideLogTrim(Path, 2000), 0, 'then nothing');
+  AssertEqInt(GuideUsageByModel(Path, 0)[0].Turns, 12, 'the rest is kept');
+  DeleteFile(Path);
+  RemoveDir(ExtractFileDir(Path));
+  RemoveDir(JoinPath(Root, 'logtest'));
+  WriteLn('  ok: the per-model turn log: usage, idle models, trim');
+end;
+
 procedure TestGate;
 var
   G: TGuideConfig;
@@ -870,6 +971,8 @@ var
   T: TTool;
   i, Repairs, Nudges: Integer;
   Stats: string;
+  Use: TGuideModelUsageArray;
+  Logged: Integer;
 begin
   Reg := TToolRegistry.Create;
   P := TScripted.Create;
@@ -889,10 +992,17 @@ begin
     Cfg.Options.SystemPrompt := 'MAIN SYSTEM PROMPT';
     Cfg.DisableAnnouncedStepNudge := True;
     Cfg.Guide := GuidedConfig;
+    Cfg.GuideLog := GuideTurnLogPath(Root);
+    DeleteFile(Cfg.GuideLog);
     GuideStatsReset;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, Brief);
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran');
+    Use := GuideUsageByModel(Cfg.GuideLog, 0);
+    AssertEqInt(Length(Use), 1, 'the turn is in the log');
+    AssertEqStr(Use[0].Model, 'fake-model', 'under its model');
+    AssertEqStr(Use[0].Provider, 'fake-scripted', 'and its provider');
+    AssertEqInt(Use[0].ActedTurns, 1, 'the guide acted in it');
 
     AssertTrue(P.SawGate, 'the gate sent the model back after a write with no check');
     AssertEqInt(P.ReviewCalls, 1, 'one self-review call');
@@ -950,19 +1060,52 @@ begin
     AssertContains(Stats, '"repair_turns":1', 'process totals: repairs');
     AssertContains(Stats, '"input_tokens":111', 'process totals: review tokens');
 
+    { "auto": the fake provider is not a local one, so no guide }
+    P.Mode := 0;
+    P.ReviewCalls := 0;
+    P.SawGate := False;
+    DeleteFile(JoinPath(Ws, 'calc.py'));
+    Cfg.Guide := GuidedConfig;
+    Cfg.Guide.Auto := True;
+    Logged := GuideUsageByModel(Cfg.GuideLog, 0)[0].Turns;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, Brief);
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (auto)');
+    AssertTrue(not P.SawGate, 'auto, hosted: no gate');
+    AssertEqInt(P.ReviewCalls, 0, 'auto, hosted: no review');
+    AssertTrue(not Loop.Guide.Active, 'auto, hosted: stats inactive');
+    AssertEqInt(GuideUsageByModel(Cfg.GuideLog, 0)[0].Turns, Logged, 'auto, hosted: not logged');
+    { a "models" entry picks it back up }
+    P.Mode := 0;
+    P.ReviewCalls := 0;
+    P.SawGate := False;
+    DeleteFile(JoinPath(Ws, 'calc.py'));
+    SetLength(Cfg.Guide.Models, 1);
+    Cfg.Guide.Models[0] := 'FAKE-*';
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, Brief);
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (models)');
+    AssertTrue(Loop.Guide.Active, 'models: "FAKE-*" picks fake-model');
+    AssertTrue(P.SawGate, 'models: the gate ran');
+    WriteLn('  ok: loop: "auto" leaves a hosted model unguided, "models" picks one');
+    DeleteFile(Cfg.GuideLog);
+    RemoveDir(ExtractFileDir(Cfg.GuideLog));
+    Cfg.GuideLog := '';
+
     { off: nothing of the above }
     P.Mode := 0;
     P.ReviewCalls := 0;
     P.SawGate := False;
     DeleteFile(JoinPath(Ws, 'calc.py'));
     Cfg.Guide := DefaultGuideConfig;
+    Stats := GuideStatsJSON;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, Brief);
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (off)');
     AssertTrue(not P.SawGate, 'off: no gate');
     AssertEqInt(P.ReviewCalls, 0, 'off: no review');
     AssertTrue(not Loop.Guide.Active, 'off: stats inactive');
-    AssertContains(NoSpace(GuideStatsJSON), '"turns":2', 'off: the totals do not move');
+    AssertEqStr(GuideStatsJSON, Stats, 'off: the totals do not move');
   finally
     Reg.Free;
   end;
@@ -983,6 +1126,7 @@ begin
   TestClassifier;
   TestStateDetectors;
   TestSmallModelDetectors;
+  TestSelection;
   TestGate;
   TestReviewParts;
   TestLoop;
