@@ -594,6 +594,10 @@ begin
   Eff('xai', 'grok-4', 'high', '');
   Eff('deepseek', 'deepseek-reasoner', 'high', '');
   Eff('ollama', 'llama3.3', 'high', '');
+  Eff('ollama', 'qwen3:1.7b', 'off', 'none');
+  Eff('ollama', 'llama3.3', 'off', 'none');
+  Eff('ollama', 'qwen3:1.7b', 'low', '');
+  Eff('lmstudio', 'qwen3-1.7b', 'off', '');
   Eff('openrouter', 'anthropic/some-model', 'low', 'low');
   Eff('openrouter', 'meta/llama-3.3', 'off', '');
   Eff('openai', 'gpt-5', '', '');
