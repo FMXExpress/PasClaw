@@ -254,7 +254,14 @@ begin
     if (L = 'off') or (L = 'low') then Result := 'low' else Result := 'high';
   end
   else if (P = 'openrouter') and (L <> 'off') then
-    Result := L;
+    Result := L
+  else if (P = 'ollama') and (L = 'off') then
+    { Ollama takes "none" as "do not think" on any model: a thinking model
+      (qwen3, deepseek-r1) answers without its reasoning, one that does not
+      think ignores it. The other levels stay unsent: Ollama does not say
+      which models think, and "high" here is how PasClaw asks whether a
+      model does. }
+    Result := 'none';
 end;
 
 function RefusesReasoningEffort(Status: Integer; const Body: string): Boolean;
