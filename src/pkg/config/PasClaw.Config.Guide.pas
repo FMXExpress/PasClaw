@@ -15,11 +15,12 @@
   costs nothing until its detector matches: no prompt text, no tokens.
 
     "guide": {
-      "enabled": true,
+      "enabled": true | "auto",
       "rules": [
         {"id":"edit-mismatch", "on":"tool_result", "when":"edit_mismatch",
          "do":"tell", "max_fires":3}
       ],
+      "models": ["qwen*", "llama3*"],
       "finish_gate": "off" | "evidence" | "requirements",
       "finish_gate_nudges": 1,
       "self_review": {"enabled": true, "max_repairs": 1}
@@ -48,7 +49,8 @@ type
   TGuideOn = (goToolResult, goToolCall, goFinish);
   TGuideDo = (gdTell, gdRefuse, gdReview);
   TGuideDetector = (gdtTruncatedWrite, gdtEditMismatch, gdtShellFilePatch,
-                    gdtTestsRegressed, gdtGreenUnreadDiff, gdtRepeatFailure);
+                    gdtTestsRegressed, gdtGreenUnreadDiff, gdtRepeatFailure,
+                    gdtRepeatCall, gdtNoChanges, gdtToolSearchMiss);
 
   TGuideRule = record
     Id:       string;
@@ -62,8 +64,15 @@ type
 
   TGuideFinishGate = (gfgOff, gfgEvidence, gfgRequirements);
 
+  (* Which turns the guide runs on. Enabled alone: every turn. With
+     "enabled": "auto" (Auto) or a "models" list, only the turns one of
+     them picks: Auto picks a local provider (ollama, lmstudio, vllm);
+     Models are globs over the model name ("qwen*"), case ignored.
+     Either one picking the turn is enough. *)
   TGuideConfig = record
     Enabled:       Boolean;
+    Auto:          Boolean;
+    Models:        array of string;
     Rules:         TGuideRuleArray;
     FinishGate:    TGuideFinishGate;
     GateMaxNudges: Integer;   { evidence nudges per turn, 1..2 }
@@ -131,6 +140,9 @@ function ApplyGuideText(var G: TGuideConfig; const JSON: string; Warnings: TStri
    '' when nothing does. *)
 function GuideConfigToJSON(const G: TGuideConfig): string;
 
+{ 'true', 'false' or '"auto"', as config.json writes it. }
+function GuideEnabledText(const G: TGuideConfig): string;
+
 function GuideTurnStatsJSON(const S: TGuideTurnStats): string;
 procedure GuideBumpFire(var S: TGuideTurnStats; const Id: string);
 function GuideFireCount(const S: TGuideTurnStats; const Id: string): Integer;
@@ -141,8 +153,16 @@ const
   OnNames: array[TGuideOn] of string = ('tool_result', 'tool_call', 'finish');
   DoNames: array[TGuideDo] of string = ('tell', 'refuse', 'review');
   DetNames: array[TGuideDetector] of string = ('truncated_write', 'edit_mismatch',
-    'shell_file_patch', 'tests_regressed', 'green_unread_diff', 'repeat_failure');
+    'shell_file_patch', 'tests_regressed', 'green_unread_diff', 'repeat_failure',
+    'repeat_call', 'no_changes', 'tool_search_miss');
   GateNames: array[TGuideFinishGate] of string = ('off', 'evidence', 'requirements');
+
+function GuideEnabledText(const G: TGuideConfig): string;
+begin
+  if not G.Enabled then Result := 'false'
+  else if G.Auto then Result := '"auto"'
+  else Result := 'true';
+end;
 
 function DefaultGuideConfig: TGuideConfig;
 begin
@@ -228,6 +248,9 @@ begin
     gdtTestsRegressed:  Result := OnEvent in [goToolResult, goFinish];
     gdtGreenUnreadDiff: Result := OnEvent in [goToolResult, goFinish];
     gdtRepeatFailure:   Result := OnEvent = goToolResult;
+    gdtRepeatCall:      Result := OnEvent = goToolResult;
+    gdtNoChanges:       Result := OnEvent = goFinish;
+    gdtToolSearchMiss:  Result := OnEvent = goToolResult;
   else
     Result := False;
   end;
@@ -349,9 +372,50 @@ var
   Taken: Boolean;
 begin
   if Obj = nil then Exit;
-  WarnUnknownKeys(Obj, ['enabled', 'rules', 'finish_gate', 'finish_gate_nudges',
+  WarnUnknownKeys(Obj, ['enabled', 'models', 'rules', 'finish_gate', 'finish_gate_nudges',
                         'self_review'], '', Warnings);
-  G.Enabled := Obj.GetBool('enabled', G.Enabled);
+  if Obj.Has('enabled') then
+  begin
+    Raw := LowerCase(Trim(Obj.GetRaw('enabled', '')));
+    if Raw = '"auto"' then
+    begin
+      G.Enabled := True;
+      G.Auto := True;
+    end
+    else if (Raw = 'true') or (Raw = 'false') then
+    begin
+      G.Enabled := Raw = 'true';
+      G.Auto := False;
+    end
+    else
+      Warn(Warnings, Format('"enabled" is %s -- it takes true, false or "auto"; keeping %s',
+                            [Obj.GetRaw('enabled', ''), GuideEnabledText(G)]));
+  end;
+
+  if Obj.Has('models') then
+  begin
+    Arr := Obj.ChildArray('models');
+    if Arr = nil then
+      Warn(Warnings, '"models" is not a list of model names -- ignored')
+    else
+      try
+        SetLength(G.Models, 0);
+        for i := 0 to Arr.Count - 1 do
+        begin
+          Raw := Trim(Arr.ItemRaw(i, ''));
+          S := Trim(Arr.ItemStr(i, ''));
+          if (Raw = '') or (Raw[1] <> '"') or (S = '') then
+          begin
+            Warn(Warnings, Format('models[%d] is not a model name -- skipped', [i]));
+            Continue;
+          end;
+          SetLength(G.Models, Length(G.Models) + 1);
+          G.Models[High(G.Models)] := S;
+        end;
+      finally
+        Arr.Free;
+      end;
+  end;
 
   if Obj.Has('finish_gate') then
   begin
@@ -484,7 +548,14 @@ begin
   D := DefaultGuideConfig;
   O := TJsonObject.Create;
   try
-    if G.Enabled <> D.Enabled then O.PutBool('enabled', G.Enabled);
+    if G.Enabled and G.Auto then O.PutStr('enabled', 'auto')
+    else if G.Enabled <> D.Enabled then O.PutBool('enabled', G.Enabled);
+    if Length(G.Models) > 0 then
+    begin
+      Arr := TJsonArray.Create;
+      for i := 0 to High(G.Models) do Arr.AddStr(G.Models[i]);
+      O.PutArray('models', Arr);
+    end;
     if G.FinishGate <> D.FinishGate then O.PutStr('finish_gate', GateNames[G.FinishGate]);
     if G.GateMaxNudges <> D.GateMaxNudges then O.PutInt('finish_gate_nudges', G.GateMaxNudges);
     if (G.SelfReview <> D.SelfReview) or (G.MaxRepairs <> D.MaxRepairs) then

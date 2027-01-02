@@ -303,14 +303,18 @@ const
   (* guided: the guide layer on and nothing else changed (a stock run
      with guided runs on top), so `bench/guided` compares stock against
      guided on exactly this. Every built-in detector as a rule, the
-     evidence gate (one nudge) and the self-review (one repair). *)
+     evidence gate (one nudge) and the self-review (one repair), with
+     "enabled": "auto": on a hosted model the guide costs tokens and
+     did not help (bench/guided, Haiku), so only local providers get it.
+     "enabled": true in config.json turns it on everywhere. *)
   Profile_Guided: string =
     '{' +
     '"_description":"Guided runs: every built-in guide rule, the evidence ' +
-    'finish gate and a fresh-context self-review with one repair turn. ' +
-    'Nothing else changes. See docs/guided-runs.md.",' +
+    'finish gate and a fresh-context self-review with one repair turn, on ' +
+    'local models only (enabled: auto). Nothing else changes. See ' +
+    'docs/guided-runs.md.",' +
     '"guide":{' +
-      '"enabled":true,' +
+      '"enabled":"auto",' +
       '"finish_gate":"evidence",' +
       '"finish_gate_nudges":1,' +
       '"self_review":{"enabled":true,"max_repairs":1},' +
@@ -326,7 +330,13 @@ const
         '{"id":"green-unread-diff","on":"tool_result","when":"green_unread_diff",' +
           '"do":"tell","max_fires":1},' +
         '{"id":"repeat-failure","on":"tool_result","when":"repeat_failure",' +
-          '"do":"tell","max_fires":2}' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"repeat-call","on":"tool_result","when":"repeat_call",' +
+          '"do":"tell","max_fires":3},' +
+        '{"id":"no-changes","on":"finish","when":"no_changes",' +
+          '"do":"tell","max_fires":2},' +
+        '{"id":"tool-search-miss","on":"tool_result","when":"tool_search_miss",' +
+          '"do":"tell","max_fires":1}' +
       ']' +
     '}' +
     '}';

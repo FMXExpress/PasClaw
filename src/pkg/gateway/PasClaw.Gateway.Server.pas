@@ -10143,6 +10143,8 @@ begin
     caller set its own. }
   if not LocalCfg.Guide.Enabled then
     LocalCfg.Guide := FCfg.Guide;
+  if LocalCfg.Guide.Enabled and (LocalCfg.GuideLog = '') then
+    LocalCfg.GuideLog := GuideTurnLogPath(JoinPath(GetHome, ActiveWorkspaceName));
 
   { Working-state flush at compaction time -- see TCompactFlush for
     why the gateway flushes here and nowhere else. Wired centrally so

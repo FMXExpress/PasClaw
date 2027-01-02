@@ -52,6 +52,8 @@ uses
   PasClaw.Workspaces,
   PasClaw.Tools.Registry,
   PasClaw.Cron.Scheduler,
+  PasClaw.Config.Guide,
+  PasClaw.Agent.Guide,
   PasClaw.Maintain;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
@@ -244,6 +246,8 @@ var
   NowU: Int64;
   i: Integer;
   Conv: TSubagentConv;
+  GS: TGuideTurnStats;
+  GLog: string;
 begin
   Home := GetHome;
   Ws := JoinPath(Home, 'workspace');
@@ -446,9 +450,26 @@ begin
     was never saved, untouched for longer than the grace (it goes) }
   OldSubagent('bg-00f4e5', '20260101T000001-aaaaaaaa', NowU - 400 * 86400);
   OldSubagent('bg-00a11d', 'never-saved-chat', NowU - Int64(SubagentUnsavedOwnerGraceDays + 1) * 86400);
+  { guided runs: 12 turns where the guide did nothing on one model, 2
+    where it acted on another, and one line past the 30-day window }
+  GS := Default(TGuideTurnStats);
+  GS.Active := True;
+  GS.ReviewRuns := 1;
+  GS.ReviewVerdict := 'pass';
+  GLog := GuideTurnLogPath(JoinPath(O.Home, O.Workspace));
+  for i := 1 to 12 do GuideLogTurn(GLog, NowU - 100 - i, 'anthropic', 'claude-haiku-4-5', GS);
+  GuideLogTurn(GLog, NowU - 40 * 86400, 'anthropic', 'claude-haiku-4-5', GS);
+  GS.ReviewVerdict := 'fail';
+  for i := 1 to 2 do GuideLogTurn(GLog, NowU - 50, 'ollama', 'qwen2.5:1.5b', GS);
   O.DryRun := True;
   O.DoBackup := True;
   AssertTrue(RunMaintenance(O, R, Err), 'dry run runs: ' + Err);
+  Rendered := RenderMaintenanceReport(O, R);
+  AssertContains(Rendered, '## Guided runs (last 30 days)', 'a guided runs section');
+  AssertContains(Rendered, 'claude-haiku-4-5 (anthropic): 12 guided turns and the guide did nothing', 'the idle model, in the window');
+  AssertContains(Rendered, 'qwen2.5:1.5b (ollama): 2 guided turns, the guide acted in 2', 'the model it helps');
+  AssertEqInt(R.GuideIdle, 1, 'one idle model');
+  AssertEqInt(R.GuideTrimmed, 0, 'a dry run trims nothing');
   AssertEqInt(R.SubagentsRemoved, 1, 'dry run counts the subagent whose chat is not there');
   AssertTrue(FindSubagentConv('bg-00a11d', Conv), 'and leaves it');
   AssertEqInt(R.FactsRemoved, 0, 'dry run removes nothing');
@@ -472,6 +493,7 @@ begin
   O.DryRun := False;
   O.DoBackup := False;
   AssertTrue(RunMaintenance(O, R, Err), 'second run');
+  AssertEqInt(R.GuideTrimmed, 1, 'the real run drops the guide log line past the window');
   AssertEqInt(R.SubagentsRemoved, 1, 'the pass removes the subagent whose chat is not there');
   AssertTrue(not FindSubagentConv('bg-00a11d', Conv), 'it is gone');
   AssertTrue(FindSubagentConv('bg-00f4e5', Conv), 'the one of a chat that is there is kept, however old');

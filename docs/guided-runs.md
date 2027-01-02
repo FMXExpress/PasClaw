@@ -39,7 +39,8 @@ It is off by default. The built-in profile `guided` turns all of it on:
 
 | key | default | meaning |
 |---|---|---|
-| `enabled` | `false` | Turns the whole layer on. When it is false, nothing below runs. |
+| `enabled` | `false` | Turns the whole layer on. When it is false, nothing below runs. `"auto"` turns it on only for turns on a local provider (`ollama`, `lmstudio`, `vllm`; not `relay`, whose workers can be any model). |
+| `models` | `[]` | Model names the guide runs on, as globs with the case ignored (`["qwen*", "llama3*"]`). With `"auto"` too, either one picking the turn is enough. With neither, every turn is guided. |
 | `rules` | `[]` | The rules (see below). When given, the list replaces any earlier one, such as the profile's. |
 | `finish_gate` | `"off"` | `off`, `evidence` or `requirements`. |
 | `finish_gate_nudges` | `1` | How many times the gate may send the model back in one turn (1–2). |
@@ -76,6 +77,24 @@ goes to the log at start-up:
 - Numbers out of range are clamped.
 - Settings with `"enabled": false` are pointed out.
 
+### Which models get it
+
+On a strong model the guide mostly costs tokens: on the Haiku bench every
+review passed and almost no rule fired, and guided turns used about a
+quarter more input. On a small local model it is what keeps the turn going
+(see the three rules for small models below). So the `guided` profile is
+`"enabled": "auto"`, and `models` names others by hand. A turn the guide
+skips logs `guide: off for this turn (...)` with the reason, at info level
+(`pasclaw agent` prints the same line where it prints the guide's stats).
+
+Each guided turn is logged to `<workspace>/guide/turns.jsonl` (the
+provider, the model and what the guide did). [`pasclaw maintain`](./maintenance.md)
+reads the last 30 days back per model in a **Guided runs** section. A model
+with 10 or more guided turns where the guide never did anything (no rule
+fired, the gate never sent it back, no review failed) is called out, with
+what the reviews cost and how to leave it unguided. Maintenance drops lines
+older than the window.
+
 ## Rules
 
 Each detector is a small, pure function of the tool call, its result and
@@ -90,7 +109,17 @@ rule's id.
 | `shell_file_patch` | `tool_call`, `tool_result` | A shell command writes a source file: `sed -i`, `perl -i`, `tee`, or `>`/`>>` into a source extension. The command is tokenized with quotes, so `echo "a > b.py"` does not count, and logs such as `> out.txt` or `2>err.py` are not the file patch. | Use `edit_file`/`write_file`, so the change is exact and shows in the diff. With `refuse`, the command does not run. |
 | `tests_regressed` | `tool_result`, `finish` | A test command that passed earlier in the turn fails now. It is compared through a normalized key, so `cd x && pytest -q 2>&1 \| tail` matches `pytest`. At `finish`, it fires when the turn ends on such a failure. | It passed before, and names the files changed since. Fix the cause and do not weaken the test. |
 | `green_unread_diff` | `tool_result`, `finish` | Tests pass after an edit, but the model has not read the changed files since it changed them. | Passing tests only cover what they test. Read the changed code once and check it against every requirement and edge case in the brief. |
+| `repeat_call` | `tool_result` | The same call with the same arguments for the 3rd time (then the 6th...) with no file changed in between, whatever it returned. A failing repeat is `repeat_failure`'s. Tests rerun after each edit do not count. | It will keep giving the same answer: use what it returned and take the next step, usually writing the file. |
+| `no_changes` | `finish` | The turn ends with no file changed, and the brief asks for a change: it names a source file, or uses a verb such as implement, fix, write, add or create. A question does not count. | Names the files from the brief: write the code now with `write_file` or `edit_file`, and do not ask for what the brief already says. |
+| `tool_search_miss` | `tool_result` | `tool_search` found nothing. | The file and shell tools are already loaded: call `read_file`, `list_dir`, `write_file`, `edit_file` and `shell_exec` directly. |
 | `repeat_failure` | `tool_result` | The same failing shell command (by the normalized key) or the same failing tool call comes back for the 3rd time, then the 6th, and so on. | It failed N times. Running it again will not change the result: read the error, change the approach, or say what is blocking you. |
+
+`repeat_call`, `no_changes` and `tool_search_miss` are for small local
+models. On Ollama, a 1.5B Qwen given the `slugify` task called
+`tool_search("plain ASCII letter")` 60 times until the step limit, because
+each empty result counted as a success, not a failure. In the guided run it
+stopped after one search and asked the user for the code. It never wrote
+`slug.py` in either run.
 
 A "test command" is recognized per shell segment: `pytest`, `python -m
 unittest`, `npm test`, `node --test`, `go test`, `cargo test`, `make test`,
@@ -206,9 +235,12 @@ The review's tokens count in the turn's usage, and therefore in cost and in
 
 `pasclaw profile show guided` prints it:
 
+- `"enabled": "auto"`: local providers only (`"enabled": true` in
+  `config.json` turns it on for every model);
 - every detector as a rule (`truncated-write`, `edit-mismatch`,
-  `tests-regressed`, `green-unread-diff` and `repeat-failure` tell;
-  `shell-file-patch` refuses on `tool_call`);
+  `tests-regressed`, `green-unread-diff`, `repeat-failure`, `repeat-call`,
+  `no-changes` and `tool-search-miss` tell; `shell-file-patch` refuses on
+  `tool_call`);
 - `finish_gate: evidence` with one nudge;
 - the self-review with one repair.
 

@@ -7,7 +7,8 @@
      (<out>/TASK-CONDITION-ATTEMPT/ws). The model sees only that: the
      brief, the stub, the visible tests. hidden/ never goes near it.
   2. Writes a PASCLAW_HOME for the run: the provider, the workspace, and
-     for the guided condition "profile": "guided". Nothing else differs
+     for the guided condition "profile": "guided" with "guide": {"enabled": true}
+     (the profile alone is "auto", local providers only). Nothing else differs
      between the two conditions.
   3. Starts `pasclaw gateway` on a free port in 18780-18789. In relay mode
      (the default) it also starts `pasclaw relay --dir <run>/relay` as the
@@ -116,6 +117,9 @@ def write_config(home, ws, args, condition, port):
         })
     if condition == "guided":
         cfg["profile"] = "guided"
+        # the profile is "enabled": "auto" (local providers only); the bench
+        # compares stock against guided on whatever provider it is given
+        cfg["guide"] = {"enabled": True}
     with open(os.path.join(home, "config.json"), "w") as f:
         json.dump(cfg, f, indent=2)
 

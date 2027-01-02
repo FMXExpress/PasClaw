@@ -21,6 +21,15 @@
     green_unread_diff  tests pass after edits, but a changed file was not
                        read again since it was changed
     repeat_failure     the same failing command (or tool call) 3 times
+    repeat_call        the same call with the same arguments 3 times with
+                       no file changed in between, whatever it returned
+    no_changes         the turn ends without changing a file although the
+                       brief asks for a change
+    tool_search_miss   tool_search found nothing: the everyday tools are
+                       already loaded and are called directly
+
+  The last three are for small local models, which loop on one call or
+  stop and ask instead of writing the file.
 
   TGuideTurn holds one turn's state. The loop calls BeforeCall (a refuse
   rule can cancel the call), AfterResult (the notes to add to the result),
@@ -49,6 +58,13 @@ uses
   PasClaw.Utils,          { TStringArray -- one spelling for both compilers }
   PasClaw.Providers.Types,
   PasClaw.Config.Guide;
+
+(* Whether the guide runs on a turn with this provider kind (GetName) and
+   model: off when not Enabled; with neither "auto" nor "models", every
+   turn; otherwise when "auto" and the provider is local, or the model
+   matches one of the "models" globs (case ignored). Why is for the log. *)
+function GuideWantedFor(const G: TGuideConfig; const ProviderKind, Model: string;
+                        out Why: string): Boolean;
 
 type
   TGuidePhase = (gpCall, gpResult, gpFinish);
@@ -83,9 +99,16 @@ type
     CallNo:   Integer;
   end;
 
+  TGuideCallFact = record
+    Key:    string;    { GuideCallKey }
+    CallNo: Integer;
+  end;
+
   TGuideFacts = record
     Files:     array of TGuideFileFact;
     Runs:      array of TGuideRunFact;
+    Calls:     array of TGuideCallFact;   { every call that ran }
+    Brief:     string;
     LastEdit:  Integer;
     EditCount: Integer;
   end;
@@ -155,6 +178,12 @@ function IsFileReadTool(const Name: string): Boolean;
 function ToolTargetPaths(const Name, ArgsJSON: string): TStringArray;
 function JsonArgStr(const ArgsJSON, Key: string): string;
 function ExtractBrief(const Messages: array of TMessage): string;
+(* 'sh:' + the normalized command for shell_exec, else
+   'tool:' + name + ':' + args. *)
+function GuideCallKey(const Name, Args, Command: string): string;
+{ Whether the brief asks for a change (a verb such as "implement" or
+  "fix", or a source file named); Files gets the source files it names. }
+function BriefAsksForChange(const Brief: string; out Files: string): Boolean;
 function SimpleFileDiff(const Display, Before, After: string;
                         BeforeExisted, AfterExists: Boolean): string;
 
@@ -165,6 +194,9 @@ function DetectShellFilePatch(const Ev: TGuideToolEvent; out Msg: string): Boole
 function DetectTestsRegressed(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
 function DetectGreenUnreadDiff(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
 function DetectRepeatFailure(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectRepeatCall(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectNoChanges(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+function DetectToolSearchMiss(const Ev: TGuideToolEvent; out Msg: string): Boolean;
 function RunDetector(D: TGuideDetector; const Ev: TGuideToolEvent; const F: TGuideFacts;
                      out Msg: string): Boolean;
 (* Fold one event into the facts. Edits count only when Landed. Reads are
@@ -189,6 +221,42 @@ procedure GuideStatsAccumulate(const S: TGuideTurnStats);
 function GuideStatsJSON: string;
 procedure GuideStatsReset;
 
+(* ---- the per-model turn log, for `pasclaw maintain` ----
+
+   One JSON line per guided turn in <workspace>/guide/turns.jsonl: when,
+   the provider and model, and what the guide did. Maintenance reads it
+   back per model, says where the guide acts and where it never does
+   (on a strong model every review passes and no rule fires: it only
+   costs the review's tokens), and drops lines past its window. *)
+type
+  TGuideModelUsage = record
+    Provider, Model: string;
+    Turns:        Integer;
+    ActedTurns:   Integer;   { a rule fired, the gate nudged, or the review failed }
+    Fires:        Integer;
+    GateNudges:   Integer;
+    ReviewRuns:   Integer;
+    ReviewFails:  Integer;
+    ReviewTokens: Int64;     { input + output }
+  end;
+  TGuideModelUsageArray = array of TGuideModelUsage;
+
+const
+  { a model needs this many guided turns before maintenance judges it }
+  GuideIdleMinTurns = 10;
+
+function GuideTurnLogPath(const WsDir: string): string;
+{ Append this turn (S.Active only). Errors are logged, never raised. }
+procedure GuideLogTurn(const Path: string; NowUnix: Int64;
+                       const Provider, Model: string; const S: TGuideTurnStats);
+{ The turns at or after SinceUnix, per provider + model, most turns first. }
+function GuideUsageByModel(const Path: string; SinceUnix: Int64): TGuideModelUsageArray;
+{ Rewrite the log without lines before SinceUnix; the number dropped. }
+function GuideLogTrim(const Path: string; SinceUnix: Int64): Integer;
+(* One report line for a model; Idle says the guide never acted in
+   GuideIdleMinTurns or more turns (then the line says how to stop it). *)
+function GuideUsageLine(const U: TGuideModelUsage; out Idle: Boolean): string;
+
 const
   GuideNotePrefix = '[guide] ';
   GuideReviewMarker = 'VERDICT: pass';
@@ -202,7 +270,41 @@ uses
   PasClaw.JSON,
   PasClaw.Logger,
   PasClaw.Hashline,
-  PasClaw.Tools.Sandbox;
+  PasClaw.Tools.Sandbox,
+  PasClaw.Permissions,          { GlobMatch }
+  PasClaw.Providers.Catalog;    { IsLocalProviderKind }
+
+function GuideWantedFor(const G: TGuideConfig; const ProviderKind, Model: string;
+                        out Why: string): Boolean;
+var
+  i: Integer;
+begin
+  Why := '';
+  Result := False;
+  if not G.Enabled then begin Why := 'off'; Exit; end;
+  if (not G.Auto) and (Length(G.Models) = 0) then begin Why := 'on'; Exit(True); end;
+  for i := 0 to High(G.Models) do
+    if GlobMatch(G.Models[i], Model) then   { case ignored }
+    begin
+      Why := Format('model "%s" matches "%s"', [Model, G.Models[i]]);
+      Exit(True);
+    end;
+  if G.Auto and IsLocalProviderKind(ProviderKind) then
+  begin
+    Why := Format('"auto": %s is a local provider', [ProviderKind]);
+    Exit(True);
+  end;
+  if G.Auto then
+    Why := Format('"auto": %s is not a local provider', [ProviderKind])
+  else
+    Why := '';
+  if Length(G.Models) > 0 then
+  begin
+    if Why <> '' then Why := Why + ', and ';
+    Why := Why + Format('model "%s" matches no "models" entry', [Model]);
+  end;
+end;
+
 
 { ==================================================================== }
 { small string helpers                                                 }
@@ -1163,6 +1265,136 @@ begin
   Result := True;
 end;
 
+{ ==================================================================== }
+{ repeat_call / no_changes / tool_search_miss                           }
+{ ==================================================================== }
+
+function GuideCallKey(const Name, Args, Command: string): string;
+begin
+  if Command <> '' then Result := 'sh:' + NormalizeCommandKey(Command)
+  else Result := 'tool:' + Name + ':' + Args;
+end;
+
+function DetectRepeatCall(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+var
+  i, N: Integer;
+  Key, Shown: string;
+begin
+  Result := False;
+  Msg := '';
+  if Ev.Phase <> gpResult then Exit;
+  { a failing repeat is repeat_failure's }
+  if Ev.Command <> '' then
+  begin
+    if Ev.ExitCode > 0 then Exit;
+    Shown := OneLine(Ev.Command, 120);
+  end
+  else
+  begin
+    if Ev.Err <> '' then Exit;
+    Shown := Ev.Name + ' ' + OneLine(Ev.Args, 100);
+  end;
+  Key := GuideCallKey(Ev.Name, Ev.Args, Ev.Command);
+  N := 1;
+  for i := 0 to High(F.Calls) do
+    if (F.Calls[i].Key = Key) and (F.Calls[i].CallNo > F.LastEdit) then Inc(N);
+  if (N < 3) or (N mod 3 <> 0) then Exit;
+  Msg := Format('You have made the same call (`%s`) %d times, and nothing changed in ' +
+                'between, so it will keep giving the same answer. Do not call it again: ' +
+                'use what it returned and take the next step -- for a code task that is ' +
+                'usually writing the file with write_file or edit_file.', [Shown, N]);
+  Result := True;
+end;
+
+function BriefAsksForChange(const Brief: string; out Files: string): Boolean;
+const
+  Verbs: array[0..13] of string = ('implement', 'fix', 'write', 'add', 'create',
+    'build', 'change', 'update', 'refactor', 'make', 'rename', 'remove', 'edit', 'port');
+var
+  L, W: string;
+  i, N: Integer;
+  Words: TStringList;
+
+  function Strip(const S: string): string;
+  var
+    a, b: Integer;
+  begin
+    a := 1;
+    b := Length(S);
+    while (a <= b) and CharInSet(S[a], ['`', '''', '"', '(', '[', '<', '*']) do Inc(a);
+    while (b >= a) and CharInSet(S[b], ['`', '''', '"', ')', ']', '>', ',', ';', ':',
+                                        '.', '!', '?', '*']) do Dec(b);
+    Result := Copy(S, a, b - a + 1);
+  end;
+
+begin
+  Files := '';
+  Result := False;
+  L := StringReplace(StringReplace(Brief, #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  L := StringReplace(L, #9, ' ', [rfReplaceAll]);
+  Words := SplitToList(L, ' ');
+  try
+    N := 0;
+    for i := 0 to Words.Count - 1 do
+    begin
+      W := Strip(Words[i]);
+      if W = '' then Continue;
+      if (Pos('.', W) > 1) and IsSourceExt(LowerExt(W)) and (Pos('://', W) = 0) then
+      begin
+        Result := True;
+        if (N < 4) and (Pos(W, Files) = 0) then
+        begin
+          if Files <> '' then Files := Files + ', ';
+          Files := Files + W;
+          Inc(N);
+        end;
+      end;
+    end;
+    if Result then Exit;
+    for i := 0 to Words.Count - 1 do
+    begin
+      W := LowerCase(Strip(Words[i]));
+      for N := Low(Verbs) to High(Verbs) do
+        if W = Verbs[N] then Exit(True);
+    end;
+  finally
+    Words.Free;
+  end;
+end;
+
+function DetectNoChanges(const Ev: TGuideToolEvent; const F: TGuideFacts; out Msg: string): Boolean;
+var
+  Files: string;
+begin
+  Result := False;
+  Msg := '';
+  if Ev.Phase <> gpFinish then Exit;
+  if F.EditCount > 0 then Exit;
+  if not BriefAsksForChange(F.Brief, Files) then Exit;
+  if Files <> '' then
+    Msg := Format('You are finishing without changing any file, but the task asks for a ' +
+                  'change (%s). The brief already says what to build, so do not ask for ' +
+                  'it: write the code now with write_file (a new file) or edit_file (an ' +
+                  'existing one), then run the tests.', [Files])
+  else
+    Msg := 'You are finishing without changing any file, but the task asks for a change. ' +
+           'The brief already says what to do, so do not ask for it: make the change ' +
+           'now with write_file or edit_file, then run the tests.';
+  Result := True;
+end;
+
+function DetectToolSearchMiss(const Ev: TGuideToolEvent; out Msg: string): Boolean;
+begin
+  Result := False;
+  Msg := '';
+  if (Ev.Phase <> gpResult) or (Ev.Name <> 'tool_search') then Exit;
+  if Pos('no deferred tools matched', LowerCase(Ev.ResultText + ' ' + Ev.Err)) = 0 then Exit;
+  Msg := 'tool_search only finds extra tools that are not loaded yet. The tools for ' +
+         'files and commands are already loaded: call read_file, list_dir, write_file, ' +
+         'edit_file and shell_exec directly, without searching for them.';
+  Result := True;
+end;
+
 function RunDetector(D: TGuideDetector; const Ev: TGuideToolEvent; const F: TGuideFacts;
                      out Msg: string): Boolean;
 begin
@@ -1173,6 +1405,9 @@ begin
     gdtTestsRegressed:  Result := DetectTestsRegressed(Ev, F, Msg);
     gdtGreenUnreadDiff: Result := DetectGreenUnreadDiff(Ev, F, Msg);
     gdtRepeatFailure:   Result := DetectRepeatFailure(Ev, F, Msg);
+    gdtRepeatCall:      Result := DetectRepeatCall(Ev, F, Msg);
+    gdtNoChanges:       Result := DetectNoChanges(Ev, F, Msg);
+    gdtToolSearchMiss:  Result := DetectToolSearchMiss(Ev, Msg);
   else
     begin
       Msg := '';
@@ -1224,6 +1459,9 @@ begin
       end;
   end;
   if Ev.Cancelled then Exit;
+  SetLength(F.Calls, Length(F.Calls) + 1);
+  F.Calls[High(F.Calls)].Key := GuideCallKey(Ev.Name, Ev.Args, Ev.Command);
+  F.Calls[High(F.Calls)].CallNo := Ev.CallNo;
   if Ev.Command <> '' then
   begin
     R.Key := NormalizeCommandKey(Ev.Command);
@@ -1571,6 +1809,7 @@ begin
   FCfg := Cfg;
   FWorkspace := Workspace;
   FBrief := Brief;
+  FFacts.Brief := Brief;
   { the class's fields start zeroed }
   FStats.Active := True;
   FCallNo := 0;
@@ -1950,6 +2189,213 @@ begin
   end;
 end;
 
+{ ==================================================================== }
+{ the per-model turn log                                                }
+{ ==================================================================== }
+
+var
+  GLogLock: TCriticalSection;
+
+function GuideTurnLogPath(const WsDir: string): string;
+begin
+  Result := JoinPath(JoinPath(WsDir, 'guide'), 'turns.jsonl');
+end;
+
+procedure GuideLogTurn(const Path: string; NowUnix: Int64;
+                       const Provider, Model: string; const S: TGuideTurnStats);
+var
+  O: TJsonObject;
+  i, N: Integer;
+  Line: UTF8String;
+  St: TFileStream;
+begin
+  if (Path = '') or not S.Active then Exit;
+  N := 0;
+  for i := 0 to High(S.Fires) do Inc(N, S.Fires[i].Count);
+  O := TJsonObject.Create;
+  try
+    O.PutInt('t', NowUnix);
+    O.PutStr('provider', Provider);
+    O.PutStr('model', Model);
+    O.PutInt('fires', N);
+    O.PutInt('gate_nudges', S.GateNudges);
+    O.PutInt('review_runs', S.ReviewRuns);
+    O.PutStr('review', S.ReviewVerdict);
+    O.PutInt('review_tokens', S.ReviewInputTokens + S.ReviewOutputTokens);
+    Line := UTF8String(O.ToJSON + #10);
+  finally
+    O.Free;
+  end;
+  GLogLock.Enter;
+  try
+    try
+      ForceDirectories(ExtractFileDir(Path));
+      if FileExists(Path) then
+      begin
+        St := TFileStream.Create(Path, fmOpenWrite or fmShareDenyWrite);
+        St.Seek(0, soEnd);
+      end
+      else
+        St := TFileStream.Create(Path, fmCreate);
+      try
+        St.WriteBuffer(Line[1], Length(Line));
+      finally
+        St.Free;
+      end;
+    except
+      on E: Exception do
+        LogWarn('guide: could not write the turn log %s: %s', [Path, E.Message]);
+    end;
+  finally
+    GLogLock.Leave;
+  end;
+end;
+
+function GuideUsageByModel(const Path: string; SinceUnix: Int64): TGuideModelUsageArray;
+var
+  L: TStringList;
+  i, j, k: Integer;
+  O: TJsonObject;
+  Prov, Model: string;
+  Fires, Nudges: Integer;
+  Tmp: TGuideModelUsage;
+begin
+  SetLength(Result, 0);
+  if not FileExists(Path) then Exit;
+  L := TStringList.Create;
+  try
+    GLogLock.Enter;
+    try
+      try
+        L.Text := ReadFileText(Path);
+      except
+        Exit;
+      end;
+    finally
+      GLogLock.Leave;
+    end;
+    for i := 0 to L.Count - 1 do
+    begin
+      if Trim(L[i]) = '' then Continue;
+      O := TJsonObject.Parse(L[i]);
+      if O = nil then Continue;
+      try
+        if O.GetInt('t', 0) < SinceUnix then Continue;
+        Prov := O.GetStr('provider', '');
+        Model := O.GetStr('model', '');
+        k := -1;
+        for j := 0 to High(Result) do
+          if (Result[j].Provider = Prov) and (Result[j].Model = Model) then
+          begin
+            k := j;
+            Break;
+          end;
+        if k < 0 then
+        begin
+          SetLength(Result, Length(Result) + 1);
+          k := High(Result);
+          Result[k] := Default(TGuideModelUsage);
+          Result[k].Provider := Prov;
+          Result[k].Model := Model;
+        end;
+        Fires := O.GetInt('fires', 0);
+        Nudges := O.GetInt('gate_nudges', 0);
+        Inc(Result[k].Turns);
+        Inc(Result[k].Fires, Fires);
+        Inc(Result[k].GateNudges, Nudges);
+        Inc(Result[k].ReviewRuns, O.GetInt('review_runs', 0));
+        Inc(Result[k].ReviewTokens, O.GetInt('review_tokens', 0));
+        if O.GetStr('review', '') = 'fail' then Inc(Result[k].ReviewFails);
+        if (Fires > 0) or (Nudges > 0) or (O.GetStr('review', '') = 'fail') then
+          Inc(Result[k].ActedTurns);
+      finally
+        O.Free;
+      end;
+    end;
+  finally
+    L.Free;
+  end;
+  { most turns first }
+  for i := 1 to High(Result) do
+  begin
+    Tmp := Result[i];
+    j := i - 1;
+    while (j >= 0) and (Result[j].Turns < Tmp.Turns) do
+    begin
+      Result[j + 1] := Result[j];
+      Dec(j);
+    end;
+    Result[j + 1] := Tmp;
+  end;
+end;
+
+function GuideLogTrim(const Path: string; SinceUnix: Int64): Integer;
+var
+  L, Keep: TStringList;
+  i: Integer;
+  O: TJsonObject;
+begin
+  Result := 0;
+  if not FileExists(Path) then Exit;
+  L := TStringList.Create;
+  Keep := TStringList.Create;
+  GLogLock.Enter;
+  try
+    try
+      L.Text := ReadFileText(Path);
+      for i := 0 to L.Count - 1 do
+      begin
+        if Trim(L[i]) = '' then Continue;
+        O := TJsonObject.Parse(L[i]);
+        if O = nil then begin Inc(Result); Continue; end;
+        try
+          if O.GetInt('t', 0) < SinceUnix then Inc(Result)
+          else Keep.Add(L[i]);
+        finally
+          O.Free;
+        end;
+      end;
+      if Result > 0 then
+      begin
+        Keep.LineBreak := #10;
+        WriteFileTextAtomic(Path, Keep.Text);
+      end;
+    except
+      on E: Exception do
+      begin
+        LogWarn('guide: could not trim the turn log %s: %s', [Path, E.Message]);
+        Result := 0;
+      end;
+    end;
+  finally
+    GLogLock.Leave;
+    Keep.Free;
+    L.Free;
+  end;
+end;
+
+function GuideUsageLine(const U: TGuideModelUsage; out Idle: Boolean): string;
+var
+  Name: string;
+begin
+  Name := U.Model;
+  if Name = '' then Name := '(default model)';
+  if U.Provider <> '' then Name := Name + ' (' + U.Provider + ')';
+  Idle := (U.Turns >= GuideIdleMinTurns) and (U.ActedTurns = 0);
+  if Idle then
+    Result := Format('%s: %d guided turns and the guide did nothing in any of them ' +
+                     '(no rule fired, the gate never sent it back, none of its %d reviews failed). ' +
+                     'It only cost %d review tokens here. To leave this model unguided: ' +
+                     '"guide": {"enabled": "auto"} (local providers only), or list the ' +
+                     'models it helps in "guide": {"models": [...]}.',
+                     [Name, U.Turns, U.ReviewRuns, U.ReviewTokens])
+  else
+    Result := Format('%s: %d guided turns, the guide acted in %d (%d rule fires, ' +
+                     '%d gate nudges, %d failed reviews); %d review tokens.',
+                     [Name, U.Turns, U.ActedTurns, U.Fires, U.GateNudges,
+                      U.ReviewFails, U.ReviewTokens]);
+end;
+
 procedure GuideStatsReset;
 begin
   GLock.Enter;
@@ -1969,8 +2415,10 @@ end;
 
 initialization
   GLock := TCriticalSection.Create;
+  GLogLock := TCriticalSection.Create;
 
 finalization
   FreeAndNil(GLock);
+  FreeAndNil(GLogLock);
 
 end.

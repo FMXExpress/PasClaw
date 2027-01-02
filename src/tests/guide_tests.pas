@@ -10,7 +10,8 @@ program guide_tests;
       TConfig reads and writes it
     - each detector, matching and not matching: truncated_write,
       edit_mismatch (with the closest lines), shell_file_patch,
-      tests_regressed, green_unread_diff, repeat_failure; the command
+      tests_regressed, green_unread_diff, repeat_failure, and the three
+      for small models: repeat_call, no_changes, tool_search_miss; the command
       classifier and the command key they share
     - the finish gate: evidence, its cap, requirements, no changes, off
     - the verdict parser and the diff the review is given
@@ -43,6 +44,7 @@ uses
   PasClaw.Tools.Sandbox,
   PasClaw.Tools.FS,
   PasClaw.Tools.ToolLoop,
+  PasClaw.Providers.Catalog,
   PasClaw.Agent.Guide;
 
 procedure Fail_(const Msg: string); begin WriteLn('FAIL: ' + Msg); Halt(1); end;
@@ -438,6 +440,226 @@ end;
 
 { --------------------------------------------------------------- the gate }
 
+procedure TestSmallModelDetectors;
+var
+  F: TGuideFacts;
+  E: TGuideToolEvent;
+  M, Files: string;
+  K, D: TStringArray;
+  G: TGuideConfig;
+  W: TStringList;
+  T: TGuideTurn;
+  C: TToolCall;
+  Note, Nudge: string;
+  i: Integer;
+begin
+  { repeat_call: the same call, whatever it returned, 3 times with no edit }
+  F := Default(TGuideFacts);
+  E := Ev(gpResult, 'tool_search', '{"query":"ascii"}', 'No deferred tools matched "ascii".', '');
+  E.CallNo := 1; AssertTrue(not DetectRepeatCall(E, F, M), 'first call');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 2; AssertTrue(not DetectRepeatCall(E, F, M), 'second call');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 3; AssertTrue(DetectRepeatCall(E, F, M), 'third identical call');
+  AssertContains(M, '3 times', 'counts');
+  AssertContains(M, 'tool_search', 'names the call');
+  E := Ev(gpResult, 'tool_search', '{"query":"other"}', 'No deferred tools matched.', '');
+  E.CallNo := 4; AssertTrue(not DetectRepeatCall(E, F, M), 'other arguments');
+  { a failing repeat is repeat_failure's, not this one's }
+  E := Ev(gpResult, 'edit_file', EditArgs('a.py', 'q', 'r'), '', 'old_text not found');
+  E.CallNo := 5; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 6; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 7; AssertTrue(not DetectRepeatCall(E, F, M), 'a failing call');
+  { an edit in between starts the count again: tests after each change are fine }
+  F := Default(TGuideFacts);
+  E := Ev(gpResult, 'shell_exec', ShellArgs('python3 -m pytest -q'), 'exit=1' + #10, '');
+  E.ExitCode := 0; E.ResultText := 'exit=0' + #10;
+  E.CallNo := 1; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 2; NoteGuideEvent(F, E, nil, nil, True);
+  SetLength(K, 1); SetLength(D, 1); K[0] := '/w/a.py'; D[0] := 'a.py';
+  E := Ev(gpResult, 'write_file', WriteArgs('a.py', 'x = 1' + #10), 'ok', '');
+  E.CallNo := 3; NoteGuideEvent(F, E, K, D, True);
+  E := Ev(gpResult, 'shell_exec', ShellArgs('python3 -m pytest -q'), 'exit=0' + #10, '');
+  E.CallNo := 4; AssertTrue(not DetectRepeatCall(E, F, M), 'an edit in between');
+  NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 5; NoteGuideEvent(F, E, nil, nil, True);
+  E.CallNo := 6; AssertTrue(DetectRepeatCall(E, F, M), 'three runs since the edit');
+  WriteLn('  ok: repeat_call');
+
+  { no_changes }
+  AssertTrue(BriefAsksForChange('Implement slugify(text) in `slug.py`.', Files), 'brief with a file');
+  AssertEqStr(Files, 'slug.py', 'the file it names');
+  AssertTrue(BriefAsksForChange('Please fix the off-by-one.', Files), 'brief with a verb');
+  AssertEqStr(Files, '', 'no file named');
+  AssertTrue(not BriefAsksForChange('What does this project do?', Files), 'a question');
+  AssertTrue(not BriefAsksForChange('See https://example.com/a.py for it', Files), 'a URL is not a file');
+  F := Default(TGuideFacts);
+  F.Brief := 'Implement slugify(text) in slug.py so the tests pass.';
+  E := Default(TGuideToolEvent); E.Phase := gpFinish; E.ExitCode := -1;
+  AssertTrue(DetectNoChanges(E, F, M), 'finish with nothing changed');
+  AssertContains(M, 'slug.py', 'names the file');
+  AssertContains(M, 'write_file', 'names the tool');
+  F.EditCount := 1;
+  AssertTrue(not DetectNoChanges(E, F, M), 'something changed');
+  F.EditCount := 0; F.Brief := 'Which tests are slow?';
+  AssertTrue(not DetectNoChanges(E, F, M), 'the brief asks for no change');
+  WriteLn('  ok: no_changes');
+
+  { tool_search_miss }
+  E := Ev(gpResult, 'tool_search', '{"query":"write"}', 'No deferred tools matched "write".', '');
+  AssertTrue(DetectToolSearchMiss(E, M), 'a miss');
+  AssertContains(M, 'write_file', 'names the loaded tools');
+  E := Ev(gpResult, 'tool_search', '{"query":"pdf"}', 'Loaded: pdf_read', '');
+  AssertTrue(not DetectToolSearchMiss(E, M), 'a hit');
+  E := Ev(gpResult, 'read_file', '{"path":"x"}', 'No deferred tools matched', '');
+  AssertTrue(not DetectToolSearchMiss(E, M), 'another tool');
+  WriteLn('  ok: tool_search_miss');
+
+  { the three through a turn, with their caps }
+  G := DefaultGuideConfig;
+  W := TStringList.Create;
+  try
+    AssertTrue(ApplyGuideText(G, '{"enabled":true,"rules":[' +
+      '{"id":"repeat-call","when":"repeat_call","max_fires":3},' +
+      '{"id":"no-changes","on":"finish","when":"no_changes","max_fires":2},' +
+      '{"id":"tool-search-miss","when":"tool_search_miss","max_fires":1}]}', W), 'parses');
+    AssertEqInt(W.Count, 0, 'no warnings: ' + W.Text);
+  finally
+    W.Free;
+  end;
+  T := TGuideTurn.Create(G, Ws, 'Implement slugify in slug.py.');
+  try
+    C := Default(TToolCall);
+    C.Func.Name := 'tool_search';
+    C.Func.Arguments := '{"query":"plain ASCII letter"}';
+    for i := 1 to 9 do
+    begin
+      C.Id := 'c' + IntToStr(i);
+      Note := T.AfterResult(C, 'No deferred tools matched "plain ASCII letter".', '', False, True);
+      case i of
+        1: begin
+             AssertContains(Note, '[guide] tool_search only finds', 'first miss: the hint');
+             AssertLacks(Note, 'same call', 'first miss: no repeat note');
+           end;
+        2: AssertEqStr(Note, '', 'second: nothing (the hint fired once)');
+        3, 6, 9: AssertContains(Note, 'same call', 'repeat note at ' + IntToStr(i));
+      else
+        AssertEqStr(Note, '', 'nothing at ' + IntToStr(i));
+      end;
+    end;
+    AssertTrue(T.OnFinish(Nudge), 'finish with no changes: nudged');
+    AssertContains(Nudge, 'slug.py', 'nudge names the file');
+    AssertTrue(T.OnFinish(Nudge), 'second finish: nudged again');
+    AssertTrue(not T.OnFinish(Nudge), 'third finish: the cap');
+    AssertEqInt(GuideFireCount(T.Stats, 'repeat-call'), 3, 'repeat-call fires');
+    AssertEqInt(GuideFireCount(T.Stats, 'no-changes'), 2, 'no-changes fires');
+    AssertEqInt(GuideFireCount(T.Stats, 'tool-search-miss'), 1, 'tool-search-miss fires');
+  finally
+    T.Free;
+  end;
+  WriteLn('  ok: small-model rules through a turn, with their caps');
+end;
+
+procedure TestSelection;
+var
+  G: TGuideConfig;
+  W: TStringList;
+  Why, Path, Line: string;
+  U: TGuideModelUsageArray;
+  i: Integer;
+  S: TGuideTurnStats;
+  Idle: Boolean;
+begin
+  W := TStringList.Create;
+  try
+    { "enabled": "auto" and "models" }
+    G := DefaultGuideConfig;
+    AssertTrue(ApplyGuideText(G, '{"enabled":"auto","models":["qwen*"," llama3* "]}', W), 'parses');
+    AssertEqInt(W.Count, 0, 'no warnings: ' + W.Text);
+    AssertTrue(G.Enabled and G.Auto, 'auto');
+    AssertEqInt(Length(G.Models), 2, 'two models');
+    AssertEqStr(G.Models[1], 'llama3*', 'trimmed');
+    AssertContains(NoSpace(GuideConfigToJSON(G)), '"enabled":"auto"', 'written as "auto"');
+    AssertContains(NoSpace(GuideConfigToJSON(G)), '"models":["qwen*","llama3*"]', 'models written');
+    ApplyGuideText(G, '{"enabled":true}', W);
+    AssertTrue(G.Enabled and not G.Auto, 'a later true clears auto');
+    AssertEqInt(Length(G.Models), 2, 'models kept when not given');
+    ApplyGuideText(G, '{"enabled":"sometimes","models":"qwen"}', W);
+    AssertEqInt(W.Count, 2, 'two warnings: ' + W.Text);
+    AssertContains(W.Text, '"auto"', 'says what enabled takes');
+    AssertTrue(G.Enabled and not G.Auto, 'a bad value keeps the old one');
+    W.Clear;
+    ApplyGuideText(G, '{"models":["ok",3,{"a":1}]}', W);
+    AssertEqInt(Length(G.Models), 1, 'only names are kept');
+    AssertEqInt(W.Count, 2, 'two skipped: ' + W.Text);
+  finally
+    W.Free;
+  end;
+
+  { which turns }
+  AssertTrue(IsLocalProviderKind('ollama') and IsLocalProviderKind('LMStudio') and
+             IsLocalProviderKind('vllm'), 'local kinds');
+  AssertTrue(not IsLocalProviderKind('anthropic') and not IsLocalProviderKind('openai') and
+             not IsLocalProviderKind('relay') and not IsLocalProviderKind('nope'), 'hosted kinds');
+  G := DefaultGuideConfig;
+  AssertTrue(not GuideWantedFor(G, 'ollama', 'qwen', Why), 'off');
+  G.Enabled := True;
+  AssertTrue(GuideWantedFor(G, 'anthropic', 'claude-haiku-4-5', Why), 'on: every turn');
+  G.Auto := True;
+  AssertTrue(GuideWantedFor(G, 'ollama', 'qwen2.5:1.5b', Why), 'auto: local');
+  AssertContains(Why, 'local', 'why');
+  AssertTrue(not GuideWantedFor(G, 'anthropic', 'claude-haiku-4-5', Why), 'auto: hosted');
+  AssertContains(Why, 'anthropic is not a local provider', 'why not');
+  AssertTrue(not GuideWantedFor(G, 'relay', 'x', Why), 'auto: the relay is not local');
+  SetLength(G.Models, 1);
+  G.Models[0] := 'claude-haiku*';
+  AssertTrue(GuideWantedFor(G, 'anthropic', 'Claude-Haiku-4-5', Why), 'models: glob, case ignored');
+  G.Auto := False;
+  AssertTrue(not GuideWantedFor(G, 'ollama', 'qwen', Why), 'models only: not listed');
+  AssertContains(Why, 'matches no', 'why not');
+  WriteLn('  ok: "enabled": "auto", "models", which turns are guided');
+
+  { the turn log and what maintenance says }
+  Path := GuideTurnLogPath(JoinPath(Root, 'logtest'));
+  S := Default(TGuideTurnStats);
+  S.Active := True;
+  S.ReviewRuns := 1;
+  S.ReviewVerdict := 'pass';
+  S.ReviewInputTokens := 900;
+  S.ReviewOutputTokens := 100;
+  for i := 1 to 12 do GuideLogTurn(Path, 2000 + i, 'anthropic', 'haiku', S);
+  GuideLogTurn(Path, 1000, 'anthropic', 'haiku', S);           { before the window }
+  S.ReviewVerdict := 'fail';
+  GuideBumpFire(S, 'repeat-call');
+  for i := 1 to 3 do GuideLogTurn(Path, 3000 + i, 'ollama', 'qwen', S);
+  S.Active := False;
+  GuideLogTurn(Path, 4000, 'ollama', 'qwen', S);               { inactive: not logged }
+  U := GuideUsageByModel(Path, 2000);
+  AssertEqInt(Length(U), 2, 'two models');
+  AssertEqStr(U[0].Model, 'haiku', 'most turns first');
+  AssertEqInt(U[0].Turns, 12, 'the window');
+  AssertEqInt(U[0].ActedTurns, 0, 'never acted');
+  AssertEqInt(U[0].ReviewTokens, 12000, 'review tokens');
+  Line := GuideUsageLine(U[0], Idle);
+  AssertTrue(Idle, 'idle');
+  AssertContains(Line, '"enabled": "auto"', 'says how to stop it');
+  AssertEqInt(U[1].ActedTurns, 3, 'qwen: acted');
+  AssertEqInt(U[1].ReviewFails, 3, 'qwen: failed reviews');
+  Line := GuideUsageLine(U[1], Idle);
+  AssertTrue(not Idle, 'not idle (and too few turns anyway)');
+  AssertContains(Line, 'acted in 3', 'the count');
+  U[0].Turns := GuideIdleMinTurns - 1;
+  GuideUsageLine(U[0], Idle);
+  AssertTrue(not Idle, 'too few turns to judge');
+  AssertEqInt(GuideLogTrim(Path, 2000), 1, 'trim drops the old line');
+  AssertEqInt(GuideLogTrim(Path, 2000), 0, 'then nothing');
+  AssertEqInt(GuideUsageByModel(Path, 0)[0].Turns, 12, 'the rest is kept');
+  DeleteFile(Path);
+  RemoveDir(ExtractFileDir(Path));
+  RemoveDir(JoinPath(Root, 'logtest'));
+  WriteLn('  ok: the per-model turn log: usage, idle models, trim');
+end;
+
 procedure TestGate;
 var
   G: TGuideConfig;
@@ -749,6 +971,8 @@ var
   T: TTool;
   i, Repairs, Nudges: Integer;
   Stats: string;
+  Use: TGuideModelUsageArray;
+  Logged: Integer;
 begin
   Reg := TToolRegistry.Create;
   P := TScripted.Create;
@@ -768,10 +992,17 @@ begin
     Cfg.Options.SystemPrompt := 'MAIN SYSTEM PROMPT';
     Cfg.DisableAnnouncedStepNudge := True;
     Cfg.Guide := GuidedConfig;
+    Cfg.GuideLog := GuideTurnLogPath(Root);
+    DeleteFile(Cfg.GuideLog);
     GuideStatsReset;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, Brief);
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran');
+    Use := GuideUsageByModel(Cfg.GuideLog, 0);
+    AssertEqInt(Length(Use), 1, 'the turn is in the log');
+    AssertEqStr(Use[0].Model, 'fake-model', 'under its model');
+    AssertEqStr(Use[0].Provider, 'fake-scripted', 'and its provider');
+    AssertEqInt(Use[0].ActedTurns, 1, 'the guide acted in it');
 
     AssertTrue(P.SawGate, 'the gate sent the model back after a write with no check');
     AssertEqInt(P.ReviewCalls, 1, 'one self-review call');
@@ -829,19 +1060,52 @@ begin
     AssertContains(Stats, '"repair_turns":1', 'process totals: repairs');
     AssertContains(Stats, '"input_tokens":111', 'process totals: review tokens');
 
+    { "auto": the fake provider is not a local one, so no guide }
+    P.Mode := 0;
+    P.ReviewCalls := 0;
+    P.SawGate := False;
+    DeleteFile(JoinPath(Ws, 'calc.py'));
+    Cfg.Guide := GuidedConfig;
+    Cfg.Guide.Auto := True;
+    Logged := GuideUsageByModel(Cfg.GuideLog, 0)[0].Turns;
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, Brief);
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (auto)');
+    AssertTrue(not P.SawGate, 'auto, hosted: no gate');
+    AssertEqInt(P.ReviewCalls, 0, 'auto, hosted: no review');
+    AssertTrue(not Loop.Guide.Active, 'auto, hosted: stats inactive');
+    AssertEqInt(GuideUsageByModel(Cfg.GuideLog, 0)[0].Turns, Logged, 'auto, hosted: not logged');
+    { a "models" entry picks it back up }
+    P.Mode := 0;
+    P.ReviewCalls := 0;
+    P.SawGate := False;
+    DeleteFile(JoinPath(Ws, 'calc.py'));
+    SetLength(Cfg.Guide.Models, 1);
+    Cfg.Guide.Models[0] := 'FAKE-*';
+    SetLength(Msgs, 1);
+    Msgs[0] := MakeMessage(mrUser, Brief);
+    AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (models)');
+    AssertTrue(Loop.Guide.Active, 'models: "FAKE-*" picks fake-model');
+    AssertTrue(P.SawGate, 'models: the gate ran');
+    WriteLn('  ok: loop: "auto" leaves a hosted model unguided, "models" picks one');
+    DeleteFile(Cfg.GuideLog);
+    RemoveDir(ExtractFileDir(Cfg.GuideLog));
+    Cfg.GuideLog := '';
+
     { off: nothing of the above }
     P.Mode := 0;
     P.ReviewCalls := 0;
     P.SawGate := False;
     DeleteFile(JoinPath(Ws, 'calc.py'));
     Cfg.Guide := DefaultGuideConfig;
+    Stats := GuideStatsJSON;
     SetLength(Msgs, 1);
     Msgs[0] := MakeMessage(mrUser, Brief);
     AssertTrue(RunToolLoop(Cfg, Msgs, Loop), 'loop ran (off)');
     AssertTrue(not P.SawGate, 'off: no gate');
     AssertEqInt(P.ReviewCalls, 0, 'off: no review');
     AssertTrue(not Loop.Guide.Active, 'off: stats inactive');
-    AssertContains(NoSpace(GuideStatsJSON), '"turns":2', 'off: the totals do not move');
+    AssertEqStr(GuideStatsJSON, Stats, 'off: the totals do not move');
   finally
     Reg.Free;
   end;
@@ -861,6 +1125,8 @@ begin
   TestShellFilePatch;
   TestClassifier;
   TestStateDetectors;
+  TestSmallModelDetectors;
+  TestSelection;
   TestGate;
   TestReviewParts;
   TestLoop;
