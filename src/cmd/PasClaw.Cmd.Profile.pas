@@ -57,7 +57,7 @@ begin
   PrintLn('  bench --task "..." --profiles a,b,c [--runs N]');
   PrintLn('                      Run the same task against each profile and print a stats table.');
   PrintLn;
-  PrintLn('Built-in profiles: baseline | low-token | security | max-build | all-on | relay-build');
+  PrintLn('Built-in profiles: baseline | low-token | security | max-build | all-on | relay-build | guided');
   PrintLn('Per-invocation override: ' + Ansi.Bold + 'pasclaw <cmd> --profile <name>' + Ansi.Reset);
   PrintLn('Process override:        ' + Ansi.Bold + 'PASCLAW_PROFILE=<name> pasclaw ...' + Ansi.Reset);
 end;

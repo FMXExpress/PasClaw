@@ -1740,6 +1740,7 @@ begin
   Cfg.Parallel      := True;
   Cfg.Mode          := FMode;  { PR #290: thread current Plan/Build into the dispatch gate }
   Cfg.OnAsk         := AskPermission;  { permissions "ask" rules prompt in the footer }
+  Cfg.Guide         := RouteConfig.Guide;  { guided runs, when config turns them on }
   Cfg.Options       := DefaultChatOptions;
   ApplyThinkingConfig(Cfg.Options);    { config.json "thinking" }
   { #414 review: the cap default flipped on, but these builders never set
@@ -3546,6 +3547,7 @@ begin
   Cfg.CompactModel  := BackgroundModelOn(RouteConfig, ProviderName);
   Cfg.MaxIterations := ResolveMaxIterations(False, 0, RouteConfig.MaxIterations, TUIDefaultMaxIter);
   Cfg.Parallel := True;
+  Cfg.Guide         := RouteConfig.Guide;  { guided runs, when config turns them on }
   Cfg.Options       := DefaultChatOptions;
   ApplyThinkingConfig(Cfg.Options);    { config.json "thinking" }
   { #414 review: the cap default flipped on, but these builders never set

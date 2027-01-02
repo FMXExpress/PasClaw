@@ -33,6 +33,7 @@ uses
   SysUtils, Classes,
   PasClaw.Config, PasClaw.Utils, PasClaw.CliUI, PasClaw.LineEdit, PasClaw.Logger,
   PasClaw.Permissions,        { TAskAnswer -- the REPL's permissions asker }
+  PasClaw.Config.Guide,       { GuideTurnStatsJSON -- a guided turn's stats line }
   PasClaw.Memory.AutoDistill,
   PasClaw.Memory.Facts.Embed,
   PasClaw.Providers.Types,
@@ -761,6 +762,8 @@ begin
   else
     Result.ScenariosDir := ResolveScenariosDir(Cfg);
   Result.VerifyMaxRounds := Cfg.Verification.MaxRounds;
+  { Guided runs: config's "guide" block (the `guided` profile sets it). }
+  Result.Guide := Cfg.Guide;
   { Permissions "ask" rules: the REPL asks at the keyboard; one-shot and
     piped runs (Handlers.Interactive = False) answer deny inside
     AskPermission, so the rule never quietly becomes allow. }
@@ -1124,6 +1127,13 @@ begin
           PrintLn(Ansi.Green + Loop.VerifyReport + Ansi.Reset)
         else
           PrintLn(Ansi.Red + Loop.VerifyReport + ' -- the answer above is NOT verified' + Ansi.Reset);
+      { Guided runs: what the rules, the gate and the review did, as one JSON
+        line a script can read (stderr under --quiet). }
+      if Loop.Guide.Active then
+        if A.Quiet then
+          PrintErr('guide: ' + GuideTurnStatsJSON(Loop.Guide) + sLineBreak)
+        else
+          PrintLn(Ansi.Dim + 'guide: ' + GuideTurnStatsJSON(Loop.Guide) + Ansi.Reset);
       if Loop.HitMaxIterations then
         if A.Quiet then
           PrintErr(FormatMaxIterNotice(Loop, Loop.Iterations, AgentRaiseLimitHint, A.Session <> '') + sLineBreak)
@@ -2906,7 +2916,7 @@ begin
     PrintLnErr('                     [--thinking low|medium|high] [--max-tokens N]');
     PrintLnErr('                     [--max-iterations N] [--no-tools] [-q|--quiet] [--verbose|--brief]');
     PrintLnErr('                     [--orient|--no-orient] [--mode plan|build|improve] [--plan|--build]');
-    PrintLnErr('                     [--profile baseline|low-token|security|max-build|all-on|relay-build|<custom>]');
+    PrintLnErr('                     [--profile baseline|low-token|security|max-build|all-on|relay-build|guided|<custom>]');
     PrintLnErr('                     [--advisor [provider:]model | --no-advisor]');
     Exit(1);
   end;

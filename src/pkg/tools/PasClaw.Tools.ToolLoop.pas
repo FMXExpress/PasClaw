@@ -30,6 +30,7 @@ uses
   PasClaw.Stream.Reliability,
   PasClaw.Permissions,   { the ordered allow/deny/ask gate + TPermAskFn }
   PasClaw.MCP.Elicit,    { TMCPElicitationHandler -- Elicitor below }
+  PasClaw.Config.Guide,  { TGuideConfig / TGuideTurnStats -- guided runs }
   PasClaw.Config;   { TConfig + SetActiveConfig for the per-dispatch override }
 
 type
@@ -312,6 +313,13 @@ type
        records rounds, pass/fail counts and Verified. *)
     ScenariosDir:    string;
     VerifyMaxRounds: Integer;
+    (* Guided runs (PasClaw.Agent.Guide). When Guide.Enabled, the loop asks
+       the guide before each tool call (a refuse rule cancels it), after
+       each result (a firing rule adds a note to it), and when the model
+       answers without a tool call (finish rules, the finish gate and the
+       self-review may send it back to work, a bounded number of times).
+       The Default is off; subagent loops leave it off. *)
+    Guide:           TGuideConfig;
     (* Who answers when a permission rule says "ask". Called on the
        dispatching thread and expected to block until a human answers
        (TUI footer, CLI prompt, gateway permission_request event, the
@@ -446,6 +454,9 @@ type
     VerifyFailed:  Integer;
     Verified:      Boolean;
     VerifyReport:  string;
+    (* What the guide did this turn: rule firings, the gate, the review.
+       Guide.Active is False when Cfg.Guide was off. *)
+    Guide:         TGuideTurnStats;
     (* Set True when ShouldCancel asked the loop to stop. Distinct from
        HitMaxIterations: that one means "unfinished, probably needs
        another turn", this one means "an operator stopped it", and a
@@ -814,6 +825,7 @@ uses
   PasClaw.Promptware,       { injection scan on tool results -- chokepoint 1 }
   PasClaw.Tools.PlanWrite,  { ResolvePlanPath -- the SPACE-mode gate key }
   PasClaw.Agent.Verify,     { held-out scenarios after the final answer }
+  PasClaw.Agent.Guide,      { guided runs: rules, the finish gate, the self-review }
   PasClaw.Tools.Sandbox,    { SetThreadSandboxWorkspace -- Cfg.Workspace per dispatch;
                               CurrentWorkspace -- the scenarios' cwd }
   PasClaw.Shell.Backend,    { SetThreadShellSessionId -- Cfg.ShellSessionId per dispatch }
@@ -3571,6 +3583,14 @@ var
   SavedSpaceGate: Boolean;   { SPACE gate: caller's value, restored in finally }
   TurnSpan, ChatSpan, ToolSpan: TOtelSpan;
   Turn: TDispatchTurn;       { what this turn's tools may read: CurrentDispatchHistory }
+  Guide: TGuideTurn;         { guided runs; nil when Cfg.Guide is off }
+  GuideNote, GuideText: string;
+  RevMsgs: TMessageArray;    { the self-review's own, fresh conversation }
+  RevSys, RevModel: string;
+  RevOpts: TChatOptions;
+  RevResp: TLLMResponse;
+  RevTools: TToolDefinitionArray;
+  RevProv: ILLMProvider;
 begin
   (* Clear the WHOLE result, not the handful of fields this used to
      name. `out` finalises the managed fields and leaves the rest
@@ -3606,6 +3626,7 @@ begin
     the span. TurnSpan is nil when OTel is off; all Set/Finish
     helpers tolerate nil. }
   TurnSpan := StartSpan('openclaw.agent.turn', oskInternal, '');
+  Guide := nil;
   Turn := TDispatchTurn.Create;
   Turn.Hist := @Hist;
   Turn.SysPrompt := @LiveOptions.SystemPrompt;
@@ -3659,6 +3680,8 @@ begin
   SetLength(Landed, 0);
   TruncRetries := 0;
   AnnounceNudges := 0;
+  if Cfg.Guide.Enabled then
+    Guide := TGuideTurn.Create(Cfg.Guide, Cfg.Workspace, ExtractBrief(Messages));
   VerifyRound := 0;
   VerifyMax := Cfg.VerifyMaxRounds;
   if VerifyMax <= 0 then VerifyMax := DefaultVerifyMaxRounds;
@@ -4406,6 +4429,63 @@ begin
         Hist[High(Hist)]     := MakeMessage(mrUser, AnnouncedStepNudgeText);
         Continue;
       end;
+      (* Guided runs: the finish rules and the finish gate first (did a
+         check pass after the last edit?), then, once they are satisfied,
+         the self-review -- a fresh conversation with the same provider and
+         model that sees only the brief and the diff. Each sends the model
+         back with one user message, a bounded number of times (max_fires,
+         finish_gate_nudges, max_repairs), so this cannot loop. *)
+      if Guide <> nil then
+      begin
+        if Guide.OnFinish(GuideText) then
+        begin
+          SetLength(Hist, Length(Hist) + 2);
+          Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+          Hist[High(Hist) - 1].Thinking := RoundThinking;
+          Hist[High(Hist)]     := MakeMessage(mrUser, GuideText);
+          Continue;
+        end;
+        if Guide.ReviewWanted and
+           not (Assigned(Cfg.ShouldCancel) and Cfg.ShouldCancel()) then
+        begin
+          Guide.ReviewRequest(RevMsgs, RevSys);
+          RevOpts := Default(TChatOptions);
+          RevOpts.SystemPrompt  := RevSys;
+          RevOpts.MaxTokens     := LiveOptions.MaxTokens;
+          RevOpts.Temperature   := LiveOptions.Temperature;
+          RevOpts.ThinkingLevel := LiveOptions.ThinkingLevel;
+          SetLength(RevTools, 0);
+          RevProv := AnswerProvider;
+          if RevProv = nil then RevProv := Cfg.Provider;
+          RevModel := CallModel;
+          if RevModel = '' then RevModel := Cfg.Model;
+          LogInfo('toolloop: guide self-review (%s, fresh context)', [RevModel]);
+          try
+            RevResp := RevProv.Chat(RevMsgs, RevTools, RevModel, RevOpts);
+          except
+            on E: Exception do
+            begin
+              LogWarn('toolloop: self-review call raised: %s', [E.Message]);
+              RevResp := Default(TLLMResponse);
+              RevResp.StatusCode := -1;
+            end;
+          end;
+          Inc(Loop.TotalUsage.InputTokens,        RevResp.Usage.InputTokens);
+          Inc(Loop.TotalUsage.OutputTokens,       RevResp.Usage.OutputTokens);
+          Inc(Loop.TotalUsage.CacheReadTokens,    RevResp.Usage.CacheReadTokens);
+          Inc(Loop.TotalUsage.CacheCreatedTokens, RevResp.Usage.CacheCreatedTokens);
+          HandOnRunningStats(Cfg, Loop);
+          if Guide.ReviewDone((RevResp.StatusCode >= 200) and (RevResp.StatusCode < 300),
+                              RevResp.Content, RevResp.Usage, GuideText) then
+          begin
+            SetLength(Hist, Length(Hist) + 2);
+            Hist[High(Hist) - 1] := MakeMessage(mrAssistant, Resp.Content);
+            Hist[High(Hist) - 1].Thinking := RoundThinking;
+            Hist[High(Hist)]     := MakeMessage(mrUser, GuideText);
+            Continue;
+          end;
+        end;
+      end;
       (* Held-out verification: the model says it is done; the operator's
          scenarios decide. A failing round becomes one more user turn and
          the loop goes round again (bounded). The final answer that
@@ -4513,6 +4593,13 @@ begin
           HooksBeforeToolCall(Cfg.Hooks, Dispatches[Batch[j]].Call,
                                Dispatches[Batch[j]].Cancelled,
                                Dispatches[Batch[j]].ResultText);
+        { A guide rule with "do":"refuse" cancels the call the same way. }
+        if (Guide <> nil) and (not Dispatches[Batch[j]].Cancelled) then
+          if Guide.BeforeCall(Dispatches[Batch[j]].Call, GuideText) then
+          begin
+            Dispatches[Batch[j]].Cancelled := True;
+            Dispatches[Batch[j]].ResultText := GuideText;
+          end;
       end;
 
       if Cfg.Parallel and (Length(Batch) > 1) then
@@ -4594,6 +4681,17 @@ begin
           Cfg.OnToolResult(Dispatches[Batch[j]].Call.Func.Name,
                            Dispatches[Batch[j]].ResultText,
                            Dispatches[Batch[j]].Err);
+        { The guide reads the raw result (before condensation and the cap);
+          its note, if a rule fired, is added to the message below. }
+        GuideNote := '';
+        if Guide <> nil then
+          GuideNote := Guide.AfterResult(Dispatches[Batch[j]].Call,
+                                         Dispatches[Batch[j]].ResultText,
+                                         Dispatches[Batch[j]].Err,
+                                         Dispatches[Batch[j]].Cancelled,
+                                         (Cfg.Mode <> pmPlan) and
+                                         (Dispatches[Batch[j]].Err = '') and
+                                         (not Dispatches[Batch[j]].Cancelled));
         { Tool failure surfaces to hooks. Fires whether the handler
           raised (worker caught it into Err) or PreflightToolCall
           rejected the args. Hooks see Stage = hsDuringToolCall.
@@ -4728,6 +4826,11 @@ begin
             end;
           end;
         end;
+
+        { A guide rule's note rides on the result it is about: nothing is
+          added anywhere when no rule fired. }
+        if GuideNote <> '' then
+          Hist[High(Hist)].Content := Hist[High(Hist)].Content + #10#10 + GuideNote;
 
         { The read streak: K read-only calls in a row in a turn that can
           write get one note, once per turn, on the result that makes K. }
@@ -4928,6 +5031,13 @@ begin
     if not Result then SetStatus(TurnSpan, oscError, 'agent turn returned false');
     FinishSpan(TurnSpan);
     GSpacePlanDone := SavedSpaceGate;
+    { what the guide did, on the result and in the process totals }
+    if Guide <> nil then
+    begin
+      Loop.Guide := Guide.Stats;
+      GuideStatsAccumulate(Loop.Guide);
+      FreeAndNil(Guide);
+    end;
     { Every batch has joined by now (a parallel batch waits for all its
       workers), so no handler still holds it. }
     Turn.Free;

@@ -1,0 +1,10 @@
+{
+  "name": "wordwrap",
+  "lang": "node",
+  "difficulty": "medium",
+  "brief": "In wrap.js implement wrap(text, width), exported as module.exports = { wrap }. It returns text wrapped into lines of at most width characters, joined with '\\n'. Break only at spaces; a run of spaces between two words becomes a single space or a single line break. A word longer than width is split into pieces of width characters (the last piece may be shorter). Existing newlines are kept: each input line is wrapped on its own and an empty input line stays an empty line. No output line has leading or trailing spaces. width must be an integer >= 1, otherwise throw a RangeError; text that is not a string throws a TypeError. Run the visible tests with: node --test",
+  "visible_cmd": [
+    "node",
+    "--test"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "lru",
+  "lang": "python",
+  "difficulty": "medium",
+  "brief": "In lru.py implement class LRUCache(capacity). get(key, default=None) returns the value and marks the key most recently used, or returns default when the key is absent (without adding it). put(key, value) inserts or updates; an update also marks the key most recently used. When the cache holds more than capacity keys it evicts the least recently used one. len(cache) is the number of keys; `key in cache` tests membership without changing recency. keys() returns a list of the keys from least to most recently used. capacity 0 is allowed and stores nothing; a negative capacity, or one that is not an int (a bool is not an int here), raises ValueError. Run the visible tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

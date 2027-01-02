@@ -1,0 +1,12 @@
+{
+  "name": "kvstore",
+  "lang": "python",
+  "difficulty": "hard",
+  "brief": "Ticket KV-31: add key expiry to kvstore. Store.set(key, value, ttl=None) takes an optional ttl in whole seconds (an int >= 1; anything else is a StoreError). Store.expire(key, ttl) gives an existing key a ttl and returns True, or returns False for a missing key. Store.ttl(key) returns the seconds left rounded up to a whole second, -1 for a key with no expiry and -2 for a missing one (like Redis' TTL). Once a key has expired it must behave exactly like a missing key, for every store operation. Expiry has to survive closing and reopening the store. In the CLI add `set KEY VALUE --ttl SECS`, `expire KEY SECS` (prints OK, or exits 1 for a missing key) and `ttl KEY` (prints the number). Read README.md first: the store's rules on metadata, time and durability apply to the new feature. The existing tests must keep passing; tests/test_expiry.py has a first test. Run the tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

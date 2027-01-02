@@ -1,0 +1,12 @@
+{
+  "name": "csvpipe",
+  "lang": "python",
+  "difficulty": "hard",
+  "brief": "Ticket CSV-58, two parts. (1) Add a `percent` column type. A cell such as `12.5%` holds the number 12.5, read as a Decimal the way the decimal type reads numbers; the `%` sign is required, and a space before it is fine. It takes the options min, max and places, meaning what they mean for decimal (min and max are in percent: 0 and 100 for a 0-100% column), and it is a number in summaries. Exporting writes the value back with its `%`. (2) Fix a bug: exporting a decimal column without `places` sometimes writes scientific notation (the cell `0.0000001` comes back out as `1E-7`). Follow the conventions in README.md for both parts. The existing tests must keep passing; tests/test_percent.py has a first test. Run the tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

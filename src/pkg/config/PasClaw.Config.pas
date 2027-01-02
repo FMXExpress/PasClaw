@@ -15,6 +15,7 @@ uses
   PasClaw.Providers.Types,
   PasClaw.Stream.Reliability,
   PasClaw.Permissions,     { TPermRuleArray -- the ordered allow/deny/ask list }
+  PasClaw.Config.Guide,    { TGuideConfig -- the "guide" block (guided runs) }
   PasClaw.Shell.Backend;   { TShellBackendKind -- typed enum the
                              ShellBackend field uses. Defining it
                              in the leaf shell unit means
@@ -1306,6 +1307,15 @@ type
        present. *)
     DatabaseJSON:          string;
     DatabaseRawJSON:       string;
+    (* The "guide" section as config.json itself has it (Codex review on
+       #828). A profile's guide applies first and the file's on top, so a
+       save that wrote only what differs from the defaults dropped the
+       file's explicit overrides -- self_review.enabled:false under the
+       guided profile came back on at the next load -- and a save under a
+       profile baked the profile's values into the file. ToJSON re-emits
+       this section as it was; GuideConfigToJSON is for a config with no
+       file section and no profile. *)
+    GuideRawJSON:          string;
     (* Byte budget for the always-on "durable facts" block injected into
        the system prompt when MemoryDistillEnabled. Facts are tiny, so the
        whole active set usually fits; past the budget the newest/highest-
@@ -1343,6 +1353,10 @@ type
     SessionsCleanupDays:   Integer;
     Backup:                TBackupConfig;
     Verification:          TVerificationConfig;
+    (* Guided runs (PasClaw.Agent.Guide): rules on tool calls and results,
+       a finish gate and a fresh-context self-review. Off by default; the
+       `guided` built-in profile turns it on. See docs/guided-runs.md. *)
+    Guide:                 TGuideConfig;
     DecisionModels:        TDecisionModelsConfig;
     (* Wall-clock bound, in seconds, on every shell_exec / execute_code /
        shell-skill command. Before this there was none: a command that
@@ -1999,6 +2013,7 @@ begin
   WorkflowsAutoApprove   := False; { agent-saved workflows wait for the operator }
   DatabaseJSON           := '';    { no db_* connections until a "database" section is added. }
   DatabaseRawJSON        := '';    { pre-expansion "database" section, for save. }
+  GuideRawJSON           := '';    { config.json's own "guide" section, for save. }
   MemoryFactsBudget      := 2000;  { ~30 facts injected wholesale when distill on. }
   MemoryCoreBudgetBytes  := 16384; { per always-injected memory file; 0 = uncapped. }
   BackgroundModel        := '';    { empty = fast_model, then the main model. }
@@ -2017,6 +2032,7 @@ begin
   Backup.IncludeSecrets := True;   { see the field comment: a backup should restore the integrations too }
   Verification.ScenariosDir := '';  { off until the operator points at a scenarios dir }
   Verification.MaxRounds    := 2;
+  Guide := DefaultGuideConfig;      { off; the `guided` profile turns it on }
   DecisionModels.RequireBench := True;  { a backend is used only where a bench showed it helps }
   ShellTimeoutSec        := 600;   { ten minutes; long enough for a build, short enough to notice }
   ExecuteCodeDefaultLang := 'auto';
@@ -3009,6 +3025,13 @@ begin
       end;
     end;
 
+    { guide: only what differs from the default, so a profile's guide
+      still applies over a saved file }
+    if Trim(GuideRawJSON) <> '' then
+      Root.PutRaw('guide', GuideRawJSON)
+    else if (ProfileName = '') and (GuideConfigToJSON(Guide) <> '') then
+      Root.PutRaw('guide', GuideConfigToJSON(Guide));
+
     if (Length(DecisionModels.Backends) > 0) or (Length(DecisionModels.Points) > 0)
        or not DecisionModels.RequireBench then
     begin
@@ -3159,6 +3182,8 @@ var
   HdrKeys: TStringList;
   i, j: Integer;
   AskLevel: TAskBeforeLevel;
+  GuideWarn: TStringList;
+  GuideWarnIdx: Integer;
 begin
   if Trim(S) = '' then Exit;
   Root := TJsonObject.Parse(S);
@@ -3562,6 +3587,19 @@ begin
       if Verification.MaxRounds < 1 then Verification.MaxRounds := 1;
     finally
       Obj.Free;
+    end;
+    Obj := Root.ChildObject('guide');
+    if Obj <> nil then
+    begin
+      GuideWarn := TStringList.Create;
+      try
+        ApplyGuideJSON(Guide, Obj, GuideWarn);
+        for GuideWarnIdx := 0 to GuideWarn.Count - 1 do
+          LogWarn('config: %s', [GuideWarn[GuideWarnIdx]]);
+      finally
+        GuideWarn.Free;
+        Obj.Free;
+      end;
     end;
     Obj := Root.ChildObject('decision_models');
     if Obj <> nil then
@@ -4095,16 +4133,17 @@ end;
 
 function LoadConfigLayers(const ProfileOverride: string; ApplyGlobals: Boolean): TConfig;
 var
-  Path, S, ProfileName, PErr, B, RawDb: string;
+  Path, S, ProfileName, PErr, B, RawDb, RawGuide: string;
   Bodies: TProfileBodyArray;
   i: Integer;
   HasConfigFile: Boolean;
-  RawRoot: TJsonObject;
+  RawRoot, RawGuideObj: TJsonObject;
   RawArr: TJsonArray;
 begin
   Result := TConfig.Create;
   Path := GetConfigPath;
   S := '';
+  RawGuide := '';
   RawDb := '';
   HasConfigFile := FileExists(Path);
   try
@@ -4119,6 +4158,13 @@ begin
       try
         RawArr := RawRoot.ChildArray('database');
         if RawArr <> nil then RawDb := RawArr.ToJSON;
+        RawGuideObj := RawRoot.ChildObject('guide');
+        if RawGuideObj <> nil then
+        try
+          RawGuide := RawGuideObj.ToJSON;
+        finally
+          RawGuideObj.Free;
+        end;
       finally
         RawRoot.Free;
       end;
@@ -4210,6 +4256,7 @@ begin
     end;
     { The operator file's pre-expansion database section is the one we persist. }
     Result.DatabaseRawJSON := RawDb;
+    Result.GuideRawJSON := RawGuide;
   finally
     { Propagate config-derived process globals. Centralised in
       ApplyConfigGlobals so code-driven embedders (no LoadConfig) can run

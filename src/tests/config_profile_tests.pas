@@ -25,6 +25,7 @@ uses
   SysUtils,
   PasClaw.Config,
   PasClaw.Config.Profile,
+  PasClaw.Config.Guide,
   PasClaw.Providers.Catalog,
   PasClaw.Utils;
 
@@ -754,6 +755,96 @@ begin
   WriteFileText(CfgPath, '{}');
 end;
 
+(* guided: the guide layer on and nothing else -- every built-in detector
+   as a rule, the evidence gate, the self-review with one repair -- so a
+   stock-against-guided bench compares exactly that. *)
+procedure TestGuidedProfile;
+var
+  CfgPath: string;
+  C, S: TConfig;
+  Bodies: TProfileBodyArray;
+  Err: string;
+  D: TGuideDetector;
+  i: Integer;
+  Seen: Boolean;
+begin
+  AssertTrue(IsBuiltinProfile('guided'), 'guided is built-in');
+  AssertTrue(ResolveProfileBodies(Home, 'guided', Bodies, Err), 'resolve guided: ' + Err);
+  AssertEqI(Length(Bodies), 1, 'guided inherits nothing');
+  CfgPath := JoinPath(Home, 'config.json');
+  WriteFileText(CfgPath, '{}');
+  C := LoadConfig('guided');
+  S := TConfig.Create;
+  try
+    AssertTrue(C.Guide.Enabled, 'guide on');
+    AssertTrue(C.Guide.FinishGate = gfgEvidence, 'evidence gate');
+    AssertEqI(C.Guide.GateMaxNudges, 1, 'one gate nudge');
+    AssertTrue(C.Guide.SelfReview, 'self-review on');
+    AssertEqI(C.Guide.MaxRepairs, 1, 'one repair');
+    for D := Low(TGuideDetector) to High(TGuideDetector) do
+    begin
+      Seen := False;
+      for i := 0 to High(C.Guide.Rules) do
+        if C.Guide.Rules[i].When = D then Seen := True;
+      AssertTrue(Seen, 'guided has a rule for ' + GuideDetectorName(D));
+    end;
+    { nothing else moves: the rest is stock }
+    AssertEqI(C.MaxIterations, S.MaxIterations, 'max_iterations as stock');
+    AssertTrue(C.AutoRouter.Enabled = S.AutoRouter.Enabled, 'auto-router as stock');
+    AssertEqI(C.ToolOutputCap, S.ToolOutputCap, 'output cap as stock');
+    AssertTrue(C.WebFetchEnabled = S.WebFetchEnabled, 'web_fetch as stock');
+  finally
+    S.Free;
+    C.Free;
+  end;
+  C := LoadConfig('');
+  try
+    AssertTrue(not C.Guide.Enabled, 'no profile: the guide is off');
+  finally
+    C.Free;
+  end;
+  { config.json still wins over the profile }
+  WriteFileText(CfgPath, '{"guide":{"finish_gate":"requirements","self_review":{"enabled":false}}}');
+  C := LoadConfig('guided');
+  try
+    AssertTrue(C.Guide.FinishGate = gfgRequirements, 'config.json overrides the gate');
+    AssertTrue(not C.Guide.SelfReview, 'and the review');
+    AssertTrue(Length(C.Guide.Rules) >= 6, 'the rules stay the profile''s');
+  finally
+    C.Free;
+  end;
+  (* Codex review on #828: a save must keep config.json's own override.
+     Writing only what differs from the defaults dropped
+     self_review.enabled:false (false IS the default), so the profile
+     turned the review back on at the next load. *)
+  WriteFileText(CfgPath, '{"profile":"guided","guide":{"self_review":{"enabled":false}}}');
+  C := LoadConfig('');
+  try
+    AssertTrue(not C.Guide.SelfReview, 'the file turns the review off');
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  C := LoadConfig('');
+  try
+    AssertTrue(C.Guide.Enabled, 'after a save the profile still applies');
+    AssertTrue(not C.Guide.SelfReview, 'after a save the review stays off');
+  finally
+    C.Free;
+  end;
+  { ...and a save under a profile does not bake the profile into the file }
+  WriteFileText(CfgPath, '{"profile":"guided"}');
+  C := LoadConfig('');
+  try
+    SaveConfig(C);
+  finally
+    C.Free;
+  end;
+  AssertTrue(Pos('"guide"', ReadFileText(CfgPath)) = 0,
+             'the profile''s guide is not written into config.json');
+  WriteFileText(CfgPath, '{}');
+end;
+
 begin
   { PASCLAW_HOME is set by the Makefile target before launching --
     fpc doesn't ship fpSetenv on every supported version and setting
@@ -788,6 +879,7 @@ begin
     TestDatabaseSection;
     TestResolvedProfileNameReported;
     TestRelayBuildProfile;
+    TestGuidedProfile;
     WriteLn('ok - config profile tests passed');
   finally
     try RemoveDir(JoinPath(Home, 'profiles')); except end;

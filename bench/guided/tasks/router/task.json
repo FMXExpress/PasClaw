@@ -1,0 +1,12 @@
+{
+  "name": "router",
+  "lang": "python",
+  "difficulty": "hard",
+  "brief": "Ticket RT-9: add path parameters to the router. A pattern segment `{name}` matches any one non-empty path segment and `{name:int}` matches a segment of ASCII digits and gives an int; anything else in braces is a RouterError when the route is added, as is a parameter name used twice. Handlers and route middleware read the values from request.params. url_for(router, route_name, **params) fills the parameters in. The routing rules in README.md (which route wins, decoding, 404/405, HEAD, caching, middleware) apply to the new routes as they do to the existing ones. The existing tests must keep passing; tests/test_params.py has a first test. Run the tests with: python3 -m unittest -v",
+  "visible_cmd": [
+    "python3",
+    "-m",
+    "unittest",
+    "-v"
+  ]
+}

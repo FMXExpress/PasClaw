@@ -4,7 +4,7 @@ PasClaw stores configuration as a single JSON file at `$PASCLAW_HOME/config.json
 
 ## Profiles
 
-A **profile** is a small JSON patch that gets merged into `TConfig` *before* your `config.json` is applied. Seven built-ins ship; operators can drop more at `$PASCLAW_HOME/profiles/<name>.json`.
+A **profile** is a small JSON patch that gets merged into `TConfig` *before* your `config.json` is applied. Eight built-ins ship; operators can drop more at `$PASCLAW_HOME/profiles/<name>.json`.
 
 | Profile | What it flips |
 |---|---|
@@ -15,6 +15,7 @@ A **profile** is a small JSON patch that gets merged into `TConfig` *before* you
 | `max-build` | `_inherits: ["low-token"]` plus `web_fetch`, vault, vector search, checkpoints, stats, 16 KB cap, 1 h prompt cache, all four self-improving skill switches. |
 | `all-on` | `_inherits: ["max-build"]`. Every boolean knob flipped on. Surface-area testing only. |
 | `relay-build` | `_inherits: ["low-token"]` plus checkpoints, stats, one model (auto-router off, `thinking` off), no `web_fetch` or vault, no agent-authored skills or distiller, `max_iterations` 200, `relay_wait_timeout_ms` one hour. For long builds through the [relay provider](./providers-relay.md), where an outside agent or a person answers as the model. |
+| `guided` | The [guide](./guided-runs.md) and nothing else: every built-in detector as a rule (`shell_file_patch` refuses on `tool_call`, the rest tell), `finish_gate: evidence` with one nudge, the self-review with one repair. For cheap models that stop before checking their own edge cases; `bench/guided/` compares it with stock. |
 
 ### Onboarding
 
